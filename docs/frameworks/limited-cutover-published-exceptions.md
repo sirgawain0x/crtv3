@@ -77,10 +77,13 @@ select json_build_object(
        from public.shoppable_videos s where coalesce(s.livepeer_asset_id,s.livepeer_playback_id) is not null),
     (select json_agg(json_build_object('table','metoken_transactions','id',m.id::text,
         'values',json_build_object('playback_id',m.playback_id),
-        'updated_at',to_char(m.updated_at at time zone 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"')) order by m.id)
+        'updated_at',to_char(m.created_at at time zone 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"')) order by m.id)
        from public.metoken_transactions m where m.playback_id is not null)
   )
 ) as snapshot;
+-- `references` is built by json_build_array of three json_agg calls, which produces NESTED arrays. The remap
+-- expects a flat ReferenceRow[], so flatten before writing the file, or it fails with "Unsupported reference table".
+-- `metoken_transactions` has no updated_at column (it is created_at); the query above reflects that.
 ```
 
 Ready mappings come from the ledger via `scripts/frameworks-import-mapping-copy.ts` / the copy step
