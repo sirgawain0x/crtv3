@@ -27,9 +27,13 @@ export function buildAssetCutoverPlan(input:{videos:AccessVideoSnapshot[];refere
  }
  for(const row of input.videos){
   const mapping=mappings.get(row.livepeer_asset_id||row.asset_id);if(!mapping)continue;
+  // Access records serve videos that FrameWorks now plays. A draft is not remapped — its identity stays on
+  // Livepeer — so seeding a FrameWorks access row for it would assert an identity the catalog does not hold,
+  // and its guard would fail the whole transaction.
+  if(!['published','minted'].includes(row.status))continue;
   const price=row.metoken_price===null?null:String(row.metoken_price);
   if(typeof row.creator_id!=='string' || !/^0x[0-9a-f]{40}$/i.test(row.creator_id) || typeof row.requires_metoken!=='boolean' ||
-    !['draft','published','minted','archived'].includes(row.status) ||
+    !['published','minted'].includes(row.status) ||
     (price!==null && (!/^(?:\d+(?:\.\d+)?|\.\d+)(?:e[+-]?\d+)?$/i.test(price) || !Number.isFinite(Number(price)) || Number(price)<0))){
    result.blockers.push(`Video ${row.id} needs reviewed creator and payment rules`);continue;
   }
