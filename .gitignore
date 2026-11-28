@@ -88,3 +88,6 @@ livepeer-studio-inventory*.json
 livepeer-studio-inventory*.csv
 livepeer-archive*/
 frameworks-id-map*.json
+
+# cutover window directories hold production dumps and catalog extracts — never commit them
+cutover-*/

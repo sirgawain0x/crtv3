@@ -134,6 +134,41 @@ instant**, not a torn read.
 afterwards, stopping if identities moved. Both checks are detectors, not guarantees — a sub-second write can fall
 between samples and a reverting write leaves no net trace.
 
+#### What the scratch instance must be (learned the hard way)
+
+A Supabase dump is not restorable into a vanilla PostgreSQL, and every failure below looked like a broken
+backup when it was really a broken rehearsal environment:
+
+| requirement | why |
+| --- | --- |
+| a **Supabase-provisioned** database, `supabase/postgres:17.x` | a vanilla image lacks `supabase_vault` and the other Supabase extensions, so the dump fails on `CREATE EXTENSION` |
+| connect as `supabase_admin`, not `postgres` | `postgres` is deliberately **not** a superuser in that image; `auth` and `extensions` are owned by `supabase_admin`, and `auth.jwt()` cannot be created otherwise |
+| roles mirrored from production | the dump GRANTs and writes policies for `anon`, `authenticated`, `service_role`; without them every policy fails |
+| extensions mirrored from production, in their original schema | `pg_trgm` lives in `extensions`, and the trigram indexes are built on it |
+| restore **by section**, not by schema | `private` policies reference `public` tables while `public` policies call `private` functions, so no schema order works; `--section=pre-data/data/post-data` is dependency-ordered by construction |
+| schemas pre-created | `pg_restore --schema` selects objects inside a schema but omits the `CREATE SCHEMA` entry itself |
+| `supabase_realtime` publication present | the dump issues `ALTER PUBLICATION … ADD TABLE` |
+| application tables absent at the start | platform scaffolding is expected; application data is not, or the restore merges into an existing catalog |
+
+The restore covers the **application schemas only** (`public`, `private`, `supabase_migrations`), and
+`backup-result.json` records that scope. A rollback restores into Supabase, where `auth`, `storage` and `vault`
+already exist — recreating them in a scratch instance is neither possible nor representative, so the gate proves
+what the cutover actually depends on: the application schema and its data restore intact and match.
+
+#### Reaching a Supabase database from a machine without IPv6
+
+`db.<ref>.supabase.co` can resolve to **IPv6 only**. On a network with no IPv6 route the direct connection is
+unreachable, and the fix is the IPv4 pooler in session mode:
+
+```
+aws-1-<region>.pooler.supabase.com:5432     user=postgres.<ref>
+```
+
+Region must be the project's own; a wrong region answers `tenant/user … not found`, which is a routing error, not
+a credential error. Two further traps: Supabase signs with a **private CA** (`Supabase Root 2021 CA`), so
+`sslmode=verify-full` needs Supabase's downloaded certificate as `sslrootcert` — not a system trust store — and
+`EXPECTED_PROD_HOST` must be pinned to whichever endpoint is actually used.
+
 #### Rehearsed against PostgreSQL 17, not only stubbed
 
 Both modes were exercised end to end on local PostgreSQL 17 with `sslmode=verify-full` and a self-signed CA

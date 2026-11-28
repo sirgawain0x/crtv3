@@ -111,11 +111,17 @@ for tool in pg_dump pg_restore psql; do
   command -v "$tool" >/dev/null || stop "$tool not found (install the postgres client: brew install libpq)"
 done
 
-# --- the scratch instance must be empty -------------------------------------
+# --- the scratch instance must be empty of APPLICATION data -------------------
+# A Supabase-provisioned database legitimately contains auth, storage, extensions and vault scaffolding —
+# that scaffolding is what the dump's policies and GRANTs expect to find. What must not exist is application
+# data, or the restore would merge into an existing catalog instead of proving one.
 scratch_tables=$(psql "$SCRATCH_DB_CONN" -Atc "
   select count(*) from information_schema.tables
-   where table_schema not in ('pg_catalog','information_schema')") || stop "cannot inspect the scratch database"
-[ "$scratch_tables" = "0" ] || stop "scratch database already has $scratch_tables user tables; the restore must land in an empty instance"
+   where table_schema not in ('pg_catalog','information_schema','auth','storage','extensions','vault',
+                              'realtime','graphql','graphql_public','net','cron','pgbouncer','pgsodium',
+                              'pgsodium_masks','supabase_functions','supabase_migrations')") \
+  || stop "cannot inspect the scratch database"
+[ "$scratch_tables" = "0" ] || stop "scratch database already has $scratch_tables application tables; the restore must land in an instance with no application data"
 
 # --- optional preflight: stop here if asked ---------------------------------
 if [ "${PREFLIGHT_ONLY:-0}" = "1" ]; then
@@ -227,9 +233,111 @@ grep -qE 'TABLE DATA public video_assets' "$LIST" \
   || stop "archive does not contain TABLE DATA for public.video_assets; refusing to call this a backup"
 
 # --- restore rehearsal ------------------------------------------------------
+# A Supabase dump GRANTs and writes policies for its own roles (anon, authenticated, service_role, …).
+# A vanilla PostgreSQL instance has none of them, so the restore fails on every policy — which looks like
+# a broken backup when it is really a broken rehearsal environment. Mirror production's role NAMES from
+# production itself rather than hard-coding a list, so the rehearsal matches the database it claims to model.
+#
+# Some of those names are pre-defined or reserved in the Supabase image (e.g. supabase_realtime_admin), so a
+# per-role failure is tolerated here. If a genuinely missing role is then referenced by a policy or GRANT,
+# pg_restore fails below with the role name — which is the signal that matters, not the CREATE itself.
+echo "mirroring production role names into the scratch instance…"
+role_ddl=$(psql "$PROD_DB_CONN" -Atc "
+  select format('DO \$\$ BEGIN IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = %L) THEN CREATE ROLE %I NOLOGIN; END IF; EXCEPTION WHEN OTHERS THEN NULL; END \$\$;', rolname, rolname)
+    from pg_roles
+   where rolname <> 'postgres' and rolname !~ '^pg_'
+   order by rolname") || stop "cannot read production roles"
+printf '%s\n' "$role_ddl" | psql "$SCRATCH_DB_CONN" -q >/dev/null 2>&1 \
+  || stop "cannot reach the scratch instance to mirror roles"
+
+prod_role_count=$(printf '%s\n' "$role_ddl" | grep -c 'CREATE ROLE' || true)
+echo "production exposes $prod_role_count non-system roles; mirrored where the scratch instance allows"
+
 echo "rehearsing restore into the scratch database…"
-pg_restore --dbname "$SCRATCH_DB_CONN" --no-owner --no-privileges --clean --if-exists "$DUMP" \
-  || stop "restore rehearsal failed; production must not be touched"
+# Supabase-managed schemas are excluded on purpose. A rollback restores into Supabase (where auth, storage,
+# vault and their extensions already exist); recreating them in a plain PostgreSQL instance is neither
+# representative of that operation nor possible without Supabase's own extension builds. What this proves is
+# the property the cutover depends on: the APPLICATION schema and its data restore intact and match.
+# The excluded set is named in backup-result.json so the claim is scoped rather than implied to be total.
+managed_schemas_excluded="auth, storage, realtime, vault, extensions, graphql, graphql_public, supabase_functions, net, cron, pgbouncer, pgsodium, pgsodium_masks"
+app_schemas=$(psql "$PROD_DB_CONN" -Atc "
+  select table_schema from information_schema.tables
+   where table_type = 'BASE TABLE'
+     and table_schema not in ('auth','storage','realtime','vault','extensions','graphql','graphql_public',
+                              'supabase_functions','net','cron','pgbouncer','pgsodium','pgsodium_masks',
+                              'pg_catalog','information_schema')
+   group by 1 order by 1") || stop "cannot enumerate production schemas"
+app_schemas_flat=$(printf '%s' "$app_schemas" | tr '\n' ',' | sed 's/,$//')
+[ -n "$app_schemas_flat" ] || stop "no application schemas found in production; refusing an empty restore"
+schema_args=()
+while IFS= read -r s; do [ -n "$s" ] && schema_args+=(--schema "$s"); done <<< "$app_schemas"
+echo "restoring schemas: $app_schemas_flat"
+echo "excluding Supabase-managed: $managed_schemas_excluded"
+
+# pg_restore's --schema filter selects the objects *inside* a schema but not the CREATE SCHEMA entry, so the
+# schemas must exist first — otherwise every policy reports "schema does not exist" while the dump is fine.
+while IFS= read -r s; do
+  [ -n "$s" ] || continue
+  psql "$SCRATCH_DB_CONN" -q -v ON_ERROR_STOP=1 -c "create schema if not exists \"$s\"" >/dev/null \
+    || stop "cannot create schema '$s' in the scratch instance"
+done <<< "$app_schemas"
+
+# Extensions the app schema depends on (pg_trgm drives the trigram indexes). Mirror production's installed
+# extensions into the scratch instance with their original schema; a failure is reported rather than fatal,
+# because a genuinely missing extension then fails the restore and names itself.
+echo "mirroring production extensions…"
+ext_list=$(psql "$PROD_DB_CONN" -At -F $'\t' -c "
+  select e.extname, n.nspname from pg_extension e
+    join pg_namespace n on n.oid = e.extnamespace
+   where e.extname <> 'plpgsql'
+   order by 1") || stop "cannot read production extensions"
+ext_failures=0
+while IFS=$'\t' read -r ext schema; do
+  [ -n "$ext" ] || continue
+  psql "$SCRATCH_DB_CONN" -q -c "create schema if not exists \"$schema\"" >/dev/null 2>&1 || true
+  if ! psql "$SCRATCH_DB_CONN" -q -v ON_ERROR_STOP=1 \
+        -c "create extension if not exists \"$ext\" with schema \"$schema\"" >/dev/null 2>&1; then
+    echo "  could not create extension $ext (schema $schema)"
+    ext_failures=$((ext_failures + 1))
+  fi
+done <<< "$ext_list"
+echo "extensions mirrored; $ext_failures could not be created in this instance"
+
+# Platform scaffolding the dump assumes but does not create: Supabase provisions these, so a scratch
+# instance needs them before the dump's policies and publications can run. Each is created only when absent,
+# so a Supabase-provisioned scratch keeps its real implementations.
+psql "$SCRATCH_DB_CONN" -q -v ON_ERROR_STOP=1 >/dev/null <<'SQL' || stop "cannot prepare the scratch instance"
+DO $$
+BEGIN
+  IF NOT EXISTS (SELECT 1 FROM pg_publication WHERE pubname = 'supabase_realtime') THEN
+    CREATE PUBLICATION supabase_realtime;
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
+                  WHERE n.nspname = 'auth' AND p.proname = 'jwt') THEN
+    CREATE SCHEMA IF NOT EXISTS auth;
+    CREATE FUNCTION auth.jwt() RETURNS jsonb LANGUAGE sql STABLE AS $f$
+      SELECT coalesce(nullif(current_setting('request.jwt.claims', true), ''), '{}')::jsonb
+    $f$;
+  END IF;
+END $$;
+SQL
+
+# Neither schema order works: private's policies reference public tables, and public's policies call private
+# functions, so one pass per schema always hits a missing object. pg_restore's sections are dependency-ordered
+# by construction — pre-data creates every schema's types, functions and tables; post-data then adds policies,
+# constraints and indexes with all of them present. Only the first pass may --clean.
+restore_section() {
+  local section="$1"; shift
+  pg_restore --dbname "$SCRATCH_DB_CONN" --no-owner --no-privileges "${schema_args[@]}" "$section" "$DUMP"
+}
+echo "  pass 1/3: pre-data (schemas, types, functions, tables)"
+pg_restore --dbname "$SCRATCH_DB_CONN" --no-owner --no-privileges --clean --if-exists \
+  "${schema_args[@]}" --section=pre-data "$DUMP" \
+  || stop "restore rehearsal failed in pre-data; production must not be touched"
+echo "  pass 2/3: data"
+restore_section --section=data || stop "restore rehearsal failed on data; production must not be touched"
+echo "  pass 3/3: post-data (policies, constraints, indexes)"
+restore_section --section=post-data || stop "restore rehearsal failed on post-data; production must not be touched"
 
 prod_rows=$(psql "$PROD_DB_CONN" -Atc "select count(*) from public.video_assets") || stop "cannot count video_assets in production"
 scratch_rows=$(psql "$SCRATCH_DB_CONN" -Atc "select count(*) from public.video_assets") || stop "cannot count video_assets in the restored copy"
