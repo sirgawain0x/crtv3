@@ -64,10 +64,16 @@ export function applyReviewedPublishedExceptions(input:{plan:RemapPlan;exception
   excluded.push({videoId,legacyAssetId,legacyPlaybackId,label,reason});
  }
  const allowed=new Set(excluded.map(row=>row.videoId));
+ // An exception keeps its Livepeer identity, so a reference pointing at an excepted video needs no rewrite and
+ // is not unresolved. Without this, a metoken_transactions row pointing at an excepted asset fails the gate
+ // even though nothing about it changes — and it cannot be exempted through --preserve-references, which
+ // correctly refuses to wave away a known catalog identity.
+ const exceptedIdentities=new Set(excluded.flatMap(row=>[row.legacyAssetId,row.legacyPlaybackId]));
  return {plan:{...input.plan,
   blockers:input.plan.blockers.filter(text=>{
    const match=/^Published video (\d+) has no verified ready mapping$/.exec(text);
    return !(match&&allowed.has(Number(match[1])));
   }),
+  unresolvedReferences:input.plan.unresolvedReferences.filter(row=>!exceptedIdentities.has(row.value)),
   publishedExceptions:excluded},excluded};
 }

@@ -48,10 +48,14 @@ export function buildAssetRemapPlan(input: { videos: VideoIdentityRow[]; referen
   for (const row of input.videos) {
     if (!Number.isSafeInteger(row.id) || row.id <= 0 || videoIds.has(row.id)) throw new Error('Invalid or duplicate video row identity');
     videoIds.add(row.id);
+    // The cutover moves PUBLISHED videos only. A draft that happens to have a ready mapping stays a draft: its
+    // archive copy is an import artifact, not a decision to publish, and rewriting its identities would move a
+    // row nobody agreed to move. Scope is enforced here rather than by trimming the mapping input, so a draft
+    // can never be patched even if a mapping for it exists.
+    if (!['published', 'minted'].includes(row.status)) { plan.preservedDraftIds.push(row.id); continue; }
     const map = mappings.get(row.livepeer_asset_id || row.asset_id);
     if (!map) {
-      if (['published','minted'].includes(row.status)) plan.blockers.push(`Published video ${row.id} has no verified ready mapping`);
-      else plan.preservedDraftIds.push(row.id);
+      plan.blockers.push(`Published video ${row.id} has no verified ready mapping`);
       continue;
     }
     if ((row.livepeer_asset_id && row.livepeer_asset_id !== map.livepeer_asset_id) ||

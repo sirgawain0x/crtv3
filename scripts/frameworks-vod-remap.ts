@@ -24,7 +24,16 @@ async function main(){
  const publishedExceptions:PublishedPlaybackException[]=publishedExceptionsPath?JSON.parse(await readFile(publishedExceptionsPath,'utf8')):[];
  if(!Array.isArray(publishedExceptions))throw new Error('Invalid published playback exceptions');
  const plan=buildAssetCutoverPlan({...snapshot,mappings,archive,preserveReferences,publishedExceptions,systemAssets:[homepageHeroSource]});
+ // identityUpdates alone cannot be checked against a gate: it sums video rows with reference-row patches. Split
+ // it, so "25 published updates, zero draft updates" is verifiable by name instead of inferred from a total.
+ const videoPatches=plan.identities.patches.filter(p=>p.table==='video_assets');
+ const referencePatches=plan.identities.patches.filter(p=>p.table!=='video_assets');
+ // Measured, not asserted: which patched video rows are not published. A non-zero value here means the scope
+ // guard failed, and it would show up in the gate rather than being claimed away as zero.
+ const patchedVideoIds=new Set(videoPatches.map(p=>p.id));
+ const draftUpdates=snapshot.videos.filter(v=>!['published','minted'].includes(v.status)&&patchedVideoIds.has(v.id)).length;
  const summary={mode:'dry-run',videoRows:snapshot.videos.length,verifiedReadyMappings:mappings.length,identityUpdates:plan.identities.patches.length,
+  videoUpdates:videoPatches.length,referenceUpdates:referencePatches.length,draftUpdates,
   preservedHistoricalReferences:plan.preservedReferences.length,protectedAccessSeeds:plan.accessSeeds.length,systemAccessSeeds:plan.systemSeeds.length,preservedDrafts:plan.identities.preservedDraftIds.length,publishedExceptions:plan.publishedExceptions.length,
   blockers:plan.identities.blockers.length+plan.blockers.length,unresolvedReferences:plan.identities.unresolvedReferences.length,
   executable:!plan.identities.blockers.length&&!plan.blockers.length&&!plan.identities.unresolvedReferences.length,databaseWrites:0};

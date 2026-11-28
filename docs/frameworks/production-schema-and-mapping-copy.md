@@ -525,8 +525,10 @@ come from one path: `$GENERATED`, inside this window's `CUTOVER_DIR`.
 Expected, exactly:
 
 ```json
-{"mode":"dry-run","videoRows":28,"verifiedReadyMappings":25,"identityUpdates":25,
- "publishedExceptions":3,"blockers":0,"unresolvedReferences":0,"executable":true,"databaseWrites":0}
+{"mode":"dry-run","videoRows":52,"verifiedReadyMappings":41,"identityUpdates":36,
+ "videoUpdates":25,"referenceUpdates":11,"draftUpdates":0,
+ "publishedExceptions":3,"preservedHistoricalReferences":21,
+ "blockers":0,"unresolvedReferences":0,"executable":true,"databaseWrites":0}
 ```
 
 Any deviation means stop: 24 updates is a mapping that did not copy, 4 exceptions is an exception the
