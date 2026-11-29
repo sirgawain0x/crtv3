@@ -48,7 +48,15 @@ export async function handlePlaybackInfo(request: NextRequest): Promise<NextResp
     let canonicalPlaybackId = playbackId;
     if (provider.id === 'frameworks') {
       try { canonicalPlaybackId = await resolveFrameworksPlaybackAlias(playbackId); }
-      catch { return NextResponse.json({ error: 'Playback lookup unavailable' }, { status: 503 }); }
+      catch (error) {
+        // Log the branch and its cause: this 503 is intermittent in production (#500), so a response body alone
+        // cannot be diagnosed after the fact. Nothing secret is recorded — the playback id is the requested
+        // identity, not a credential.
+        serverLogger.error('[frameworks playback] alias lookup failed', {
+          playbackId, message: error instanceof Error ? error.message : 'unknown',
+        });
+        return NextResponse.json({ error: 'Playback lookup unavailable' }, { status: 503 });
+      }
     }
     // Reuse the same owner/publication/MeToken checks as the explicit token endpoint.
     // This is an in-process call, not an HTTP request or an authorization bypass.
@@ -62,6 +70,10 @@ export async function handlePlaybackInfo(request: NextRequest): Promise<NextResp
       if (!authorization.ok) return authorization;
       const result = await authorization.json();
       if (typeof result.token !== 'string' || !result.token) {
+        serverLogger.error('[frameworks playback] viewer token unavailable', {
+          playbackId: canonicalPlaybackId,
+          signJwtStatus: authorization.status,
+        });
         return NextResponse.json({ error: 'Playback authorization unavailable' }, { status: 503 });
       }
       viewerToken = result.token;
@@ -98,7 +110,13 @@ export async function handlePlaybackInfo(request: NextRequest): Promise<NextResp
               origin: new URL(request.url).origin,
             })
           : undefined;
-      } catch {
+      } catch (error) {
+        // The sub-cause of a routing failure was previously discarded here, which is why three production 503s
+        // could not be attributed to a branch (#500). Message only: the resolved URL would carry the viewer token.
+        serverLogger.error('[frameworks playback] hls resolution failed', {
+          playbackId: canonicalPlaybackId,
+          message: error instanceof Error ? error.message : 'unknown',
+        });
         return NextResponse.json({ error: 'Playback routing unavailable', code: 'PLAYBACK_ROUTING_UNAVAILABLE' }, {
           status: 503, headers: { 'Cache-Control': 'private, no-store' },
         });
