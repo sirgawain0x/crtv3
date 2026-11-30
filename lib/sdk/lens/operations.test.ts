@@ -39,6 +39,18 @@ describe('submitLensOperation', () => {
     await expect(operation).resolves.toEqual({ txHash, postId: null });
   });
 
+  it('retries when Lens throws before the post lookup is available', async () => {
+    vi.useFakeTimers();
+    fetchPost.mockRejectedValueOnce(new Error('Unexpected number of rows'));
+    fetchPost.mockResolvedValueOnce({ isOk: () => true, value: { id: postId } });
+
+    const operation = submitLensOperation(session(), undefined, response);
+    await vi.runAllTimersAsync();
+
+    await expect(operation).resolves.toEqual({ txHash, postId });
+    expect(fetchPost).toHaveBeenCalledTimes(2);
+  });
+
   it('skips post lookup when indexing fails', async () => {
     const client = session({ isErr: () => true, error: new Error('Indexing failed') });
 

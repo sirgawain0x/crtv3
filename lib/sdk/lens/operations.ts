@@ -37,9 +37,13 @@ export async function submitLensOperation(
       await new Promise((resolve) => setTimeout(resolve, RESOLVE_DELAY_MS));
     }
 
-    const post = await fetchPost(sessionClient, { txHash });
-    if (post.isOk() && post.value?.id && !TRANSACTION_HASH.test(post.value.id)) {
-      return { txHash, postId: post.value.id };
+    try {
+      const post = await fetchPost(sessionClient, { txHash });
+      if (post.isOk() && post.value?.id && !TRANSACTION_HASH.test(post.value.id)) {
+        return { txHash, postId: post.value.id };
+      }
+    } catch {
+      // Lens can return a GraphQL error while the transaction-to-post lookup is pending.
     }
   }
 

@@ -28,11 +28,7 @@ const ME_QUERY = `
             owner
             metadata {
               name
-              picture {
-                raw {
-                  uri
-                }
-              }
+              picture
             }
             username {
               localName
@@ -45,11 +41,7 @@ const ME_QUERY = `
             owner
             metadata {
               name
-              picture {
-                raw {
-                  uri
-                }
-              }
+              picture
             }
             username {
               localName
@@ -111,13 +103,13 @@ export async function fetchLensMe(accessToken: string): Promise<LensMeResult | n
     return null;
   }
 
-  const rawUri = account.metadata?.picture?.raw?.uri;
+  const avatarUri = account.metadata?.picture;
 
   return {
     address: account.address.toLowerCase() as Address,
     app: me.appLoggedIn.toLowerCase() as Address,
     handle: account.username?.localName ?? account.metadata?.name ?? null,
-    avatarUri: typeof rawUri === 'string' ? rawUri : null,
+    avatarUri: typeof avatarUri === 'string' ? avatarUri : null,
     role: typename === 'AccountManaged' ? 'manager' : 'owner',
   };
 }

@@ -3,13 +3,17 @@ import { verifyLensAccessToken } from './me';
 
 const appAddress = '0x1111111111111111111111111111111111111111';
 const lensAccount = '0x2222222222222222222222222222222222222222';
+const avatarUri = 'ipfs://lens-profile-avatar';
 
 function mockMe(appLoggedIn: string, role = 'AccountOwned') {
   const fetch = vi.fn().mockResolvedValue(Response.json({
     data: {
       me: {
         appLoggedIn,
-        loggedInAs: { __typename: role, account: { address: lensAccount } },
+        loggedInAs: {
+          __typename: role,
+          account: { address: lensAccount, metadata: { picture: avatarUri } },
+        },
       },
     },
   }));
@@ -29,6 +33,7 @@ describe('verifyLensAccessToken', () => {
     await expect(verifyLensAccessToken('session-token')).resolves.toMatchObject({
       address: lensAccount,
       role: 'owner',
+      avatarUri,
     });
 
     mockMe(appAddress, 'AccountManaged');
