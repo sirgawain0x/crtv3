@@ -1,3 +1,6 @@
+import { withPlatformApiPaymentHeaders } from "@/lib/payments/payment-response";
+
+import { requirePlatformApiAccess } from "@/lib/middleware/platformApiAccess";
 import { NextRequest, NextResponse } from 'next/server';
 import { createClient } from '@/lib/sdk/supabase/server';
 import { formatEther, createPublicClient, http, fallback, parseAbi } from 'viem';
@@ -6,6 +9,7 @@ import { METOKEN_ABI } from '@/lib/contracts/MeToken';
 import { serverLogger } from '@/lib/utils/logger';
 import { METOKEN_DIAMOND_BASE } from '@/lib/contracts/metokens/deployments';
 import { calculateMeTokenVaultTvlUsd } from '@/lib/utils/hubAssetUtils';
+import { meTokenSupplyToHuman, toFiniteNumber } from '@/lib/metokens/units';
 
 const DIAMOND = METOKEN_DIAMOND_BASE;
 
@@ -21,6 +25,9 @@ export async function GET(
   request: NextRequest,
   { params }: { params: Promise<{ address: string }> }
 ) {
+  const access = await requirePlatformApiAccess(request, { resource: "market.history" });
+  if (!access.allowed) return access.response;
+
   try {
     const { address } = await params;
     const { searchParams } = new URL(request.url);
@@ -29,10 +36,10 @@ export async function GET(
     const interval = searchParams.get('interval') as 'hour' | 'day' || 'hour';
 
     if (!address) {
-      return NextResponse.json(
+      return withPlatformApiPaymentHeaders(NextResponse.json(
         { error: 'Token address is required' },
         { status: 400 }
-      );
+      ), access);
     }
 
     const supabase = await createClient();
@@ -40,7 +47,7 @@ export async function GET(
     // Get MeToken info
     const { data: meToken, error: meTokenError } = await supabase
       .from('metokens')
-      .select('id, address, total_supply, tvl, hub_id')
+      .select('id, address, total_supply, tvl, hub_id, created_at')
       .eq('address', address.toLowerCase())
       .single();
 
@@ -48,23 +55,23 @@ export async function GET(
       serverLogger.error('Error fetching MeToken:', meTokenError);
       // If it's a "not found" error, return 404
       if (meTokenError.code === 'PGRST116') {
-        return NextResponse.json(
+        return withPlatformApiPaymentHeaders(NextResponse.json(
           { error: 'Token not found' },
           { status: 404 }
-        );
+        ), access);
       }
       // Otherwise return 500
-      return NextResponse.json(
+      return withPlatformApiPaymentHeaders(NextResponse.json(
         { error: 'Failed to fetch token information', details: meTokenError.message },
         { status: 500 }
-      );
+      ), access);
     }
 
     if (!meToken) {
-      return NextResponse.json(
+      return withPlatformApiPaymentHeaders(NextResponse.json(
         { error: 'Token not found' },
         { status: 404 }
-      );
+      ), access);
     }
 
     // Calculate time range
@@ -79,7 +86,9 @@ export async function GET(
         startDate = new Date(now.getTime() - 30 * 24 * 60 * 60 * 1000);
         break;
       case 'all':
-        startDate = new Date(0); // Beginning of time
+        // Start at the token's creation, not the Unix epoch: an epoch-0 point
+        // stretches the x-axis across 56 years of empty space.
+        startDate = meToken.created_at ? new Date(meToken.created_at) : new Date(0);
         break;
       default:
         startDate = new Date(now.getTime() - 7 * 24 * 60 * 60 * 1000);
@@ -94,13 +103,13 @@ export async function GET(
       .order('created_at', { ascending: true });
 
     // Calculate current price for fallback response
-    // Calculate current price for fallback response
-    let currentTotalSupply = BigInt(meToken.total_supply || 0);
+    // Supply is stored as an 18-decimal wei string; TVL is hub-asset USD.
+    let currentSupplyTokens = meTokenSupplyToHuman(meToken.total_supply);
     let currentTvl = meToken.tvl || 0;
 
     // Fallback to blockchain if data is zero/missing in DB
     // This ensures we show the correct price even if the DB indexer is lagging
-    if (currentTotalSupply === BigInt(0) || currentTvl === 0) {
+    if (currentSupplyTokens === 0 || currentTvl === 0) {
       try {
         serverLogger.debug('DB data missing/zero, fetching from blockchain for:', meToken.address);
         const apiKey = process.env.NEXT_PUBLIC_ALCHEMY_API_KEY;
@@ -133,7 +142,7 @@ export async function GET(
         ]);
 
         if (totalSupply) {
-          currentTotalSupply = totalSupply;
+          currentSupplyTokens = Number(formatEther(totalSupply));
         }
 
         if (infoData) {
@@ -148,7 +157,7 @@ export async function GET(
         }
 
         serverLogger.debug('Fetched live data:', {
-          supply: currentTotalSupply.toString(),
+          supplyTokens: currentSupplyTokens,
           tvl: currentTvl
         });
 
@@ -157,15 +166,13 @@ export async function GET(
       }
     }
 
-    const currentPrice = currentTotalSupply > 0
-      ? currentTvl / parseFloat(formatEther(currentTotalSupply))
-      : 0;
+    const currentPrice = currentSupplyTokens > 0 ? currentTvl / currentSupplyTokens : 0;
 
     serverLogger.debug('Final price values (DB + Chain fallback):', {
       address: meToken.address,
       dbSupply: meToken.total_supply,
       dbTvl: meToken.tvl,
-      finalSupply: currentTotalSupply.toString(),
+      finalSupplyTokens: currentSupplyTokens,
       finalTvl: currentTvl,
       calculatedPrice: currentPrice,
     });
@@ -173,14 +180,14 @@ export async function GET(
     if (txError) {
       serverLogger.error('Error fetching transactions:', txError);
       // Return empty history instead of error if query fails
-      return NextResponse.json({
+      return withPlatformApiPaymentHeaders(NextResponse.json({
         data: [],
         token: {
           address: meToken.address,
           current_price: currentPrice,
           current_tvl: meToken.tvl,
         },
-      });
+      }), access);
     }
 
     // Group transactions by time interval
@@ -192,20 +199,18 @@ export async function GET(
     }>();
 
     const currentTimestamp = Math.floor(now.getTime() / 1000);
-    const currentKey = interval === 'hour'
-      ? new Date(currentTimestamp * 1000).toISOString().slice(0, 13) + ':00:00'
-      : new Date(currentTimestamp * 1000).toISOString().slice(0, 10);
 
     // Process transactions to build price history
     // Logic: We have the *Current* state (reliable) and the list of transactions in the period.
     // To find the *Start* state (at startDate), we must "reverse replay" the transactions from Current backwards.
     // Then we can forward replay to generate the points.
 
-    let runningSupply = BigInt(0);
+    let runningSupply = 0;
     let runningTvl = 0;
 
-    // 1. Reverse Replay to find initial state
-    let replaySupply = currentTotalSupply;
+    // 1. Reverse Replay to find initial state.
+    // All values are whole units: supply in MeTokens, TVL in hub-asset USD.
+    let replaySupply = currentSupplyTokens;
     let replayTvl = currentTvl;
 
     // Sort descending for reverse replay
@@ -214,48 +219,36 @@ export async function GET(
     );
 
     for (const tx of reverseTxs) {
-      const amount = BigInt(Math.floor(tx.amount || 0));
-      const collateral = parseFloat(tx.collateral_amount?.toString() || '0');
+      const amount = toFiniteNumber(tx.amount);
+      const collateral = toFiniteNumber(tx.collateral_amount);
 
       // Price at this moment (approximate using current replay state)
-      const replayPrice = replaySupply > 0n ? replayTvl / parseFloat(formatEther(replaySupply)) : 0;
+      const replayPrice = replaySupply > 0 ? replayTvl / replaySupply : 0;
 
       if (tx.transaction_type === 'mint') {
         // Undo Mint: Remove supply, remove collateral
         replaySupply -= amount;
         replayTvl -= collateral;
       } else if (tx.transaction_type === 'burn') {
-        // Undo Burn: Add supply back, add collateral back
+        // Undo Burn: add the supply back and the collateral that was returned
         replaySupply += amount;
-        // Estimate collateral returned if not stored: amount * price
-        // If collateral_amount exists (it should for burns in a perfect world, but might not), use it? 
-        // DB schema says collateral_amount is there.
-        // If assume collateral_amount is accurate:
-        // replayTvl += collateral; 
-        // But in `history` route we see collateral_amount is often used for mints.
-        // Let's stick to estimation if collateral is 0 or low? 
-        // For consistency with forward pass, let's use the price estimation derived from similar logic.
-        // Forward pass says: `returnedEstimate = ... * preTxPrice`.
-
-        // Undo burn: Tvl = Tvl_after + returned.
-        // returned = amount * price_before_burn.  
-        // price_before_burn = (Tvl_after + returned) / (Supply_after + amount).
-        // This is circular if we don't know returned.
-
-        // Let's use the simple approximation: 
-        const estimatedValue = parseFloat(formatEther(amount)) * replayPrice;
-        replayTvl += estimatedValue;
+        replayTvl += collateral > 0 ? collateral : amount * replayPrice;
       }
     }
 
     // Set initial running values (clamped to 0 to avoid precision errors causing negatives)
-    runningSupply = replaySupply > 0n ? replaySupply : 0n;
+    runningSupply = replaySupply > 0 ? replaySupply : 0;
     runningTvl = replayTvl > 0 ? replayTvl : 0;
 
+    // Snapshot the state at the start of the period BEFORE the forward replay
+    // mutates the running values — this is the baseline for the period % gain.
+    const startSupply = runningSupply;
+    const startTvl = runningTvl;
+
     serverLogger.debug('Reverse Replay Result:', {
-      currentSupply: currentTotalSupply.toString(),
+      currentSupply: currentSupplyTokens,
       currentTvl,
-      startSupply: runningSupply.toString(),
+      startSupply: runningSupply,
       startTvl: runningTvl,
       txCount: transactions?.length
     });
@@ -276,37 +269,26 @@ export async function GET(
         : txDate.toISOString().slice(0, 10);
 
       // Calculate price BEFORE this transaction to estimate returned value for burns
-      const preTxPrice = runningSupply > 0n
-        ? runningTvl / parseFloat(formatEther(runningSupply))
-        : 0;
+      const preTxPrice = runningSupply > 0 ? runningTvl / runningSupply : 0;
 
-      // Update running totals based on transaction type
+      // Update running totals based on transaction type (whole units throughout)
+      const amount = toFiniteNumber(tx.amount);
+      const collateral = toFiniteNumber(tx.collateral_amount);
+
       if (tx.transaction_type === 'mint') {
-        // Fallback: Use 'amount' as proxy for minted tokens if better data unavailable
-        const minted = BigInt(Math.floor(tx.amount || 0));
-        const collateral = parseFloat(tx.collateral_amount?.toString() || '0');
-        runningSupply += minted;
+        runningSupply += amount;
         runningTvl += collateral;
       } else if (tx.transaction_type === 'burn') {
-        const burned = BigInt(Math.floor(tx.amount || 0));
-
-        // ESTIMATION: We lack assets_returned in DB.
-        // Estimate returned assets based on the price *before* the burn.
-        // This assumes the burn happened at approximately the current calculated price.
-        // returned = burned_tokens * price_per_token
-        const returnedEstimate = parseFloat(formatEther(burned)) * preTxPrice;
-
-        runningSupply -= burned;
-        runningTvl -= returnedEstimate;
-
-        // Safety check: TVL shouldn't go below 0 (though technically possible with slippage/fees, for display we clamp)
+        // Use the value actually returned when we have it, otherwise value the
+        // burn at the price just before it happened.
+        const returned = collateral > 0 ? collateral : amount * preTxPrice;
+        runningSupply -= amount;
+        runningTvl -= returned;
         if (runningTvl < 0) runningTvl = 0;
       }
 
       // Calculate price AFTER this transaction
-      const price = runningSupply > 0n
-        ? runningTvl / parseFloat(formatEther(runningSupply))
-        : 0;
+      const price = runningSupply > 0 ? runningTvl / runningSupply : 0;
 
       // Get or create bucket
       if (!historyMap.has(bucketKey)) {
@@ -321,11 +303,7 @@ export async function GET(
       const bucket = historyMap.get(bucketKey)!;
       bucket.prices.push(price);
       bucket.tvls.push(runningTvl);
-
-      const volume = tx.transaction_type === 'mint'
-        ? parseFloat(tx.collateral_amount?.toString() || tx.amount?.toString() || '0')
-        : parseFloat(tx.amount?.toString() || '0') * preTxPrice; // Estimate volume in DAI
-      bucket.volumes.push(volume);
+      bucket.volumes.push(collateral > 0 ? collateral : amount * preTxPrice);
     }
 
     // Add Start Point (Crucial for Charts/Gains)
@@ -337,15 +315,13 @@ export async function GET(
       : startDate.toISOString().slice(0, 10);
 
     if (!historyMap.has(startBucketKey)) {
-      const startPrice = runningSupply > 0n
-        ? runningTvl / parseFloat(formatEther(runningSupply))
-        : 0;
+      const startPrice = startSupply > 0 ? startTvl / startSupply : 0;
 
       historyMap.set(startBucketKey, {
         timestamp: startTimestamp,
         prices: [startPrice],
         volumes: [0], // No volume at the exact start snapshot
-        tvls: [runningTvl],
+        tvls: [startTvl],
       });
     }
 
@@ -357,7 +333,7 @@ export async function GET(
       (a, b) => a[1].timestamp - b[1].timestamp
     );
 
-    for (const [key, bucket] of sortedBuckets) {
+    for (const [, bucket] of sortedBuckets) {
       // Calculate averages for the bucket
       const avgPrice = bucket.prices.length > 0
         ? bucket.prices.reduce((sum, p) => sum + p, 0) / bucket.prices.length
@@ -386,20 +362,20 @@ export async function GET(
       });
     }
 
-    return NextResponse.json({
+    return withPlatformApiPaymentHeaders(NextResponse.json({
       data: history,
       token: {
         address: meToken.address,
         current_price: currentPrice,
         current_tvl: currentTvl,
       },
-    });
+    }), access);
   } catch (error) {
     serverLogger.error('Error fetching price history:', error);
-    return NextResponse.json(
+    return withPlatformApiPaymentHeaders(NextResponse.json(
       { error: 'Failed to fetch price history', details: error instanceof Error ? error.message : 'Unknown error' },
       { status: 500 }
-    );
+    ), access);
   }
 }
 

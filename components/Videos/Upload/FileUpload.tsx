@@ -15,6 +15,7 @@ import { updateVideoAsset } from "@/services/video-assets";
 import { useUniversalAccount } from "@/lib/hooks/accountkit/useUniversalAccount";
 // import { useTranscoder } from "@/lib/hooks/useTranscoder";
 import { logger } from "@/lib/utils/logger";
+import { inspectVideoFile, summarizePreflight } from "@/lib/media/mp4-preflight";
 
 const CREATIVE_PIXELS_URL =
   process.env.NEXT_PUBLIC_CREATIVE_PIXELS_URL ||
@@ -218,6 +219,33 @@ const FileUpload: React.FC<FileUploadProps> = ({
 
     try {
       logger.debug("Start upload - using smart account address:", address, "type:", type);
+
+      // Pre-flight the container before creating the asset: uploads go straight
+      // to Livepeer over TUS, so this is the last point where the bytes are ours
+      // to inspect — and rejecting here avoids an orphan asset and a failed
+      // artifact that has to be reprocessed by hand.
+      try {
+        const preflight = await inspectVideoFile(fileToUpload);
+        const warnings = preflight.issues.filter((issue) => issue.severity === "warning");
+        if (warnings.length > 0) {
+          logger.warn("Upload pre-flight warnings:", warnings.map((w) => w.code));
+        }
+        if (!preflight.ok) {
+          logger.warn("Upload blocked by pre-flight:", preflight.issues.map((i) => i.code));
+          const blocking = preflight.issues.filter((issue) => issue.severity === "error");
+          toast.error("This file can't be processed as-is", {
+            description: blocking[0]?.message,
+            duration: 12000,
+          });
+          setError(summarizePreflight(preflight));
+          setUploadState("idle");
+          return;
+        }
+      } catch (preflightError) {
+        // Never block an upload because the inspector failed — it is an
+        // optimisation, not a gate.
+        logger.warn("Upload pre-flight could not run; continuing:", preflightError);
+      }
 
       const uploadRequestResult = await getLivepeerUploadUrl(
         newAssetTitle || fileToUpload.name || "new file name",

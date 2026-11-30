@@ -3,6 +3,7 @@
 import { useIsMember } from "../unlock/useIsMember";
 import { buildSponsoredAttestationGasContext } from "@/lib/eas/attestation-gas";
 import { buildMeTokenCreationGasContext } from "@/lib/metokens/metoken-gas";
+import { isGasSponsorshipEnabled, isUsdcGasPaymentEnabled } from "@/lib/wallet/gas-policy";
 
 // Base USDC Address
 const USDC_ADDRESS = "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913";
@@ -50,7 +51,7 @@ export function useGasSponsorship() {
         }
 
         // 1. Sponsored Policy (Members Only or Explicit Request if Policy Exists)
-        if (preferredMethod === 'sponsored' && SPONSORED_POLICY_ID) {
+        if (isGasSponsorshipEnabled() && preferredMethod === 'sponsored' && SPONSORED_POLICY_ID) {
             // Only allow if member OR if we want to try it anyway (though member check is usually good)
             // For now, let's respect the membership check for automatic sponsorship, 
             // but if passed explicitly as 'sponsored', maybe we should try? 
@@ -71,7 +72,7 @@ export function useGasSponsorship() {
         }
 
         // 2. USDC Policy
-        if (USDC_POLICY_ID && preferredMethod === 'usdc') {
+        if (isUsdcGasPaymentEnabled() && USDC_POLICY_ID && preferredMethod === 'usdc') {
             console.log('✅ Using USDC gas payment');
             return {
                 context: {
@@ -100,7 +101,7 @@ export function useGasSponsorship() {
      * When set, you do not need STORY_PROTOCOL_PRIVATE_KEY to pay gas for Story deploy/interactions.
      */
     const getStoryGasContext = (): { context: GasSponsorshipContext | undefined; isSponsored: boolean } => {
-        if (STORY_POLICY_ID) {
+        if (isGasSponsorshipEnabled() && STORY_POLICY_ID) {
             return {
                 context: {
                     paymasterService: { policyId: STORY_POLICY_ID },

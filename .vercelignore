@@ -1,0 +1,27 @@
+# Keep local credentials and development state out of source uploads.
+.env*
+**/.env*
+.aws
+.codex
+.agents
+.agent
+.claude
+.cursor
+.git
+.next
+.vercel
+node_modules
+**/node_modules
+.pnpm-store
+.yarn-cache-local
+*.tsbuildinfo
+# Local Foundry import links point outside the deployment archive.
+contracts/interface
+eip/interface/IERC165.sol
+eip/interface/IERC20.sol
+eip/interface/IERC2981.sol
+eip/interface/IERC4906.sol
+eip/interface/IERC721.sol
+lib/Address.sol
+lib/CurrencyTransferLib.sol
+lib/FeeType.sol

@@ -17,7 +17,8 @@ import { orbPollToTally, orbPollUserChoice } from "@/lib/sdk/orb/polls/tally";
 import type { OrbPollVotersData } from "@/lib/sdk/orb/polls/types";
 import { useSongCupOrbPollVote } from "@/lib/hooks/song-cup/useSongCupOrbPollVote";
 import { useSongCupOrbPollCreate } from "@/lib/hooks/song-cup/useSongCupOrbPollCreate";
-import { useOrbSession } from "@/lib/hooks/orb/useOrbSession";
+import { useLensSession } from "@/context/LensSessionContext";
+import { getLensSessionAccessToken } from "@/lib/sdk/lens/session";
 import { logger } from "@/lib/utils/logger";
 
 export type SongCupMatchupWithVotes = SongCupMatchup & {
@@ -68,7 +69,7 @@ export function useSongCupMatchups(
   walletAddress: string | null,
   filter: SongCupMatchupFilter = "all",
 ) {
-  const { session } = useOrbSession();
+  const { sessionClient } = useLensSession();
   const { voteOnPoll } = useSongCupOrbPollVote();
   const { createPollPost } = useSongCupOrbPollCreate();
 
@@ -89,7 +90,7 @@ export function useSongCupMatchups(
         return;
       }
 
-      const token = session?.accessToken ?? null;
+      const token = sessionClient ? await getLensSessionAccessToken(sessionClient) : null;
       const entries = await Promise.all(
         pollIds.map(async (id) => {
           const data = await fetchPollResults(id, token);
@@ -103,7 +104,7 @@ export function useSongCupMatchups(
       }
       setPollResults(next);
     },
-    [session?.accessToken],
+    [sessionClient],
   );
 
   const fetchAll = useCallback(async () => {

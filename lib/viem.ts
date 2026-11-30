@@ -1,15 +1,16 @@
 import { createPublicClient, http, type Address } from "viem";
-import { alchemy, base } from "@account-kit/infra";
+import { base } from "@account-kit/infra";
 
-const apiKey = process.env.NEXT_PUBLIC_ALCHEMY_API_KEY;
+import { getBaseRpcUrl } from "@/lib/chain/base-rpc";
 export const fallbackRpc = "https://mainnet.base.org";
 
 // Create a public client for reading blockchain data
 export const publicClient = createPublicClient({
   chain: base,
-  transport: apiKey
-    ? alchemy({ apiKey })
-    : http(fallbackRpc),
+  batch: { multicall: true },
+  cacheTime: 10_000,
+  pollingInterval: 15_000,
+  transport: http(getBaseRpcUrl(), { retryCount: 1, timeout: 10_000 }),
 });
 
 /** Base public RPC client used when the primary Alchemy transport errors. */

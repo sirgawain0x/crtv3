@@ -154,7 +154,7 @@ This integration enables CRTV4 to provide features like wallet-less authenticati
 
 ### Prerequisites
 
-- Node.js 18+ and yarn/npm
+- Node.js 22+ and pnpm 10.26.2 (via Corepack)
 - An Alchemy API key
 - A Livepeer API key
 
@@ -170,8 +170,11 @@ cd crtv4
 2. Install dependencies:
 
 ```bash
-yarn install
+corepack enable
+pnpm install --frozen-lockfile
 ```
+
+Use pnpm for the root application so installs apply the checked-in Next.js patch and dependency overrides. Vercel explicitly runs pnpm 10.26.2 with the same frozen lockfile.
 
 3. Set up environment variables:
 
@@ -189,7 +192,7 @@ Copy **`.env.example`** to `.env.local` and fill in values (see **[ENVIRONMENT_S
 4. Run the development server:
 
 ```bash
-yarn dev
+pnpm dev
 ```
 
 5. Open [http://localhost:3000](http://localhost:3000) in your browser.

@@ -1,3 +1,4 @@
+import { withPlatformApiPaymentHeaders } from "@/lib/payments/payment-response";
 import { NextRequest, NextResponse } from "next/server";
 import { requireHumanOrVerifiedBot } from "@/lib/middleware/botIdGuard";
 import { rateLimiters } from "@/lib/middleware/rateLimit";
@@ -8,17 +9,17 @@ export async function POST(
   request: NextRequest,
   { params }: { params: Promise<{ streamId: string }> }
 ) {
-  const botCheck = await requireHumanOrVerifiedBot("stream-recording");
+  const botCheck = await requireHumanOrVerifiedBot("stream-recording", request);
   if (!botCheck.allowed) {
     return botCheck.response;
   }
 
   const rl = await rateLimiters.standard(request);
-  if (rl) return rl;
+  if (rl) return withPlatformApiPaymentHeaders(rl, botCheck);
 
   const { streamId } = await params;
   if (!streamId?.trim()) {
-    return NextResponse.json({ error: "streamId is required" }, { status: 400 });
+    return withPlatformApiPaymentHeaders(NextResponse.json({ error: "streamId is required" }, { status: 400 }), botCheck);
   }
 
   let body: { record?: boolean } = {};
@@ -33,11 +34,11 @@ export async function POST(
 
   try {
     await enableStreamRecording(streamId.trim(), record);
-    return NextResponse.json({ ok: true, record });
+    return withPlatformApiPaymentHeaders(NextResponse.json({ ok: true, record }), botCheck);
   } catch (e: unknown) {
     serverLogger.error("Failed to set stream recording state:", e);
     const message =
       e instanceof Error ? e.message : "Failed to set stream recording state";
-    return NextResponse.json({ error: message }, { status: 500 });
+    return withPlatformApiPaymentHeaders(NextResponse.json({ error: message }, { status: 500 }), botCheck);
   }
 }

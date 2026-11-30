@@ -6,7 +6,7 @@
       "NODE_OPTIONS": "--max-old-space-size=6144 --no-deprecation"
     }
   },
-  "installCommand": "yarn install --production=false --network-timeout 600000",
+  "installCommand": "npx --yes pnpm@10.26.2 install --frozen-lockfile",
   "crons": [
     {
       "path": "/api/video-assets/sync-views/cron",
@@ -17,8 +17,16 @@
       "schedule": "0 3 * * *"
     },
     {
+      "path": "/api/metokens/indexer/cron",
+      "schedule": "*/5 * * * *"
+    },
+    {
       "path": "/api/campaigns/sync/cron",
       "schedule": "*/15 * * * *"
+    },
+    {
+      "path": "/api/notifications/dispatch",
+      "schedule": "*/5 * * * *"
     }
   ]
 }
