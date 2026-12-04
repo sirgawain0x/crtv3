@@ -15,7 +15,7 @@ beforeAll(async () => {
     create table public.video_comments (id integer primary key);
     insert into public.video_comments values (1), (2);
   `);
-  await db.exec(readFileSync(new URL("./20261204211150_comment_tip_receipts.sql", import.meta.url), "utf8"));
+  await db.exec(readFileSync(new URL("./20261204212518_comment_tip_receipts.sql", import.meta.url), "utf8"));
 }, 30_000);
 
 afterAll(() => db.close());

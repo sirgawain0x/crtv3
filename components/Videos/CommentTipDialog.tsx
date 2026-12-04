@@ -41,7 +41,8 @@ export function CommentTipDialog({
   const { getAuthHeaders } = useWalletAuth();
   const titleRef = useRef<HTMLHeadingElement>(null);
   const inFlight = useRef(false);
-  const [busy, setBusy] = useState(false);
+  const [activity, setActivity] = useState<"send" | "check" | null>(null);
+  const busy = activity !== null;
   const [message, setMessage] = useState("");
   const recipient = getCommentTipRecipient(author, address ?? null);
   const onBase = client?.chain?.id === COMMENT_TIP_CHAIN_ID;
@@ -96,7 +97,7 @@ export function CommentTipDialog({
     event.preventDefault();
     if (inFlight.current || locked || !client || !onBase || !samePayer || !recipient) return;
     inFlight.current = true;
-    setBusy(true);
+    setActivity("send");
     setMessage("");
     try {
       const headers = await getAuthHeaders();
@@ -138,14 +139,14 @@ export function CommentTipDialog({
       setMessage(error instanceof Error ? error.message : "Tip status is temporarily unavailable.");
     } finally {
       inFlight.current = false;
-      setBusy(false);
+      setActivity(null);
     }
   }
 
   async function checkStatus() {
     if (inFlight.current || !samePayer || !onBase) return;
     inFlight.current = true;
-    setBusy(true);
+    setActivity("check");
     setMessage("");
     try {
       const headers = await getAuthHeaders();
@@ -171,7 +172,7 @@ export function CommentTipDialog({
       setMessage(error instanceof Error ? error.message : "Tip status is temporarily unavailable.");
     } finally {
       inFlight.current = false;
-      setBusy(false);
+      setActivity(null);
     }
   }
 
@@ -214,7 +215,7 @@ export function CommentTipDialog({
               </Button>
               {locked ? (
                 <Button type="button" disabled={busy || !samePayer || !onBase} onClick={checkStatus}>
-                  {busy ? "Checking tip…" : "Check status"}
+                  {activity === "send" && !tip?.operation_id ? "Waiting for wallet…" : busy ? "Checking tip…" : "Check status"}
                 </Button>
               ) : (
                 <Button type="submit" disabled={busy || !recipient || !onBase || !samePayer}>
