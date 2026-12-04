@@ -17,6 +17,10 @@ import {
   type StreamTipEvent,
 } from "@/lib/hooks/live/useStreamTipEvents";
 
+// A busy stream uses at most six automatic requests per minute. The API’s
+// 20-request allowance also covers opening the ledger and wallet-history reads.
+const LIVE_SUMMARY_REFRESH_MS = 10_000;
+
 type TipRow = {
   id: string;
   wallet: string;
@@ -156,7 +160,7 @@ function TipLedgerDrawerContent({
       refreshTimer.current = setTimeout(() => {
         refreshTimer.current = null;
         setSummaryRevision((revision) => revision + 1);
-      }, 1000);
+      }, LIVE_SUMMARY_REFRESH_MS);
     }
   }, [open]);
 
