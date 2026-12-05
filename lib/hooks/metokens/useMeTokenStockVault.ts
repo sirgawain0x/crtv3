@@ -134,8 +134,9 @@ export interface ConfigureStockStrategyInput {
 }
 
 export function useMeTokenStockVault(
-  meTokenAddress?: Address,
-  catalogAddresses: Address[] = []
+  meTokenAddress: Address | undefined,
+  catalogAddresses: Address[],
+  authorizeExposure: (wallet: Address) => Promise<boolean>
 ) {
   const { client } = useSmartAccountClient({});
   const { getGasContext } = useGasSponsorship();
@@ -462,7 +463,8 @@ export function useMeTokenStockVault(
     async (
       calls: Array<{ target: Address; data: `0x${string}`; value?: bigint }>,
       successTitle: string,
-      successDesc: string
+      successDesc: string,
+      requiresEligibility = false
     ) => {
       if (!client) {
         toast({
@@ -475,6 +477,10 @@ export function useMeTokenStockVault(
 
       setIsSubmitting(true);
       try {
+        if (requiresEligibility && !(await authorizeExposure(client.account.address))) {
+          throw new Error('Verify Stock Vault eligibility before starting this transaction.');
+        }
+
         const uoPayload =
           calls.length === 1
             ? {
@@ -520,7 +526,7 @@ export function useMeTokenStockVault(
         setIsSubmitting(false);
       }
     },
-    [client, getGasContext, refetch, toast]
+    [authorizeExposure, client, getGasContext, refetch, toast]
   );
 
   const configureStrategy = useCallback(
@@ -543,7 +549,8 @@ export function useMeTokenStockVault(
       return sendDiamondCalls(
         [{ target: METOKEN_DIAMOND_BASE, data }],
         'Stock Vault Configured',
-        'Your Creator Retirement Fund basket has been saved on Base.'
+        'Your Creator Retirement Fund basket has been saved on Base.',
+        true
       );
     },
     [meTokenAddress, sendDiamondCalls]
@@ -582,7 +589,8 @@ export function useMeTokenStockVault(
           { target: METOKEN_DIAMOND_BASE, data: fundData },
         ],
         'Stock Vault Funded',
-        'Stablecoins deposited into your pending stock conversion queue.'
+        'Stablecoins deposited into your pending stock conversion queue.',
+        true
       );
     },
     [meTokenAddress, sendDiamondCalls]
