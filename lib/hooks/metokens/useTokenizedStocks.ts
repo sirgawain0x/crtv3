@@ -1,27 +1,27 @@
 'use client';
 
 import { useEffect, useState } from 'react';
-import type { AuthHeaders } from '@/lib/auth/useWalletAuth';
+import type { StockVaultAuthHeaders } from './useStockVaultEligibility';
 import type { TokenizedStockRecord } from '@/app/api/metokens/tokenized-stocks/route';
 
 export type { TokenizedStockRecord };
 
 interface CatalogResult {
-  headers: AuthHeaders;
+  headers: StockVaultAuthHeaders;
   stocks: TokenizedStockRecord[];
   error: string | null;
 }
 
 const EMPTY_STOCKS: TokenizedStockRecord[] = [];
 
-export function useTokenizedStocks(authHeaders: AuthHeaders | null) {
+export function useTokenizedStocks(authHeaders: StockVaultAuthHeaders | null) {
   const [result, setResult] = useState<CatalogResult | null>(null);
 
   useEffect(() => {
     if (!authHeaders) return;
 
     const controller = new AbortController();
-    async function loadCatalog(headers: AuthHeaders) {
+    async function loadCatalog(headers: StockVaultAuthHeaders) {
       try {
         const response = await fetch('/api/metokens/tokenized-stocks', {
           headers,

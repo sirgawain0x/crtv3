@@ -1,14 +1,13 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { GET } from './route';
 
-const { requireWalletAuth } = vi.hoisted(() => ({ requireWalletAuth: vi.fn() }));
+const { getPrivyUserId } = vi.hoisted(() => ({ getPrivyUserId: vi.fn() }));
 
-vi.mock('@/lib/auth/require-wallet', () => ({
-  requireWalletAuth,
-  WalletAuthError: class extends Error {},
+vi.mock('@/lib/auth/privy-server-auth', () => ({
+  getPrivyUserId,
 }));
 
-const wallet = '0x1111111111111111111111111111111111111111';
+const userId = 'did:privy:invited';
 const request = (country: string) => new Request('https://example.test/api/metokens/tokenized-stocks', {
   headers: { 'x-vercel-ip-country': country },
 });
@@ -19,8 +18,8 @@ describe('GET /api/metokens/tokenized-stocks', () => {
   beforeEach(() => {
     vi.stubEnv('VERCEL', '1');
     vi.stubEnv('STOCK_VAULT_ALLOWED_COUNTRIES', 'GB');
-    vi.stubEnv('STOCK_VAULT_VERIFIED_WALLETS', wallet);
-    requireWalletAuth.mockReset().mockResolvedValue({ address: wallet });
+    vi.stubEnv('STOCK_VAULT_ALLOWED_PRIVY_USER_IDS', userId);
+    getPrivyUserId.mockReset().mockResolvedValue(userId);
   });
 
   afterEach(() => {

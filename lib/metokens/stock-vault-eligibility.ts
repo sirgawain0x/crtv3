@@ -1,6 +1,6 @@
 import 'server-only';
 
-import { requireWalletAuth, WalletAuthError } from '@/lib/auth/require-wallet';
+import { getPrivyUserId } from '@/lib/auth/privy-server-auth';
 
 export const STOCK_VAULT_PRIVATE_HEADERS = { 'Cache-Control': 'private, no-store' };
 
@@ -14,14 +14,13 @@ function denied(error: string, status: number): Response {
   return Response.json({ error }, { status, headers: STOCK_VAULT_PRIVATE_HEADERS });
 }
 
-/** Authorize app access using edge location and an independently reviewed wallet. */
+/** Authorize pilot access using edge location and the signed-in Privy account. */
 export async function checkStockVaultEligibility(request: Request): Promise<Response | null> {
   const countries = configuredValues(process.env.STOCK_VAULT_ALLOWED_COUNTRIES)
     .map((country) => country.toUpperCase());
-  const verifiedWallets = configuredValues(process.env.STOCK_VAULT_VERIFIED_WALLETS)
-    .map((address) => address.toLowerCase());
+  const allowedUsers = configuredValues(process.env.STOCK_VAULT_ALLOWED_PRIVY_USER_IDS);
 
-  if (!countries.length || !verifiedWallets.length) {
+  if (!countries.length || !allowedUsers.length) {
     return denied('Stock Vault enrollment is currently closed.', 403);
   }
 
@@ -36,17 +35,10 @@ export async function checkStockVaultEligibility(request: Request): Promise<Resp
     return denied('Stock Vault enrollment is unavailable in your location.', 403);
   }
 
-  try {
-    const { address } = await requireWalletAuth(request);
-    if (!verifiedWallets.includes(address.toLowerCase())) {
-      return denied('This wallet has not been approved for Stock Vault enrollment.', 403);
-    }
-    return null;
-  } catch (error) {
-    const status = error instanceof WalletAuthError ? error.status : 503;
-    if (status === 503) {
-      return denied('Wallet verification is temporarily unavailable.', status);
-    }
-    return denied('Verify ownership of your wallet to check Stock Vault eligibility.', status);
+  const userId = await getPrivyUserId(request);
+  if (!userId) return denied('Sign in with Privy to check Stock Vault eligibility.', 401);
+  if (!allowedUsers.includes(userId)) {
+    return denied('This account has not been invited to the Stock Vault pilot.', 403);
   }
+  return null;
 }

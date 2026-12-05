@@ -1,34 +1,47 @@
 'use client';
 
-import { useCallback, useRef, useState } from 'react';
-import { useWalletAuth, type AuthHeaders } from '@/lib/auth/useWalletAuth';
+import { useCallback, useMemo, useRef, useState } from 'react';
+import { usePrivy } from '@privy-io/react-auth';
+import { useSmartAccountClient } from '@/lib/wallet/react';
+
+export type StockVaultAuthHeaders = { Authorization: string };
+type EligibilitySession = { userId: string };
 
 interface EligibilityCheck {
-  wallet: string;
-  authHeaders: AuthHeaders | null;
+  session: EligibilitySession;
+  authHeaders: StockVaultAuthHeaders | null;
   error: string | null;
 }
 
 export function useStockVaultEligibility() {
-  const { address, isReady, getAuthHeaders } = useWalletAuth();
+  const { ready, authenticated, user, getAccessToken } = usePrivy();
+  const { client } = useSmartAccountClient();
+  const userId = ready && authenticated ? user?.id : undefined;
+  const session = useMemo(() => userId ? { userId } : null, [userId]);
   const [result, setResult] = useState<EligibilityCheck | null>(null);
-  const [checkingWallet, setCheckingWallet] = useState<string | null>(null);
+  const [checkingSession, setCheckingSession] = useState<EligibilitySession | null>(null);
   const latestCheck = useRef(0);
-  const currentAddress = useRef(address);
-  currentAddress.current = address;
+  const currentSession = useRef(session);
+  const currentWallet = useRef<string | undefined>(undefined);
+  currentSession.current = session;
+  currentWallet.current = client?.account.address.toLowerCase();
 
-  const authorizeExposure = useCallback(async (expectedWallet: string): Promise<boolean> => {
-    const wallet = expectedWallet.toLowerCase();
-    if (!isReady || currentAddress.current !== wallet) return false;
+  const checkEligibility = useCallback(async (expectedWallet?: string): Promise<boolean> => {
+    const wallet = expectedWallet?.toLowerCase();
+    const matchesContext = () =>
+      currentSession.current === session && (wallet === undefined || currentWallet.current === wallet);
+    if (!session || !matchesContext()) return false;
 
     const sequence = ++latestCheck.current;
-    const isCurrent = () => latestCheck.current === sequence && currentAddress.current === wallet;
-    setCheckingWallet(wallet);
+    const isCurrent = () => latestCheck.current === sequence && matchesContext();
+    setCheckingSession(session);
 
     try {
-      const authHeaders = await getAuthHeaders();
-      if (!isCurrent() || authHeaders['X-Wallet-Address'].toLowerCase() !== wallet) return false;
+      const token = await getAccessToken();
+      if (!isCurrent()) return false;
+      if (!token) throw new Error('Sign in with Privy to check Stock Vault eligibility.');
 
+      const authHeaders = { Authorization: `Bearer ${token}` };
       const response = await fetch('/api/metokens/stock-vault/eligibility', {
         headers: authHeaders,
         cache: 'no-store',
@@ -39,29 +52,29 @@ export function useStockVaultEligibility() {
         throw new Error(error?.error ?? 'Stock Vault eligibility could not be verified.');
       }
 
-      setResult({ wallet, authHeaders, error: null });
+      setResult({ session, authHeaders, error: null });
       return true;
     } catch (error) {
       if (isCurrent()) {
         setResult({
-          wallet,
+          session,
           authHeaders: null,
           error: error instanceof Error ? error.message : 'Stock Vault eligibility could not be verified.',
         });
       }
       return false;
     } finally {
-      if (latestCheck.current === sequence) setCheckingWallet(null);
+      if (latestCheck.current === sequence) setCheckingSession(null);
     }
-  }, [getAuthHeaders, isReady]);
+  }, [getAccessToken, session]);
 
-  const activeResult = isReady && result?.wallet === address ? result : null;
+  const activeResult = session && result?.session === session ? result : null;
   return {
     authHeaders: activeResult?.authHeaders ?? null,
-    isChecking: !!address && checkingWallet === address,
-    canCheck: isReady && !!address,
+    isChecking: !!session && checkingSession === session,
+    canCheck: !!session,
     error: activeResult?.error ?? null,
-    checkEligibility: () => address ? authorizeExposure(address) : Promise.resolve(false),
-    authorizeExposure,
+    checkEligibility: () => checkEligibility(),
+    authorizeExposure: checkEligibility,
   };
 }

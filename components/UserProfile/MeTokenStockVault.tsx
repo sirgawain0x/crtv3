@@ -403,9 +403,9 @@ export function MeTokenStockVault({
           {isFacetInstalled && !eligibility.authHeaders && (
             <Alert>
               <ShieldCheck className="h-4 w-4" />
-              <AlertTitle>Verify Stock Vault eligibility</AlertTitle>
+              <AlertTitle>Stock Vault pilot access</AlertTitle>
               <AlertDescription className="space-y-2">
-                <p>New stock activity requires an approved wallet in an eligible location.</p>
+                <p>New stock activity is available to invited accounts in supported locations. Sign in to check access.</p>
                 {eligibility.error && <p role="alert">{eligibility.error}</p>}
                 <Button
                   type="button"

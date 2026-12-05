@@ -162,7 +162,7 @@ describe('MeTokenStockVault', () => {
     expect(checkEligibility).toHaveBeenCalledOnce();
 
     mocks.eligibility.mockReturnValue({
-      authHeaders: { 'X-Wallet-Address': METOKEN_A.address },
+      authHeaders: { Authorization: 'Bearer test-access-token' },
       isChecking: false,
       canCheck: true,
       error: null,
