@@ -28,6 +28,7 @@ import {
 } from 'lucide-react';
 import { useTokenizedStocks } from '@/lib/hooks/metokens/useTokenizedStocks';
 import { useMeTokenStockVault } from '@/lib/hooks/metokens/useMeTokenStockVault';
+import { useStockVaultEligibility } from '@/lib/hooks/metokens/useStockVaultEligibility';
 import {
   STOCK_STRATEGY_LABELS,
   StockStrategyMode,
@@ -51,12 +52,13 @@ export function MeTokenStockVault({
   walletAddress,
 }: MeTokenStockVaultProps) {
   const meTokenAddress = meToken.address as Address;
+  const eligibility = useStockVaultEligibility();
 
   const {
     stocks: catalog,
     loading: catalogLoading,
     error: catalogError,
-  } = useTokenizedStocks();
+  } = useTokenizedStocks(eligibility.authHeaders);
 
   const catalogAddresses = useMemo(
     () => catalog.map((t) => t.contractAddress as Address),
@@ -82,7 +84,7 @@ export function MeTokenStockVault({
     withdrawPendingFees,
     lookupCustomStock,
     lookupCustomPendingFee,
-  } = useMeTokenStockVault(meTokenAddress, catalogAddresses);
+  } = useMeTokenStockVault(meTokenAddress, catalogAddresses, eligibility.authorizeExposure);
 
   const [searchQuery, setSearchQuery] = useState('');
   const [basketDraft, setBasketDraft] = useState<BasketDraftItem[]>([]);
@@ -317,6 +319,7 @@ export function MeTokenStockVault({
 
   const canSubmitStrategy =
     isFacetInstalled &&
+    !!eligibility.authHeaders &&
     !isPaused &&
     !isSubmitting &&
     basketDraft.length > 0 &&
@@ -363,9 +366,7 @@ export function MeTokenStockVault({
               Creator Stock Vault (Base B20)
             </CardTitle>
             <CardDescription>
-              Route a portion of your {meToken.symbol} trading fees into Coinbase
-              Tokenized Stocks on Base while keeping stablecoins as your bonding
-              curve floor.
+              Manage the Stock Vault for {meToken.symbol} on Base.
             </CardDescription>
           </div>
           <div className="flex items-center gap-2">
@@ -399,16 +400,32 @@ export function MeTokenStockVault({
             </AlertDescription>
           </Alert>
 
+          {isFacetInstalled && !eligibility.authHeaders && (
+            <Alert>
+              <ShieldCheck className="h-4 w-4" />
+              <AlertTitle>Verify Stock Vault eligibility</AlertTitle>
+              <AlertDescription className="space-y-2">
+                <p>New stock activity requires an approved wallet in an eligible location.</p>
+                {eligibility.error && <p role="alert">{eligibility.error}</p>}
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  disabled={!eligibility.canCheck || eligibility.isChecking || isSubmitting}
+                  onClick={() => void eligibility.checkEligibility()}
+                >
+                  {eligibility.isChecking ? 'Checking eligibility…' : 'Check eligibility'}
+                </Button>
+              </AlertDescription>
+            </Alert>
+          )}
+
           {!isFacetInstalled && !vaultLoading && (
             <Alert>
               <AlertTriangle className="h-4 w-4" />
               <AlertTitle>StockFacet Upgrade Pending on Base Mainnet</AlertTitle>
               <AlertDescription className="text-xs sm:text-sm">
-                The <code>StockFacet</code> contract has passed local and Base
-                fork verification (including live B20 <code>GOOGLc</code> smoke
-                tests), and is awaiting production <code>diamondCut</code>{' '}
-                deployment. You can browse live Base B20 stocks and preview your
-                basket below.
+                Stock Vault actions will be available here when the Base upgrade is active.
               </AlertDescription>
             </Alert>
           )}
@@ -423,6 +440,16 @@ export function MeTokenStockVault({
                     ? STOCK_STRATEGY_LABELS[config.mode]
                     : 'Not Configured'}
                 </p>
+                {config?.enabled && (
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    onClick={disableStrategy}
+                    disabled={isSubmitting}
+                  >
+                    Disable Strategy
+                  </Button>
+                )}
               </div>
               <div className="rounded-lg border bg-muted/30 p-4 space-y-2">
                 <p className="text-xs text-muted-foreground">Pending Fees</p>
@@ -550,7 +577,7 @@ export function MeTokenStockVault({
       )}
 
       {/* Basket Configurator */}
-      <Card>
+      {isFacetInstalled && eligibility.authHeaders && <Card>
         <CardHeader>
           <CardTitle className="text-base flex items-center gap-2">
             <ShieldCheck className="h-4 w-4" />
@@ -692,19 +719,8 @@ export function MeTokenStockVault({
               className="flex items-center gap-2"
             >
               {isSubmitting && <Loader2 className="h-4 w-4 animate-spin" />}
-              {isFacetInstalled
-                ? 'Save Stock Strategy'
-                : 'Awaiting Base Diamond Upgrade'}
+              Save Stock Strategy
             </Button>
-            {isFacetInstalled && config?.enabled && (
-              <Button
-                variant="outline"
-                onClick={disableStrategy}
-                disabled={isSubmitting}
-              >
-                Disable Strategy
-              </Button>
-            )}
           </div>
 
           {/* Live Coinbase Tokenized Stocks Catalog */}
@@ -792,7 +808,7 @@ export function MeTokenStockVault({
             )}
           </div>
         </CardContent>
-      </Card>
+      </Card>}
 
       {/* Recovery Escape Hatch for Off-Catalog Stocks & Historical Settlement Assets */}
       {isFacetInstalled && (

@@ -1,35 +1,57 @@
 'use client';
 
-import { useState, useEffect, useCallback } from 'react';
+import { useEffect, useState } from 'react';
+import type { AuthHeaders } from '@/lib/auth/useWalletAuth';
 import type { TokenizedStockRecord } from '@/app/api/metokens/tokenized-stocks/route';
 
 export type { TokenizedStockRecord };
 
-export function useTokenizedStocks() {
-  const [stocks, setStocks] = useState<TokenizedStockRecord[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
+interface CatalogResult {
+  headers: AuthHeaders;
+  stocks: TokenizedStockRecord[];
+  error: string | null;
+}
 
-  const refetch = useCallback(async () => {
-    setLoading(true);
-    setError(null);
-    try {
-      const res = await fetch('/api/metokens/tokenized-stocks');
-      const data = await res.json();
-      if (!res.ok) {
-        throw new Error(data.error || 'Failed to fetch tokenized stocks');
-      }
-      setStocks(Array.isArray(data.tokens) ? data.tokens : []);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to fetch tokenized stocks');
-    } finally {
-      setLoading(false);
-    }
-  }, []);
+const EMPTY_STOCKS: TokenizedStockRecord[] = [];
+
+export function useTokenizedStocks(authHeaders: AuthHeaders | null) {
+  const [result, setResult] = useState<CatalogResult | null>(null);
 
   useEffect(() => {
-    refetch();
-  }, [refetch]);
+    if (!authHeaders) return;
 
-  return { stocks, loading, error, refetch };
+    const controller = new AbortController();
+    async function loadCatalog(headers: AuthHeaders) {
+      try {
+        const response = await fetch('/api/metokens/tokenized-stocks', {
+          headers,
+          cache: 'no-store',
+          signal: controller.signal,
+        });
+        const data = await response.json();
+        if (!response.ok) throw new Error(data.error ?? 'Failed to fetch tokenized stocks');
+        if (!controller.signal.aborted) {
+          setResult({ headers, stocks: Array.isArray(data.tokens) ? data.tokens : [], error: null });
+        }
+      } catch (error) {
+        if (!controller.signal.aborted) {
+          setResult({
+            headers,
+            stocks: EMPTY_STOCKS,
+            error: error instanceof Error ? error.message : 'Failed to fetch tokenized stocks',
+          });
+        }
+      }
+    }
+
+    void loadCatalog(authHeaders);
+    return () => controller.abort();
+  }, [authHeaders]);
+
+  const currentResult = authHeaders && result?.headers === authHeaders ? result : null;
+  return {
+    stocks: currentResult?.stocks ?? EMPTY_STOCKS,
+    loading: !!authHeaders && !currentResult,
+    error: currentResult?.error ?? null,
+  };
 }

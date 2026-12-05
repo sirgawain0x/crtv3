@@ -13,6 +13,11 @@ const mocks = vi.hoisted(() => ({
   configureStrategy: vi.fn(),
   disableStrategy: vi.fn(),
   refetch: vi.fn(),
+  eligibility: vi.fn(),
+}));
+
+vi.mock('@/lib/hooks/metokens/useStockVaultEligibility', () => ({
+  useStockVaultEligibility: mocks.eligibility,
 }));
 
 vi.mock('@/lib/hooks/metokens/useTokenizedStocks', () => ({
@@ -92,12 +97,20 @@ function setInputValue(input: HTMLInputElement, value: string) {
   input.dispatchEvent(new Event('input', { bubbles: true }));
 }
 
-describe('MeTokenStockVault recovery UI', () => {
+describe('MeTokenStockVault', () => {
   let root: Root;
   let container: HTMLDivElement;
 
   beforeEach(() => {
     vi.resetAllMocks();
+    mocks.eligibility.mockReturnValue({
+      authHeaders: null,
+      isChecking: false,
+      canCheck: true,
+      error: null,
+      checkEligibility: vi.fn(),
+      authorizeExposure: vi.fn(),
+    });
     vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
     container = document.createElement('div');
     document.body.appendChild(container);
@@ -110,6 +123,58 @@ describe('MeTokenStockVault recovery UI', () => {
     });
     container.remove();
     vi.unstubAllGlobals();
+  });
+
+  it('keeps enrollment closed while leaving strategy disable and recovery available', async () => {
+    await act(async () => {
+      root.render(<MeTokenStockVault meToken={METOKEN_A} />);
+    });
+
+    expect(container.textContent).toContain('Check eligibility');
+    expect(container.textContent).not.toContain('Configure Retirement Basket');
+    expect(container.textContent).not.toContain('Save Stock Strategy');
+    expect(container.textContent).toContain('Asset Recovery');
+    const disable = Array.from(container.querySelectorAll('button')).find(
+      (button) => button.textContent?.trim() === 'Disable Strategy'
+    );
+    expect(disable?.disabled).toBe(false);
+    await act(async () => disable?.click());
+    expect(mocks.disableStrategy).toHaveBeenCalledOnce();
+  });
+
+  it('shows the enrollment controls after a successful eligibility check', async () => {
+    const checkEligibility = vi.fn();
+    mocks.eligibility.mockReturnValue({
+      authHeaders: null,
+      isChecking: false,
+      canCheck: true,
+      error: null,
+      checkEligibility,
+      authorizeExposure: vi.fn(),
+    });
+    await act(async () => {
+      root.render(<MeTokenStockVault meToken={METOKEN_A} />);
+    });
+    const check = Array.from(container.querySelectorAll('button')).find(
+      (button) => button.textContent?.trim() === 'Check eligibility'
+    );
+    await act(async () => check?.click());
+    expect(checkEligibility).toHaveBeenCalledOnce();
+
+    mocks.eligibility.mockReturnValue({
+      authHeaders: { 'X-Wallet-Address': METOKEN_A.address },
+      isChecking: false,
+      canCheck: true,
+      error: null,
+      checkEligibility,
+      authorizeExposure: vi.fn(),
+    });
+    await act(async () => {
+      root.render(<MeTokenStockVault meToken={METOKEN_A} />);
+    });
+    expect(container.textContent).toContain('Configure Retirement Basket');
+    expect(container.textContent).toContain('Save Stock Strategy');
+    expect(container.textContent).not.toContain('Check eligibility');
   });
 
   it('discards in-flight recovery results when meToken changes', async () => {
