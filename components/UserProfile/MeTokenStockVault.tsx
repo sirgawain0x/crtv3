@@ -250,10 +250,22 @@ export function MeTokenStockVault({
       .slice(0, 12);
   }, [catalog, searchQuery]);
 
-  const totalWeightPct = useMemo(
-    () => basketDraft.reduce((sum, item) => sum + (Number(item.weightPct) || 0), 0),
+  const submittedWeightsBps = useMemo(
+    () => basketDraft.map((item) => Math.round((Number(item.weightPct) || 0) * 100)),
     [basketDraft]
   );
+
+  const totalWeightBps = useMemo(
+    () => submittedWeightsBps.reduce((sum, w) => sum + w, 0),
+    [submittedWeightsBps]
+  );
+
+  const hasAllPositiveWeights = useMemo(
+    () => submittedWeightsBps.every((w) => w > 0),
+    [submittedWeightsBps]
+  );
+
+  const totalWeightPct = totalWeightBps / 100;
 
   const maxAllowedFeePct = isFacetInstalled ? maxFeeToStockBps / 100 : 50;
 
@@ -310,7 +322,8 @@ export function MeTokenStockVault({
     basketDraft.length > 0 &&
     basketDraft.length <= 5 &&
     allDraftStocksApproved &&
-    Math.round(totalWeightPct * 100) === 10_000 &&
+    hasAllPositiveWeights &&
+    totalWeightBps === 10_000 &&
     feeToStockPct >= 0 &&
     feeToStockPct <= maxAllowedFeePct &&
     maxSlippagePct > 0 &&
@@ -335,7 +348,7 @@ export function MeTokenStockVault({
       allowKeeperExecution: effectiveAllowKeeper,
       beneficiary,
       basketStocks: basketDraft.map((b) => b.address),
-      basketWeightsBps: basketDraft.map((b) => Math.round(b.weightPct * 100)),
+      basketWeightsBps: submittedWeightsBps,
     });
   };
 
@@ -555,10 +568,12 @@ export function MeTokenStockVault({
               <Label>Selected Basket ({basketDraft.length}/5)</Label>
               <Badge
                 variant={
-                  Math.round(totalWeightPct) === 100 ? 'default' : 'destructive'
+                  totalWeightBps === 10_000 && hasAllPositiveWeights
+                    ? 'default'
+                    : 'destructive'
                 }
               >
-                Total: {totalWeightPct.toFixed(0)}%
+                Total: {totalWeightPct.toFixed(2)}% ({totalWeightBps} / 10,000 bps)
               </Badge>
             </div>
 
