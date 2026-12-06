@@ -296,9 +296,9 @@ export function PredictionDetails({ questionId }: PredictionDetailsProps) {
     : null;
 
   return (
-    <div className="space-y-6">
-      <div>
-        <h1 className="text-2xl font-bold mb-3">{parsed.title}</h1>
+    <div className="space-y-6 min-w-0 overflow-x-hidden">
+      <div className="min-w-0">
+        <h1 className="text-xl sm:text-2xl font-bold mb-3 break-words [overflow-wrap:anywhere]">{parsed.title}</h1>
         <div className="flex gap-2 items-center flex-wrap mb-4">
           <Badge variant="outline">{formatCategoryLabel(parsed.category)}</Badge>
           <Badge variant="secondary">{parsed.language}</Badge>
@@ -361,7 +361,7 @@ export function PredictionDetails({ questionId }: PredictionDetailsProps) {
       </div>
 
       {parsed.description && (
-        <div className="text-foreground/90">{parsed.description}</div>
+        <div className="text-foreground/90 break-words [overflow-wrap:anywhere]">{parsed.description}</div>
       )}
 
       {stakeStats && stakeStats.totalPrizePool > 0n && (
@@ -402,6 +402,7 @@ export function PredictionDetails({ questionId }: PredictionDetailsProps) {
                 <Badge
                   key={o}
                   variant={isFinal || isLeading ? "default" : "outline"}
+                  className="max-w-full whitespace-normal break-words [overflow-wrap:anywhere]"
                 >
                   {o}
                   {!isResolved &&
