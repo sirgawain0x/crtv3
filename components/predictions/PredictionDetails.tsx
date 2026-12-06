@@ -424,7 +424,7 @@ export function PredictionDetails({ questionId }: PredictionDetailsProps) {
             <div className="text-sm text-green-600 dark:text-green-300 mb-1">
               Final Answer
             </div>
-            <div className="font-semibold text-green-800 dark:text-green-200 text-xl">
+            <div className="font-semibold text-green-800 dark:text-green-200 text-xl break-words [overflow-wrap:anywhere]">
               {finalLabel}
             </div>
           </Card>
@@ -442,7 +442,7 @@ export function PredictionDetails({ questionId }: PredictionDetailsProps) {
             <div className="text-sm text-blue-600 dark:text-blue-300 mb-1">
               Current leading answer
             </div>
-            <div className="font-semibold text-blue-800 dark:text-blue-200 text-xl">
+            <div className="font-semibold text-blue-800 dark:text-blue-200 text-xl break-words [overflow-wrap:anywhere]">
               {leadingLabel}
             </div>
             {question.bond && Number(question.bond) > 0 && (
@@ -472,8 +472,8 @@ export function PredictionDetails({ questionId }: PredictionDetailsProps) {
                   key={`${entry.answerer}-${entry.created}-${idx}`}
                   className="flex flex-wrap items-center justify-between gap-2 border-b border-border/50 pb-2 last:border-0 last:pb-0"
                 >
-                  <div className="min-w-0">
-                    <span className="font-medium">
+                  <div className="min-w-0 flex-1">
+                    <span className="font-medium break-words [overflow-wrap:anywhere]">
                       {entry.label ?? "Unknown answer"}
                     </span>
                     {entry.answerer && (
@@ -501,8 +501,8 @@ export function PredictionDetails({ questionId }: PredictionDetailsProps) {
                   key={`${entry.answerer}-${entry.created}-${idx}`}
                   className="flex flex-wrap items-center justify-between gap-2 border-b border-border/50 pb-2 last:border-0 last:pb-0"
                 >
-                  <div className="min-w-0">
-                    <span className="font-medium">
+                  <div className="min-w-0 flex-1">
+                    <span className="font-medium break-words [overflow-wrap:anywhere]">
                       {entry.label ?? "Unknown answer"}
                     </span>
                     {entry.answerer && (
