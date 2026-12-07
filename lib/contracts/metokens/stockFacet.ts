@@ -9,9 +9,9 @@ export enum StockStrategyMode {
 
 export const STOCK_STRATEGY_LABELS: Record<StockStrategyMode, string> = {
   [StockStrategyMode.NONE]: 'Disabled',
-  [StockStrategyMode.RETIREMENT_VAULT]: 'Creator Retirement Fund',
+  [StockStrategyMode.RETIREMENT_VAULT]: 'Save Stocks',
   [StockStrategyMode.DIVIDEND_BUYBACK]: 'Dividend Buyback',
-  [StockStrategyMode.HYBRID_INDEX]: 'Creator-Curated Index (Phase 3)',
+  [StockStrategyMode.HYBRID_INDEX]: 'Stock Index',
 };
 
 export const BASE_POLICY_REGISTRY =
@@ -25,6 +25,9 @@ export const CONFIGURE_STOCK_STRATEGY_SELECTOR = '0x005d14ed' as const;
 
 /** Selector for StockDividendFacet.harvestDividends — used with DiamondLoupe to detect if Phase 2 is live. */
 export const HARVEST_DIVIDENDS_SELECTOR = '0x153f48f8' as const;
+
+/** Selector for StockIndexFacet.configureHybridIndex — used with DiamondLoupe to detect if Phase 3 is live. */
+export const CONFIGURE_HYBRID_INDEX_SELECTOR = '0x32f718e4' as const;
 
 export const DIAMOND_LOUPE_FACET_ADDRESS_ABI = [
   {
@@ -321,6 +324,81 @@ export const STOCK_DIVIDEND_FACET_ABI = [
     name: 'syncDividendPrincipalBaseline',
     outputs: [],
     stateMutability: 'nonpayable',
+    type: 'function',
+  },
+] as const;
+
+export const STOCK_INDEX_FACET_ABI = [
+  {
+    inputs: [
+      {
+        components: [
+          { internalType: 'address', name: 'meToken', type: 'address' },
+          { internalType: 'uint16', name: 'feeToStockBps', type: 'uint16' },
+          { internalType: 'uint16', name: 'maxSlippageBps', type: 'uint16' },
+          { internalType: 'uint16', name: 'targetStockBps', type: 'uint16' },
+          { internalType: 'uint16', name: 'driftThresholdBps', type: 'uint16' },
+          { internalType: 'uint32', name: 'rebalanceCooldown', type: 'uint32' },
+          { internalType: 'bool', name: 'allowKeeperExecution', type: 'bool' },
+          { internalType: 'address', name: 'beneficiary', type: 'address' },
+          { internalType: 'address[]', name: 'basketStocks', type: 'address[]' },
+          { internalType: 'uint16[]', name: 'basketWeightsBps', type: 'uint16[]' },
+        ],
+        internalType: 'struct IStockIndexFacet.HybridIndexConfigParams',
+        name: 'params',
+        type: 'tuple',
+      },
+    ],
+    name: 'configureHybridIndex',
+    outputs: [],
+    stateMutability: 'nonpayable',
+    type: 'function',
+  },
+  {
+    inputs: [{ internalType: 'address', name: 'meToken', type: 'address' }],
+    name: 'getHybridIndexConfig',
+    outputs: [
+      {
+        components: [
+          { internalType: 'uint16', name: 'targetStockBps', type: 'uint16' },
+          { internalType: 'uint16', name: 'driftThresholdBps', type: 'uint16' },
+          { internalType: 'uint32', name: 'rebalanceCooldown', type: 'uint32' },
+          { internalType: 'uint64', name: 'lastRebalanceAt', type: 'uint64' },
+          { internalType: 'bool', name: 'trackedStocksSynced', type: 'bool' },
+        ],
+        internalType: 'struct IStockIndexFacet.HybridIndexConfigView',
+        name: 'cfgView',
+        type: 'tuple',
+      },
+    ],
+    stateMutability: 'view',
+    type: 'function',
+  },
+  {
+    inputs: [{ internalType: 'address', name: 'meToken', type: 'address' }],
+    name: 'getHybridIndexSnapshot',
+    outputs: [
+      {
+        components: [
+          { internalType: 'address', name: 'hubAsset', type: 'address' },
+          { internalType: 'uint256', name: 'totalVaultUsdWad', type: 'uint256' },
+          { internalType: 'uint256', name: 'stableCashUsdWad', type: 'uint256' },
+          { internalType: 'uint256', name: 'totalStocksUsdWad', type: 'uint256' },
+          { internalType: 'uint16', name: 'targetStockBps', type: 'uint16' },
+          { internalType: 'uint16', name: 'actualStockBps', type: 'uint16' },
+          { internalType: 'address[]', name: 'stocks', type: 'address[]' },
+          { internalType: 'uint16[]', name: 'targetWeightsBps', type: 'uint16[]' },
+          { internalType: 'uint16[]', name: 'actualWeightsBps', type: 'uint16[]' },
+          { internalType: 'uint256[]', name: 'stockUsdValuesWad', type: 'uint256[]' },
+          { internalType: 'int256[]', name: 'driftBps', type: 'int256[]' },
+          { internalType: 'bool', name: 'needsRebalance', type: 'bool' },
+        ],
+        internalType: 'struct IStockIndexFacet.HybridIndexSnapshotView',
+        name: 'snap',
+        type: 'tuple',
+      },
+    ],
+    stateMutability: 'view',
     type: 'function',
   },
 ] as const;

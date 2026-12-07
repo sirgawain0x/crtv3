@@ -12,6 +12,7 @@ const mocks = vi.hoisted(() => ({
   lookupCustomStock: vi.fn(),
   lookupCustomPendingFee: vi.fn(),
   configureStrategy: vi.fn(),
+  configureHybridIndex: vi.fn(),
   disableStrategy: vi.fn(),
   refetch: vi.fn(),
   vaultOverride: {} as Record<string, any>,
@@ -25,6 +26,28 @@ const MOCK_STOCKS = [
     decimals: 8,
     iconUrl: 'https://assets.coinbase.com/googlc.png',
     multiplier: 1.0,
+    isin: null,
+    totalSupply: 500,
+  },
+  {
+    contractAddress: '0xb20000000000000000000000000000000000aaaa',
+    symbol: 'AAPLc',
+    name: 'Apple Tokenized Stock',
+    decimals: 8,
+    iconUrl: null,
+    multiplier: 1.0,
+    isin: null,
+    totalSupply: 1000,
+  },
+  {
+    contractAddress: '0xb20000000000000000000000000000000000bbbb',
+    symbol: 'SPYc',
+    name: 'SPDR S&P 500 ETF',
+    decimals: 8,
+    iconUrl: null,
+    multiplier: 1.0,
+    isin: null,
+    totalSupply: 800,
   },
 ];
 
@@ -42,6 +65,7 @@ const DEFAULT_CONFIG = {
 
 const DEFAULT_APPROVED_SET = new Set<string>([
   '0xb2000000000000000000002d0ba3164cc74f58b7',
+  '0xb20000000000000000000000000000000000aaaa',
 ]);
 
 vi.mock('@/lib/hooks/metokens/useTokenizedStocks', () => ({
@@ -57,6 +81,7 @@ vi.mock('@/lib/hooks/metokens/useMeTokenStockVault', () => ({
   useMeTokenStockVault: () => ({
     isFacetInstalled: true,
     isPhase2Installed: true,
+    isPhase3Installed: true,
     isPaused: false,
     maxFeeToStockBps: 5000,
     meTokenOwner: '0x4444444444444444444444444444444444444444',
@@ -67,6 +92,8 @@ vi.mock('@/lib/hooks/metokens/useMeTokenStockVault', () => ({
     },
     isHubAssetApprovedForKeeper: true,
     config: DEFAULT_CONFIG,
+    hybridIndexConfig: null,
+    hybridIndexSnapshot: null,
     pendingFees: BigInt(0),
     pendingFeeBalances: [],
     approvedStockSet: DEFAULT_APPROVED_SET,
@@ -78,6 +105,7 @@ vi.mock('@/lib/hooks/metokens/useMeTokenStockVault', () => ({
     error: null,
     refetch: mocks.refetch,
     configureStrategy: mocks.configureStrategy,
+    configureHybridIndex: mocks.configureHybridIndex,
     disableStrategy: mocks.disableStrategy,
     fundVault: vi.fn(),
     withdrawStock: mocks.withdrawStock,
@@ -822,5 +850,134 @@ describe('MeTokenStockVault recovery UI', () => {
     expect(container.textContent).not.toContain(
       '0x4444444444444444444444444444444444444444'
     );
+  });
+
+  it('enforces 2-stock minimum in Phase 3 Stock Index mode and submits configureHybridIndex', async () => {
+    mocks.vaultOverride = {
+      isPhase3Installed: true,
+      config: {
+        ...DEFAULT_CONFIG,
+        feeToStockBps: 2000,
+        beneficiary: ELIGIBLE_RECIPIENT,
+        basketStocks: [CUSTOM_STOCK],
+        basketWeightsBps: [10_000],
+      },
+    };
+
+    await act(async () => {
+      root.render(<MeTokenStockVault meToken={METOKEN_A} />);
+    });
+
+    const indexModeBtn = Array.from(container.querySelectorAll('button')).find(
+      (b) => b.textContent?.includes('Stock Index')
+    ) as HTMLButtonElement;
+    expect(indexModeBtn).toBeTruthy();
+
+    await act(async () => {
+      indexModeBtn.click();
+    });
+
+    // With only 1 stock, shows inline guidance and Save is disabled
+    expect(container.textContent).toContain(
+      'Pick at least 2 approved stocks for a Stock Index.'
+    );
+    const saveBtn = Array.from(container.querySelectorAll('button')).find((b) =>
+      b.textContent?.includes('Save Stock Strategy')
+    ) as HTMLButtonElement;
+    expect(saveBtn.disabled).toBe(true);
+
+    // Add AAPLc (2nd approved stock) -> weights auto-split 50/50 and Save unlocks
+    const addButtons = Array.from(container.querySelectorAll('button')).filter(
+      (b) => b.textContent?.trim() === 'Add'
+    ) as HTMLButtonElement[];
+    expect(addButtons.length).toBeGreaterThan(0);
+    await act(async () => {
+      addButtons[0].click();
+    });
+
+    expect(saveBtn.disabled).toBe(false);
+    await act(async () => {
+      saveBtn.click();
+    });
+
+    expect(mocks.configureHybridIndex).toHaveBeenCalledWith(
+      expect.objectContaining({
+        targetStockBps: 8000,
+        driftThresholdBps: 500,
+        rebalanceCooldown: 3600,
+        allowKeeperExecution: false,
+        basketWeightsBps: [5000, 5000],
+      })
+    );
+    expect(container.textContent).toContain(
+      'Legacy holdings backfill required before enabling keeper rebalancing.'
+    );
+  });
+
+  it('filters catalog by category pills and Available now toggle, and renders live Index Allocation', async () => {
+    mocks.vaultOverride = {
+      isPhase3Installed: true,
+      config: {
+        ...DEFAULT_CONFIG,
+        mode: StockStrategyMode.HYBRID_INDEX,
+        targetStockBps: 8000,
+        basketStocks: [
+          CUSTOM_STOCK,
+          '0xb20000000000000000000000000000000000aaaa',
+        ],
+        basketWeightsBps: [6000, 4000],
+      },
+      hybridIndexSnapshot: {
+        hubAsset: '0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913',
+        totalVaultUsdWad: BigInt('10000000000000000000000'),
+        stableCashUsdWad: BigInt('2000000000000000000000'),
+        totalStocksUsdWad: BigInt('8000000000000000000000'),
+        targetStockBps: 8000,
+        actualStockBps: 8000,
+        stocks: [
+          CUSTOM_STOCK,
+          '0xb20000000000000000000000000000000000aaaa',
+        ],
+        targetWeightsBps: [6000, 4000],
+        actualWeightsBps: [7000, 3000],
+        stockUsdValuesWad: [
+          BigInt('5600000000000000000000'),
+          BigInt('2400000000000000000000'),
+        ],
+        driftBps: [BigInt(800), BigInt(-800)],
+        needsRebalance: true,
+      },
+    };
+
+    await act(async () => {
+      root.render(<MeTokenStockVault meToken={METOKEN_A} />);
+    });
+
+    expect(container.textContent).toContain('Index Allocation');
+    expect(container.textContent).toContain('Rebalance ready');
+    expect(container.textContent).toContain('Allow keeper rebalancing');
+    expect(container.textContent).not.toContain('Auto-invest');
+    // Unified % of total vault base: 80% * 60% = 48.0% target vs 56.0% actual -> +8.0% drift
+    expect(container.textContent).toContain('Target 48.0% of vault · Actual 56.0%');
+    expect(container.textContent).toContain('+8.0%');
+
+    // Click ETFs & Indexes category pill -> shows SPYc (and hides GOOGLc/AAPLc from catalog)
+    const etfTab = Array.from(container.querySelectorAll('[role="tab"]')).find(
+      (b) => b.textContent?.includes('ETFs & Indexes')
+    ) as HTMLButtonElement;
+    expect(etfTab).toBeTruthy();
+    await act(async () => {
+      etfTab.click();
+    });
+    expect(container.textContent).toContain('Showing 1 of 1');
+
+    // Click Available now toggle while in ETFs -> SPYc is unapproved, so 0 shown
+    const availBtn = Array.from(container.querySelectorAll('button')).find(
+      (b) => b.textContent?.includes('Available now')
+    ) as HTMLButtonElement;
+    await act(async () => {
+      availBtn.click();
+    });
+    expect(container.textContent).toContain('No stocks match your current filters.');
   });
 });

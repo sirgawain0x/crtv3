@@ -13,12 +13,14 @@ import {
   METOKENS_BASE_ASSETS,
 } from '@/lib/contracts/metokens/deployments';
 import {
+  CONFIGURE_HYBRID_INDEX_SELECTOR,
   CONFIGURE_STOCK_STRATEGY_SELECTOR,
   DIAMOND_LOUPE_FACET_ADDRESS_ABI,
   HARVEST_DIVIDENDS_SELECTOR,
   METOKEN_HUB_READ_ABI,
   STOCK_DIVIDEND_FACET_ABI,
   STOCK_FACET_ABI,
+  STOCK_INDEX_FACET_ABI,
   StockStrategyMode,
 } from '@/lib/contracts/metokens/stockFacet';
 
@@ -147,6 +149,41 @@ export interface ConfigureStockStrategyInput {
   basketWeightsBps: number[];
 }
 
+export interface ConfigureHybridIndexInput {
+  feeToStockBps: number;
+  maxSlippageBps: number;
+  targetStockBps: number;
+  driftThresholdBps: number;
+  rebalanceCooldown: number;
+  allowKeeperExecution: boolean;
+  beneficiary: Address;
+  basketStocks: Address[];
+  basketWeightsBps: number[];
+}
+
+export interface HybridIndexConfigState {
+  targetStockBps: number;
+  driftThresholdBps: number;
+  rebalanceCooldown: number;
+  lastRebalanceAt: bigint;
+  trackedStocksSynced: boolean;
+}
+
+export interface HybridIndexSnapshotState {
+  hubAsset: Address;
+  totalVaultUsdWad: bigint;
+  stableCashUsdWad: bigint;
+  totalStocksUsdWad: bigint;
+  targetStockBps: number;
+  actualStockBps: number;
+  stocks: Address[];
+  targetWeightsBps: number[];
+  actualWeightsBps: number[];
+  stockUsdValuesWad: bigint[];
+  driftBps: bigint[];
+  needsRebalance: boolean;
+}
+
 export function useMeTokenStockVault(
   meTokenAddress?: Address,
   catalogAddresses: Address[] = []
@@ -157,6 +194,7 @@ export function useMeTokenStockVault(
 
   const [isFacetInstalled, setIsFacetInstalled] = useState<boolean>(false);
   const [isPhase2Installed, setIsPhase2Installed] = useState<boolean>(false);
+  const [isPhase3Installed, setIsPhase3Installed] = useState<boolean>(false);
   const [isPaused, setIsPaused] = useState<boolean>(false);
   const [maxFeeToStockBps, setMaxFeeToStockBps] = useState<number>(0);
   const [meTokenOwner, setMeTokenOwner] = useState<Address | null>(null);
@@ -175,6 +213,10 @@ export function useMeTokenStockVault(
   >({});
   const [cumulativeDividendDonated, setCumulativeDividendDonated] =
     useState<bigint>(BigInt(0));
+  const [hybridIndexConfig, setHybridIndexConfig] =
+    useState<HybridIndexConfigState | null>(null);
+  const [hybridIndexSnapshot, setHybridIndexSnapshot] =
+    useState<HybridIndexSnapshotState | null>(null);
   const [loading, setLoading] = useState<boolean>(true);
   const [isSubmitting, setIsSubmitting] = useState<boolean>(false);
   const [error, setError] = useState<string | null>(null);
@@ -228,8 +270,8 @@ export function useMeTokenStockVault(
       setMeTokenOwner(resolvedMeTokenOwner);
       setHubAsset(resolvedHubAsset);
 
-      // 2. Check via DiamondLoupe whether StockFacet (Phase 1) and StockDividendFacet (Phase 2) are live
-      const [facetAddr, phase2FacetAddr] = await Promise.all([
+      // 2. Check via DiamondLoupe whether StockFacet (Phase 1), StockDividendFacet (Phase 2), and StockIndexFacet (Phase 3) are live
+      const [facetAddr, phase2FacetAddr, phase3FacetAddr] = await Promise.all([
         publicClient.readContract({
           address: METOKEN_DIAMOND_BASE,
           abi: DIAMOND_LOUPE_FACET_ADDRESS_ABI,
@@ -242,16 +284,25 @@ export function useMeTokenStockVault(
           functionName: 'facetAddress',
           args: [HARVEST_DIVIDENDS_SELECTOR],
         }),
+        publicClient.readContract({
+          address: METOKEN_DIAMOND_BASE,
+          abi: DIAMOND_LOUPE_FACET_ADDRESS_ABI,
+          functionName: 'facetAddress',
+          args: [CONFIGURE_HYBRID_INDEX_SELECTOR],
+        }),
       ]);
 
       if (!facetAddr || facetAddr.toLowerCase() === zeroAddress) {
         setIsFacetInstalled(false);
         setIsPhase2Installed(false);
+        setIsPhase3Installed(false);
         setIsHubAssetApprovedForKeeper(false);
         setConfig(null);
         setPositions([]);
         setDividendPositionsByStock({});
         setCumulativeDividendDonated(BigInt(0));
+        setHybridIndexConfig(null);
+        setHybridIndexSnapshot(null);
         setApprovedStockSet(new Set());
         setPendingFees(BigInt(0));
         setPendingFeeBalances([]);
@@ -262,8 +313,12 @@ export function useMeTokenStockVault(
       const phase2Live = Boolean(
         phase2FacetAddr && phase2FacetAddr.toLowerCase() !== zeroAddress
       );
+      const phase3Live = Boolean(
+        phase3FacetAddr && phase3FacetAddr.toLowerCase() !== zeroAddress
+      );
       setIsFacetInstalled(true);
       setIsPhase2Installed(phase2Live);
+      setIsPhase3Installed(phase3Live);
 
       // 3. Read global state & creator strategy config
       const [paused, maxFeeBps, rawCfg] = await Promise.all([
@@ -300,6 +355,66 @@ export function useMeTokenStockVault(
         basketWeightsBps: rawCfg.basketWeightsBps.map((w) => Number(w)),
       };
       setConfig(parsedConfig);
+
+      // 3b. Phase 3: read Hybrid Index config & live Chainlink valuation snapshot
+      if (phase3Live) {
+        try {
+          const [rawIdxCfg, rawIdxSnap] = await Promise.all([
+            publicClient.readContract({
+              address: METOKEN_DIAMOND_BASE,
+              abi: STOCK_INDEX_FACET_ABI,
+              functionName: 'getHybridIndexConfig',
+              args: [meTokenAddress],
+            }),
+            parsedConfig.mode === StockStrategyMode.HYBRID_INDEX
+              ? publicClient
+                  .readContract({
+                    address: METOKEN_DIAMOND_BASE,
+                    abi: STOCK_INDEX_FACET_ABI,
+                    functionName: 'getHybridIndexSnapshot',
+                    args: [meTokenAddress],
+                  })
+                  .catch(() => null)
+              : Promise.resolve(null),
+          ]);
+          setHybridIndexConfig({
+            targetStockBps: Number(rawIdxCfg.targetStockBps),
+            driftThresholdBps: Number(rawIdxCfg.driftThresholdBps),
+            rebalanceCooldown: Number(rawIdxCfg.rebalanceCooldown),
+            lastRebalanceAt: rawIdxCfg.lastRebalanceAt,
+            trackedStocksSynced: rawIdxCfg.trackedStocksSynced,
+          });
+          setHybridIndexSnapshot(
+            rawIdxSnap
+              ? {
+                  hubAsset: rawIdxSnap.hubAsset,
+                  totalVaultUsdWad: rawIdxSnap.totalVaultUsdWad,
+                  stableCashUsdWad: rawIdxSnap.stableCashUsdWad,
+                  totalStocksUsdWad: rawIdxSnap.totalStocksUsdWad,
+                  targetStockBps: Number(rawIdxSnap.targetStockBps),
+                  actualStockBps: Number(rawIdxSnap.actualStockBps),
+                  stocks: [...rawIdxSnap.stocks],
+                  targetWeightsBps: rawIdxSnap.targetWeightsBps.map((w) =>
+                    Number(w)
+                  ),
+                  actualWeightsBps: rawIdxSnap.actualWeightsBps.map((w) =>
+                    Number(w)
+                  ),
+                  stockUsdValuesWad: [...rawIdxSnap.stockUsdValuesWad],
+                  driftBps: [...rawIdxSnap.driftBps],
+                  needsRebalance: Boolean(rawIdxSnap.needsRebalance),
+                }
+              : null
+          );
+        } catch (idxErr) {
+          logger.warn('Could not read Phase 3 Hybrid Index state:', idxErr);
+          setHybridIndexConfig(null);
+          setHybridIndexSnapshot(null);
+        }
+      } else {
+        setHybridIndexConfig(null);
+        setHybridIndexSnapshot(null);
+      }
 
       // 4. Check keeper settlement-asset approval & read pending fees across ALL Base hub assets
       if (resolvedHubAsset) {
@@ -751,6 +866,36 @@ export function useMeTokenStockVault(
     [meTokenAddress, isPhase2Installed, sendDiamondCalls]
   );
 
+  const configureHybridIndex = useCallback(
+    async (input: ConfigureHybridIndexInput) => {
+      if (!meTokenAddress || !isPhase3Installed) return null;
+      const data = encodeFunctionData({
+        abi: STOCK_INDEX_FACET_ABI,
+        functionName: 'configureHybridIndex',
+        args: [
+          {
+            meToken: meTokenAddress,
+            feeToStockBps: input.feeToStockBps,
+            maxSlippageBps: input.maxSlippageBps,
+            targetStockBps: input.targetStockBps,
+            driftThresholdBps: input.driftThresholdBps,
+            rebalanceCooldown: input.rebalanceCooldown,
+            allowKeeperExecution: input.allowKeeperExecution,
+            beneficiary: input.beneficiary,
+            basketStocks: input.basketStocks,
+            basketWeightsBps: input.basketWeightsBps,
+          },
+        ],
+      });
+      return sendDiamondCalls(
+        [{ target: METOKEN_DIAMOND_BASE, data }],
+        'Stock Index Saved',
+        'Your 2–5 stock index strategy and rebalance targets are live on Base.'
+      );
+    },
+    [meTokenAddress, isPhase3Installed, sendDiamondCalls]
+  );
+
   const lookupCustomStock = useCallback(
     async (stock: Address): Promise<StockPositionState | null> => {
       if (!meTokenAddress || !isFacetInstalled) return null;
@@ -827,12 +972,15 @@ export function useMeTokenStockVault(
   return {
     isFacetInstalled,
     isPhase2Installed,
+    isPhase3Installed,
     isPaused,
     maxFeeToStockBps,
     meTokenOwner,
     hubAsset,
     isHubAssetApprovedForKeeper,
     config,
+    hybridIndexConfig,
+    hybridIndexSnapshot,
     pendingFees,
     pendingFeeBalances,
     approvedStockSet,
@@ -844,6 +992,7 @@ export function useMeTokenStockVault(
     error,
     refetch,
     configureStrategy,
+    configureHybridIndex,
     disableStrategy,
     fundVault,
     withdrawStock,
