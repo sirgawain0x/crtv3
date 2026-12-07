@@ -8,16 +8,43 @@ import { StockStrategyMode } from '@/lib/contracts/metokens/stockFacet';
 const mocks = vi.hoisted(() => ({
   withdrawStock: vi.fn(),
   withdrawPendingFees: vi.fn(),
+  syncDividendBaseline: vi.fn(),
   lookupCustomStock: vi.fn(),
   lookupCustomPendingFee: vi.fn(),
   configureStrategy: vi.fn(),
   disableStrategy: vi.fn(),
   refetch: vi.fn(),
+  vaultOverride: {} as Record<string, any>,
 }));
+
+const MOCK_STOCKS = [
+  {
+    contractAddress: '0xb2000000000000000000002D0BA3164cc74f58B7',
+    symbol: 'GOOGLc',
+    name: 'Alphabet Tokenized Stock',
+    multiplier: 1.0,
+  },
+];
+
+const DEFAULT_CONFIG = {
+  enabled: true,
+  allowKeeperExecution: true,
+  mode: StockStrategyMode.RETIREMENT_VAULT,
+  feeToStockBps: 0,
+  maxSlippageBps: 200,
+  targetStockBps: 0,
+  beneficiary: '0x000000000000000000000000000000000000bE1e',
+  basketStocks: [] as string[],
+  basketWeightsBps: [] as number[],
+};
+
+const DEFAULT_APPROVED_SET = new Set<string>([
+  '0xb2000000000000000000002d0ba3164cc74f58b7',
+]);
 
 vi.mock('@/lib/hooks/metokens/useTokenizedStocks', () => ({
   useTokenizedStocks: () => ({
-    stocks: [],
+    stocks: MOCK_STOCKS,
     loading: false,
     error: null,
     refetch: vi.fn(),
@@ -27,6 +54,7 @@ vi.mock('@/lib/hooks/metokens/useTokenizedStocks', () => ({
 vi.mock('@/lib/hooks/metokens/useMeTokenStockVault', () => ({
   useMeTokenStockVault: () => ({
     isFacetInstalled: true,
+    isPhase2Installed: true,
     isPaused: false,
     maxFeeToStockBps: 5000,
     hubAsset: {
@@ -35,21 +63,13 @@ vi.mock('@/lib/hooks/metokens/useMeTokenStockVault', () => ({
       decimals: 6,
     },
     isHubAssetApprovedForKeeper: true,
-    config: {
-      enabled: true,
-      allowKeeperExecution: true,
-      mode: StockStrategyMode.RETIREMENT_VAULT,
-      feeToStockBps: 0,
-      maxSlippageBps: 200,
-      targetStockBps: 0,
-      beneficiary: '0x000000000000000000000000000000000000bE1e',
-      basketStocks: [],
-      basketWeightsBps: [],
-    },
+    config: DEFAULT_CONFIG,
     pendingFees: BigInt(0),
     pendingFeeBalances: [],
-    approvedStockSet: new Set<string>(),
+    approvedStockSet: DEFAULT_APPROVED_SET,
     positions: [],
+    dividendPositionsByStock: {},
+    cumulativeDividendDonated: BigInt(0),
     loading: false,
     isSubmitting: false,
     error: null,
@@ -59,8 +79,10 @@ vi.mock('@/lib/hooks/metokens/useMeTokenStockVault', () => ({
     fundVault: vi.fn(),
     withdrawStock: mocks.withdrawStock,
     withdrawPendingFees: mocks.withdrawPendingFees,
+    syncDividendBaseline: mocks.syncDividendBaseline,
     lookupCustomStock: mocks.lookupCustomStock,
     lookupCustomPendingFee: mocks.lookupCustomPendingFee,
+    ...mocks.vaultOverride,
   }),
 }));
 
@@ -98,6 +120,7 @@ describe('MeTokenStockVault recovery UI', () => {
 
   beforeEach(() => {
     vi.resetAllMocks();
+    mocks.vaultOverride = {};
     vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
     container = document.createElement('div');
     document.body.appendChild(container);
@@ -266,5 +289,123 @@ describe('MeTokenStockVault recovery UI', () => {
     // Re-queried after withdrawal and now shows empty state
     expect(mocks.lookupCustomStock).toHaveBeenCalledTimes(2);
     expect(container.textContent).not.toContain('Withdraw Stock');
+  });
+
+  it('allows switching to Phase 2 Dividend Buyback mode and submits DIVIDEND_BUYBACK', async () => {
+    mocks.vaultOverride = {
+      isPhase2Installed: true,
+      config: {
+        enabled: true,
+        allowKeeperExecution: true,
+        mode: StockStrategyMode.RETIREMENT_VAULT,
+        feeToStockBps: 2000,
+        maxSlippageBps: 200,
+        targetStockBps: 0,
+        beneficiary: ELIGIBLE_RECIPIENT,
+        basketStocks: [CUSTOM_STOCK],
+        basketWeightsBps: [10_000],
+      },
+    };
+
+    await act(async () => {
+      root.render(<MeTokenStockVault meToken={METOKEN_A} />);
+    });
+
+    const dividendModeBtn = Array.from(
+      container.querySelectorAll('button')
+    ).find((b) => b.textContent?.includes('Dividend Buyback')) as HTMLButtonElement;
+    expect(dividendModeBtn).toBeTruthy();
+    expect(dividendModeBtn.disabled).toBe(false);
+
+    await act(async () => {
+      dividendModeBtn.click();
+    });
+
+    const saveBtn = Array.from(container.querySelectorAll('button')).find((b) =>
+      b.textContent?.includes('Save Stock Strategy')
+    ) as HTMLButtonElement;
+    expect(saveBtn).toBeTruthy();
+
+    await act(async () => {
+      saveBtn.click();
+    });
+
+    expect(mocks.configureStrategy).toHaveBeenCalledWith(
+      expect.objectContaining({
+        mode: StockStrategyMode.DIVIDEND_BUYBACK,
+      })
+    );
+  });
+
+  it('displays cumulative dividend donations, harvestable yield, and Sync Dividend Baseline for unsynced Phase 1 positions', async () => {
+    mocks.vaultOverride = {
+      isPhase2Installed: true,
+      cumulativeDividendDonated: BigInt(196_078_431), // 196.08 USDC
+      positions: [
+        {
+          stock: CUSTOM_STOCK,
+          inActiveBasket: true,
+          isApproved: true,
+          rawBalance: BigInt(100_000_000),
+          scaledBalance: BigInt(102_000_000),
+          currentMultiplier: BigInt('1020000000000000000'),
+          principalScaledBalance: BigInt(100_000_000),
+          costBasisAsset: '0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913',
+          costBasisSymbol: 'USDC',
+          costBasisDecimals: 6,
+          costBasis: BigInt(10_000_000_000),
+          multiplierDeltaRaw: BigInt(1_960_784),
+        },
+      ],
+      dividendPositionsByStock: {
+        [CUSTOM_STOCK.toLowerCase()]: {
+          corporateActionVerified: true,
+          baselineInitialized: false,
+          splitFactorWad: BigInt('1000000000000000000'),
+          maxVerifiedMultiplier: BigInt('1020000000000000000'),
+          currentDividendMultiplier: BigInt('1020000000000000000'),
+          principalDividendScaledBalance: BigInt(0),
+          harvestableDividendRaw: BigInt(1_960_784),
+          cumulativeDonated: BigInt(196_078_431),
+        },
+      },
+    };
+
+    await act(async () => {
+      root.render(<MeTokenStockVault meToken={METOKEN_A} />);
+    });
+
+    expect(container.textContent).toContain('Dividends Donated to Backing');
+    expect(container.textContent).toContain('196.08 USDC');
+    expect(container.textContent).toContain('Corporate Action Verified');
+    expect(container.textContent).toContain('Harvestable dividend: 0.019608 raw B20');
+
+    const syncBtn = Array.from(container.querySelectorAll('button')).find((b) =>
+      b.textContent?.includes('Sync Dividend Baseline')
+    ) as HTMLButtonElement;
+    expect(syncBtn).toBeTruthy();
+
+    await act(async () => {
+      syncBtn.click();
+    });
+
+    expect(mocks.syncDividendBaseline).toHaveBeenCalledWith(CUSTOM_STOCK);
+  });
+
+  it('disables Dividend Buyback selection gracefully when Phase 2 is not yet installed', async () => {
+    mocks.vaultOverride = {
+      isPhase2Installed: false,
+    };
+
+    await act(async () => {
+      root.render(<MeTokenStockVault meToken={METOKEN_A} />);
+    });
+
+    const dividendModeBtn = Array.from(
+      container.querySelectorAll('button')
+    ).find((b) => b.textContent?.includes('Dividend Buyback')) as HTMLButtonElement;
+    expect(dividendModeBtn).toBeTruthy();
+    expect(dividendModeBtn.disabled).toBe(true);
+    expect(dividendModeBtn.textContent).toContain('Upgrade Pending');
   });
 });
