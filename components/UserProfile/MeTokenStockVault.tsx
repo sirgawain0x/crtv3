@@ -121,6 +121,7 @@ export function MeTokenStockVault({
   // Invalidate any in-flight lookups and clear recovery results whenever the active MeToken changes
   useEffect(() => {
     lookupSeqRef.current += 1;
+    setSelectedMode(StockStrategyMode.RETIREMENT_VAULT);
     setIsLookingUpCustom(false);
     setCustomStockResult(null);
     setCustomFeeResult(null);
@@ -136,6 +137,8 @@ export function MeTokenStockVault({
       config.mode === StockStrategyMode.RETIREMENT_VAULT
     ) {
       setSelectedMode(config.mode);
+    } else {
+      setSelectedMode(StockStrategyMode.RETIREMENT_VAULT);
     }
     setFeeToStockPct(
       config.enabled
@@ -535,8 +538,13 @@ export function MeTokenStockVault({
                 (t) =>
                   t.contractAddress.toLowerCase() === pos.stock.toLowerCase()
               );
-              const scaledShares = Number(formatUnits(pos.scaledBalance, 8));
-              const rawTokens = Number(formatUnits(pos.rawBalance, 8));
+              const stockDecimals = pos.stockDecimals ?? 8;
+              const scaledShares = Number(
+                formatUnits(pos.scaledBalance, stockDecimals)
+              );
+              const rawTokens = Number(
+                formatUnits(pos.rawBalance, stockDecimals)
+              );
               const mult = Number(formatUnits(pos.currentMultiplier, 18));
               const costBasisFormatted = Number(
                 formatUnits(pos.costBasis, pos.costBasisDecimals)
@@ -544,7 +552,9 @@ export function MeTokenStockVault({
               const divPos =
                 dividendPositionsByStock[pos.stock.toLowerCase()];
               const harvestableFormatted = divPos
-                ? Number(formatUnits(divPos.harvestableDividendRaw, 8)).toFixed(6)
+                ? Number(
+                    formatUnits(divPos.harvestableDividendRaw, stockDecimals)
+                  ).toFixed(6)
                 : null;
               const needsBaselineSync = Boolean(
                 isPhase2Installed &&

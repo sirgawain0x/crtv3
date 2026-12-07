@@ -408,4 +408,102 @@ describe('MeTokenStockVault recovery UI', () => {
     expect(dividendModeBtn.disabled).toBe(true);
     expect(dividendModeBtn.textContent).toContain('Upgrade Pending');
   });
+
+  it('resets strategy selection to Creator Retirement Fund when switching to an unconfigured meToken', async () => {
+    mocks.vaultOverride = {
+      isPhase2Installed: true,
+      config: {
+        enabled: true,
+        allowKeeperExecution: true,
+        mode: StockStrategyMode.DIVIDEND_BUYBACK,
+        feeToStockBps: 2000,
+        maxSlippageBps: 200,
+        targetStockBps: 0,
+        beneficiary: ELIGIBLE_RECIPIENT,
+        basketStocks: [CUSTOM_STOCK],
+        basketWeightsBps: [10_000],
+      },
+    };
+
+    await act(async () => {
+      root.render(<MeTokenStockVault meToken={METOKEN_A} />);
+    });
+
+    // Switch to METOKEN_B which is unconfigured (mode = NONE, enabled = false)
+    mocks.vaultOverride = {
+      isPhase2Installed: true,
+      config: {
+        enabled: false,
+        allowKeeperExecution: false,
+        mode: StockStrategyMode.NONE,
+        feeToStockBps: 0,
+        maxSlippageBps: 200,
+        targetStockBps: 0,
+        beneficiary: ELIGIBLE_RECIPIENT,
+        basketStocks: [CUSTOM_STOCK],
+        basketWeightsBps: [10_000],
+      },
+    };
+
+    await act(async () => {
+      root.render(<MeTokenStockVault meToken={METOKEN_B} />);
+    });
+
+    const saveBtn = Array.from(container.querySelectorAll('button')).find((b) =>
+      b.textContent?.includes('Save Stock Strategy')
+    ) as HTMLButtonElement;
+    expect(saveBtn).toBeTruthy();
+
+    await act(async () => {
+      saveBtn.click();
+    });
+
+    expect(mocks.configureStrategy).toHaveBeenCalledWith(
+      expect.objectContaining({
+        mode: StockStrategyMode.RETIREMENT_VAULT,
+      })
+    );
+  });
+
+  it('formats harvestable dividends and balances using the stock configured decimals for non-8-decimal stocks', async () => {
+    mocks.vaultOverride = {
+      isPhase2Installed: true,
+      positions: [
+        {
+          stock: CUSTOM_STOCK,
+          stockDecimals: 18,
+          inActiveBasket: true,
+          isApproved: true,
+          rawBalance: BigInt('10000000000000000000'), // 10.000000
+          scaledBalance: BigInt('10250000000000000000'), // 10.250000
+          currentMultiplier: BigInt('1025000000000000000'),
+          principalScaledBalance: BigInt('10000000000000000000'),
+          costBasisAsset: '0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913',
+          costBasisSymbol: 'USDC',
+          costBasisDecimals: 6,
+          costBasis: BigInt(5_000_000_000),
+          multiplierDeltaRaw: BigInt('250000000000000000'),
+        },
+      ],
+      dividendPositionsByStock: {
+        [CUSTOM_STOCK.toLowerCase()]: {
+          corporateActionVerified: true,
+          baselineInitialized: true,
+          splitFactorWad: BigInt('1000000000000000000'),
+          maxVerifiedMultiplier: BigInt('1025000000000000000'),
+          currentDividendMultiplier: BigInt('1025000000000000000'),
+          principalDividendScaledBalance: BigInt('10000000000000000000'),
+          harvestableDividendRaw: BigInt('250000000000000000'), // 0.250000 at 18 decimals
+          cumulativeDonated: BigInt(0),
+        },
+      },
+    };
+
+    await act(async () => {
+      root.render(<MeTokenStockVault meToken={METOKEN_A} />);
+    });
+
+    expect(container.textContent).toContain('10.250000 scaled shares (10.000000 raw B20)');
+    expect(container.textContent).toContain('Harvestable dividend: 0.250000 raw B20');
+  });
 });

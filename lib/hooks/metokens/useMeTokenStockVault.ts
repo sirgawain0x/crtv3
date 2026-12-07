@@ -112,6 +112,7 @@ export interface PendingFeeBalance {
 
 export interface StockPositionState {
   stock: Address;
+  stockDecimals?: number;
   inActiveBasket: boolean;
   isApproved: boolean;
   rawBalance: bigint;
@@ -395,9 +396,16 @@ export function useMeTokenStockVault(
         });
 
         const nextApproved = new Set<string>();
+        const stockDecimalsMap = new Map<string, number>();
         approvalResults.forEach((res, idx) => {
-          if (res.status === 'success' && res.result.active) {
-            nextApproved.add(candidates[idx].toLowerCase());
+          if (res.status !== 'success') return;
+          const stockKey = candidates[idx].toLowerCase();
+          if (res.result.active) {
+            nextApproved.add(stockKey);
+          }
+          const dec = Number(res.result.decimals);
+          if (dec > 0) {
+            stockDecimalsMap.set(stockKey, dec);
           }
         });
         setApprovedStockSet(nextApproved);
@@ -461,6 +469,7 @@ export function useMeTokenStockVault(
             }
             return {
               stock,
+              stockDecimals: stockDecimalsMap.get(stock.toLowerCase()) ?? 8,
               inActiveBasket,
               isApproved,
               rawBalance: pos.rawBalance,
@@ -766,6 +775,7 @@ export function useMeTokenStockVault(
       );
       return {
         stock,
+        stockDecimals: Number(assetCfg.decimals) > 0 ? Number(assetCfg.decimals) : 8,
         inActiveBasket,
         isApproved: Boolean(assetCfg.active),
         rawBalance: pos.rawBalance,
