@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, useEffect, useCallback, useMemo } from 'react';
+import { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { encodeFunctionData, zeroAddress, type Address } from 'viem';
 import { publicClient } from '@/lib/viem';
 import { useSmartAccountClient } from '@/lib/wallet/react';
@@ -17,12 +17,17 @@ import {
   CONFIGURE_STOCK_STRATEGY_SELECTOR,
   DIAMOND_LOUPE_FACET_ADDRESS_ABI,
   HARVEST_DIVIDENDS_SELECTOR,
+  KNOWN_BASE_B20_STOCKS,
   METOKEN_HUB_READ_ABI,
   STOCK_DIVIDEND_FACET_ABI,
   STOCK_FACET_ABI,
   STOCK_INDEX_FACET_ABI,
   StockStrategyMode,
 } from '@/lib/contracts/metokens/stockFacet';
+import {
+  getCachedVaultStockInventory,
+  scanVaultStockInventory,
+} from '@/lib/metokens/stockVaultInventory';
 
 const ERC20_METADATA_ABI = [
   {
@@ -185,8 +190,9 @@ export interface HybridIndexSnapshotState {
 }
 
 export function useMeTokenStockVault(
-  meTokenAddress?: Address,
-  catalogAddresses: Address[] = []
+  meTokenAddress: Address | undefined,
+  catalogAddresses: Address[],
+  authorizeExposure: (wallet: Address) => Promise<boolean>
 ) {
   const { client } = useSmartAccountClient({});
   const { getGasContext } = useGasSponsorship();
@@ -217,9 +223,35 @@ export function useMeTokenStockVault(
     useState<HybridIndexConfigState | null>(null);
   const [hybridIndexSnapshot, setHybridIndexSnapshot] =
     useState<HybridIndexSnapshotState | null>(null);
+  const [inventoryHistoryLoading, setInventoryHistoryLoading] =
+    useState<boolean>(false);
+  const [inventoryHistoryIncomplete, setInventoryHistoryIncomplete] =
+    useState<boolean>(false);
   const [loading, setLoading] = useState<boolean>(true);
   const [isSubmitting, setIsSubmitting] = useState<boolean>(false);
   const [error, setError] = useState<string | null>(null);
+  const scanRequestRef = useRef<number>(0);
+  const activeMeTokenRef = useRef<Address | undefined>(meTokenAddress);
+  activeMeTokenRef.current = meTokenAddress;
+
+  // Invalidate any in-flight refresh and clear vault-specific payout/holding state immediately
+  // whenever the active MeToken changes so a previous vault's beneficiary can never bleed over.
+  useEffect(() => {
+    scanRequestRef.current += 1;
+    setMeTokenOwner(null);
+    setHubAsset(null);
+    setIsHubAssetApprovedForKeeper(false);
+    setConfig(null);
+    setHybridIndexConfig(null);
+    setHybridIndexSnapshot(null);
+    setPendingFees(BigInt(0));
+    setPendingFeeBalances([]);
+    setPositions([]);
+    setDividendPositionsByStock({});
+    setCumulativeDividendDonated(BigInt(0));
+    setInventoryHistoryLoading(false);
+    setInventoryHistoryIncomplete(false);
+  }, [meTokenAddress]);
 
   // Stable key so refetch does not thrash when catalog array identity changes
   const catalogKey = useMemo(
@@ -233,9 +265,24 @@ export function useMeTokenStockVault(
 
   const refetch = useCallback(async () => {
     if (!meTokenAddress) {
-      setLoading(false);
+      if (!activeMeTokenRef.current) {
+        setLoading(false);
+      }
       return;
     }
+
+    // Reject stale callbacks captured for a previous MeToken before mutating requestId or loading state
+    if (
+      activeMeTokenRef.current?.toLowerCase() !== meTokenAddress.toLowerCase()
+    ) {
+      return;
+    }
+
+    const requestId = ++scanRequestRef.current;
+
+    const isStale = () =>
+      scanRequestRef.current !== requestId ||
+      activeMeTokenRef.current?.toLowerCase() !== meTokenAddress.toLowerCase();
 
     setLoading(true);
     setError(null);
@@ -250,6 +297,7 @@ export function useMeTokenStockVault(
           functionName: 'getMeTokenInfo',
           args: [meTokenAddress],
         });
+        if (isStale()) return;
         if (meTokenInfo.owner && meTokenInfo.owner !== zeroAddress) {
           resolvedMeTokenOwner = meTokenInfo.owner;
         }
@@ -260,13 +308,17 @@ export function useMeTokenStockVault(
             functionName: 'getHubInfo',
             args: [meTokenInfo.hubId],
           });
+          if (isStale()) return;
           if (hubInfo.asset && hubInfo.asset !== zeroAddress) {
             resolvedHubAsset = await resolveAssetMetadata(hubInfo.asset);
+            if (isStale()) return;
           }
         }
       } catch (hubErr) {
+        if (isStale()) return;
         logger.warn('Could not read onchain hub asset for meToken:', hubErr);
       }
+      if (isStale()) return;
       setMeTokenOwner(resolvedMeTokenOwner);
       setHubAsset(resolvedHubAsset);
 
@@ -291,6 +343,7 @@ export function useMeTokenStockVault(
           args: [CONFIGURE_HYBRID_INDEX_SELECTOR],
         }),
       ]);
+      if (isStale()) return;
 
       if (!facetAddr || facetAddr.toLowerCase() === zeroAddress) {
         setIsFacetInstalled(false);
@@ -339,6 +392,7 @@ export function useMeTokenStockVault(
           args: [meTokenAddress],
         }),
       ]);
+      if (isStale()) return;
 
       setIsPaused(Boolean(paused));
       setMaxFeeToStockBps(Number(maxFeeBps));
@@ -357,6 +411,7 @@ export function useMeTokenStockVault(
       setConfig(parsedConfig);
 
       // 3b. Phase 3: read Hybrid Index config & live Chainlink valuation snapshot
+      let snapshotStocks: Address[] = [];
       if (phase3Live) {
         try {
           const [rawIdxCfg, rawIdxSnap] = await Promise.all([
@@ -377,6 +432,7 @@ export function useMeTokenStockVault(
                   .catch(() => null)
               : Promise.resolve(null),
           ]);
+          if (isStale()) return;
           setHybridIndexConfig({
             targetStockBps: Number(rawIdxCfg.targetStockBps),
             driftThresholdBps: Number(rawIdxCfg.driftThresholdBps),
@@ -384,6 +440,9 @@ export function useMeTokenStockVault(
             lastRebalanceAt: rawIdxCfg.lastRebalanceAt,
             trackedStocksSynced: rawIdxCfg.trackedStocksSynced,
           });
+          if (rawIdxSnap) {
+            snapshotStocks = [...rawIdxSnap.stocks];
+          }
           setHybridIndexSnapshot(
             rawIdxSnap
               ? {
@@ -407,6 +466,7 @@ export function useMeTokenStockVault(
               : null
           );
         } catch (idxErr) {
+          if (isStale()) return;
           logger.warn('Could not read Phase 3 Hybrid Index state:', idxErr);
           setHybridIndexConfig(null);
           setHybridIndexSnapshot(null);
@@ -425,8 +485,10 @@ export function useMeTokenStockVault(
             functionName: 'getStableAssetConfig',
             args: [resolvedHubAsset.address],
           });
+          if (isStale()) return;
           setIsHubAssetApprovedForKeeper(Boolean(stableCfg.active));
         } catch {
+          if (isStale()) return;
           setIsHubAssetApprovedForKeeper(false);
         }
       } else {
@@ -483,16 +545,33 @@ export function useMeTokenStockVault(
         })
       );
       feeBalances.sort((a, b) => Number(b.isCurrentHub) - Number(a.isCurrentHub));
+      if (isStale()) return;
       setPendingFees(currentHubPending);
       setPendingFeeBalances(feeBalances);
 
-      // 5. Build union of basketStocks + catalog tokens for onchain approval & open-position discovery
+      // 5. Build union of basketStocks + Phase 3 tracked snapshot stocks + already-cached
+      //    per-vault inventory + catalog tokens + known Base B20 fallback addresses so vault
+      //    loading & default-wallet recovery finish immediately without waiting on eth_getLogs.
+      const cachedInventoryStocks = getCachedVaultStockInventory(meTokenAddress);
+
       const candidateMap = new Map<string, Address>();
       const basketSet = new Set<string>();
       for (const s of parsedConfig.basketStocks) {
         const key = s.toLowerCase();
         candidateMap.set(key, s);
         basketSet.add(key);
+      }
+      for (const s of snapshotStocks) {
+        const key = s.toLowerCase();
+        if (!candidateMap.has(key)) {
+          candidateMap.set(key, s);
+        }
+      }
+      for (const s of cachedInventoryStocks) {
+        const key = s.toLowerCase();
+        if (!candidateMap.has(key)) {
+          candidateMap.set(key, s);
+        }
       }
       if (catalogKey) {
         for (const addr of catalogKey.split(',')) {
@@ -501,7 +580,130 @@ export function useMeTokenStockVault(
           }
         }
       }
+      for (const s of KNOWN_BASE_B20_STOCKS) {
+        const key = s.toLowerCase();
+        if (!candidateMap.has(key)) {
+          candidateMap.set(key, s);
+        }
+      }
       const candidates = Array.from(candidateMap.values());
+
+      // Kick off bounded background history scan with its own loading state so it never blocks
+      // vault loading or default-wallet recovery. Both foreground and background paths publish
+      // through `publishPositions` for this `requestId` so either completion order preserves
+      // discovered holdings while still dropping positions that have closed.
+      let fgPositions: StockPositionState[] = [];
+      let bgPositions: StockPositionState[] = [];
+      const publishPositions = () => {
+        if (isStale()) return;
+        const byStock = new Map<string, StockPositionState>();
+        for (const p of fgPositions) {
+          byStock.set(p.stock.toLowerCase(), p);
+        }
+        for (const p of bgPositions) {
+          byStock.set(p.stock.toLowerCase(), p);
+        }
+        setPositions(Array.from(byStock.values()));
+      };
+
+      setInventoryHistoryLoading(true);
+      void scanVaultStockInventory(publicClient, meTokenAddress)
+        .then(async (inventoryScan) => {
+          if (isStale()) return;
+          setInventoryHistoryIncomplete(inventoryScan.historyIncomplete);
+
+          const newlyDiscovered = inventoryScan.stocks.filter(
+            (s) => !candidateMap.has(s.toLowerCase())
+          );
+          if (newlyDiscovered.length === 0) return;
+
+          const [extraApprovals, extraPositions] = await Promise.all([
+            publicClient
+              .multicall({
+                contracts: newlyDiscovered.map((stock) => ({
+                  address: METOKEN_DIAMOND_BASE,
+                  abi: STOCK_FACET_ABI,
+                  functionName: 'getStockAssetConfig' as const,
+                  args: [stock] as const,
+                })),
+                allowFailure: true,
+              })
+              .catch(() => []),
+            publicClient
+              .multicall({
+                contracts: newlyDiscovered.map((stock) => ({
+                  address: METOKEN_DIAMOND_BASE,
+                  abi: STOCK_FACET_ABI,
+                  functionName: 'getCreatorStockPosition' as const,
+                  args: [meTokenAddress, stock] as const,
+                })),
+                allowFailure: true,
+              })
+              .catch(() => []),
+          ]);
+
+          if (isStale()) return;
+
+          const extraEnriched: StockPositionState[] = [];
+          for (let i = 0; i < newlyDiscovered.length; i++) {
+            const posRes = extraPositions[i];
+            if (!posRes || posRes.status !== 'success') continue;
+            if (posRes.result.rawBalance <= BigInt(0)) continue;
+            const stock = newlyDiscovered[i];
+            const appRes = extraApprovals[i];
+            const isApproved =
+              appRes && appRes.status === 'success'
+                ? Boolean(appRes.result.active)
+                : false;
+            const stockDecimals =
+              appRes &&
+              appRes.status === 'success' &&
+              Number(appRes.result.decimals) > 0
+                ? Number(appRes.result.decimals)
+                : 8;
+            const basisAddr =
+              posRes.result.costBasisAsset &&
+              posRes.result.costBasisAsset !== zeroAddress
+                ? posRes.result.costBasisAsset
+                : resolvedHubAsset?.address ?? zeroAddress;
+            const basisMeta =
+              basisAddr !== zeroAddress
+                ? await resolveAssetMetadata(basisAddr)
+                : null;
+            if (isStale()) return;
+
+            extraEnriched.push({
+              stock,
+              stockDecimals,
+              inActiveBasket: basketSet.has(stock.toLowerCase()),
+              isApproved,
+              rawBalance: posRes.result.rawBalance,
+              scaledBalance: posRes.result.scaledBalance,
+              currentMultiplier: posRes.result.currentMultiplier,
+              principalScaledBalance: posRes.result.principalScaledBalance,
+              costBasisAsset: basisAddr,
+              costBasisSymbol: basisMeta?.symbol ?? 'ASSET',
+              costBasisDecimals: basisMeta?.decimals ?? 18,
+              costBasis: posRes.result.costBasis,
+              multiplierDeltaRaw: posRes.result.multiplierDeltaRaw,
+            });
+          }
+
+          if (extraEnriched.length > 0 && !isStale()) {
+            bgPositions = extraEnriched;
+            publishPositions();
+          }
+        })
+        .catch(() => {
+          if (!isStale()) {
+            setInventoryHistoryIncomplete(true);
+          }
+        })
+        .finally(() => {
+          if (!isStale()) {
+            setInventoryHistoryLoading(false);
+          }
+        });
 
       if (candidates.length > 0) {
         // Batch-check onchain approval via getStockAssetConfig
@@ -515,6 +717,7 @@ export function useMeTokenStockVault(
           contracts: approvalCalls,
           allowFailure: true,
         });
+        if (isStale()) return;
 
         const nextApproved = new Set<string>();
         const stockDecimalsMap = new Map<string, number>();
@@ -605,7 +808,8 @@ export function useMeTokenStockVault(
             };
           })
         );
-        setPositions(enriched);
+        fgPositions = enriched;
+        publishPositions();
 
         // 5. Phase 2: fetch dividend position status & cumulative locked-backing donations
         if (phase2Live) {
@@ -649,13 +853,16 @@ export function useMeTokenStockVault(
               cumulativeDonated: res.result.cumulativeDonated,
             };
           });
+          if (isStale()) return;
           setDividendPositionsByStock(nextDivMap);
           setCumulativeDividendDonated(cumDonated);
         } else {
+          if (isStale()) return;
           setDividendPositionsByStock({});
           setCumulativeDividendDonated(BigInt(0));
         }
       } else {
+        if (isStale()) return;
         setApprovedStockSet(new Set());
         setPositions([]);
         setDividendPositionsByStock({});
@@ -668,16 +875,20 @@ export function useMeTokenStockVault(
               args: [meTokenAddress, resolvedHubAsset.address],
             })
             .catch(() => BigInt(0));
+          if (isStale()) return;
           setCumulativeDividendDonated(cumDonated);
         } else {
           setCumulativeDividendDonated(BigInt(0));
         }
       }
     } catch (err) {
+      if (isStale()) return;
       logger.error('Failed to read StockFacet state:', err);
       setError(err instanceof Error ? err.message : 'Failed to load Stock Vault state');
     } finally {
-      setLoading(false);
+      if (!isStale()) {
+        setLoading(false);
+      }
     }
   }, [meTokenAddress, catalogKey]);
 
@@ -689,7 +900,8 @@ export function useMeTokenStockVault(
     async (
       calls: Array<{ target: Address; data: `0x${string}`; value?: bigint }>,
       successTitle: string,
-      successDesc: string
+      successDesc: string,
+      requiresEligibility = false
     ) => {
       if (!client) {
         toast({
@@ -702,6 +914,10 @@ export function useMeTokenStockVault(
 
       setIsSubmitting(true);
       try {
+        if (requiresEligibility && !(await authorizeExposure(client.account.address))) {
+          throw new Error('Verify Stock Vault eligibility before starting this transaction.');
+        }
+
         const uoPayload =
           calls.length === 1
             ? {
@@ -733,7 +949,13 @@ export function useMeTokenStockVault(
 
         const txHash = await client.waitForUserOperationTransaction({ hash: uo.hash });
         toast({ title: successTitle, description: successDesc });
-        await refetch();
+        if (
+          meTokenAddress &&
+          activeMeTokenRef.current?.toLowerCase() ===
+            meTokenAddress.toLowerCase()
+        ) {
+          await refetch();
+        }
         return txHash;
       } catch (err) {
         logger.error('StockFacet transaction failed:', err);
@@ -747,7 +969,7 @@ export function useMeTokenStockVault(
         setIsSubmitting(false);
       }
     },
-    [client, getGasContext, refetch, toast]
+    [authorizeExposure, client, getGasContext, refetch, toast]
   );
 
   const configureStrategy = useCallback(
@@ -770,7 +992,8 @@ export function useMeTokenStockVault(
       return sendDiamondCalls(
         [{ target: METOKEN_DIAMOND_BASE, data }],
         'Stock Vault Configured',
-        'Your Creator Retirement Fund basket has been saved on Base.'
+        'Your Creator Retirement Fund basket has been saved on Base.',
+        true
       );
     },
     [meTokenAddress, sendDiamondCalls]
@@ -809,7 +1032,8 @@ export function useMeTokenStockVault(
           { target: METOKEN_DIAMOND_BASE, data: fundData },
         ],
         'Stock Vault Funded',
-        'Stablecoins deposited into your pending stock conversion queue.'
+        'Stablecoins deposited into your pending stock conversion queue.',
+        true
       );
     },
     [meTokenAddress, sendDiamondCalls]
@@ -890,7 +1114,8 @@ export function useMeTokenStockVault(
       return sendDiamondCalls(
         [{ target: METOKEN_DIAMOND_BASE, data }],
         'Stock Index Saved',
-        'Your 2–5 stock index strategy and rebalance targets are live on Base.'
+        'Your 2–5 stock index strategy and rebalance targets are live on Base.',
+        true
       );
     },
     [meTokenAddress, isPhase3Installed, sendDiamondCalls]
@@ -985,6 +1210,8 @@ export function useMeTokenStockVault(
     pendingFeeBalances,
     approvedStockSet,
     positions,
+    inventoryHistoryLoading,
+    inventoryHistoryIncomplete,
     dividendPositionsByStock,
     cumulativeDividendDonated,
     loading,

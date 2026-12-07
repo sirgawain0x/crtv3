@@ -37,6 +37,7 @@ import {
 } from 'lucide-react';
 import { useTokenizedStocks } from '@/lib/hooks/metokens/useTokenizedStocks';
 import { useMeTokenStockVault } from '@/lib/hooks/metokens/useMeTokenStockVault';
+import { useStockVaultEligibility } from '@/lib/hooks/metokens/useStockVaultEligibility';
 import {
   STOCK_STRATEGY_LABELS,
   StockStrategyMode,
@@ -132,12 +133,13 @@ export function MeTokenStockVault({
   walletAddress,
 }: MeTokenStockVaultProps) {
   const meTokenAddress = meToken.address as Address;
+  const eligibility = useStockVaultEligibility();
 
   const {
     stocks: catalog,
     loading: catalogLoading,
     error: catalogError,
-  } = useTokenizedStocks();
+  } = useTokenizedStocks(eligibility.authHeaders);
 
   const catalogAddresses = useMemo(
     () => catalog.map((t) => t.contractAddress as Address),
@@ -159,6 +161,7 @@ export function MeTokenStockVault({
     pendingFeeBalances,
     approvedStockSet,
     positions,
+    inventoryHistoryIncomplete,
     dividendPositionsByStock,
     cumulativeDividendDonated,
     loading: vaultLoading,
@@ -173,7 +176,7 @@ export function MeTokenStockVault({
     syncDividendBaseline,
     lookupCustomStock,
     lookupCustomPendingFee,
-  } = useMeTokenStockVault(meTokenAddress, catalogAddresses);
+  } = useMeTokenStockVault(meTokenAddress, catalogAddresses, eligibility.authorizeExposure);
 
   const [selectedMode, setSelectedMode] = useState<StockStrategyMode>(
     StockStrategyMode.RETIREMENT_VAULT
@@ -220,16 +223,29 @@ export function MeTokenStockVault({
   const [isLookingUpCustom, setIsLookingUpCustom] = useState<boolean>(false);
   const lookupSeqRef = useRef<number>(0);
 
-  // Invalidate any in-flight lookups and clear recovery results whenever the active MeToken changes
+  // Invalidate any in-flight lookups and reset all strategy draft & recovery inputs whenever
+  // the active MeToken changes so a previous vault's payout wallet or basket can never bleed over.
   useEffect(() => {
     lookupSeqRef.current += 1;
     setSelectedMode(StockStrategyMode.RETIREMENT_VAULT);
+    setBasketDraft([]);
+    setFeeToStockPct(0);
+    setMaxSlippagePct(2);
+    setTargetStockPct(80);
+    setDriftThresholdPct(5);
+    setRebalanceCooldownMins(60);
+    setAllowKeeper(true);
+    setBeneficiaryInput(walletAddress ?? '');
+    setShowAdvancedSettings(false);
+    setUseCustomRecoveryRecipient(false);
+    setRecoveryRecipientInput('');
+    setCustomAssetInput('');
     setIsLookingUpCustom(false);
     setCustomStockResult(null);
     setCustomFeeResult(null);
     setCustomQueriedContext(null);
     setCustomLookupError(null);
-  }, [meTokenAddress]);
+  }, [meTokenAddress, walletAddress]);
 
   // Sync draft state from on-chain config when available (preserving explicit 0% fee shares)
   useEffect(() => {
@@ -527,6 +543,7 @@ export function MeTokenStockVault({
 
   const canSubmitStrategy =
     isFacetInstalled &&
+    !!eligibility.authHeaders &&
     !isPaused &&
     !isSubmitting &&
     basketDraft.length >= minBasketSize &&
@@ -654,6 +671,35 @@ export function MeTokenStockVault({
               />
             </div>
 
+            {isFacetInstalled && !eligibility.authHeaders && (
+              <Alert>
+                <ShieldCheck className="h-4 w-4" />
+                <AlertTitle>Stock Vault pilot access</AlertTitle>
+                <AlertDescription className="space-y-2">
+                  <p>
+                    New stock activity is available to invited accounts in
+                    supported locations. Sign in to check access.
+                  </p>
+                  {eligibility.error && <p role="alert">{eligibility.error}</p>}
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    disabled={
+                      !eligibility.canCheck ||
+                      eligibility.isChecking ||
+                      isSubmitting
+                    }
+                    onClick={() => void eligibility.checkEligibility()}
+                  >
+                    {eligibility.isChecking
+                      ? 'Checking eligibility…'
+                      : 'Check eligibility'}
+                  </Button>
+                </AlertDescription>
+              </Alert>
+            )}
+
             {!isFacetInstalled && !vaultLoading && (
               <Alert>
                 <AlertTriangle className="h-4 w-4" />
@@ -672,11 +718,22 @@ export function MeTokenStockVault({
                   isPhase2Installed ? 'lg:grid-cols-4' : 'sm:grid-cols-3'
                 }`}
               >
-                <div className="rounded-lg border bg-muted/20 p-3 space-y-1">
+                <div className="rounded-lg border bg-muted/20 p-3 space-y-1.5">
                   <p className="text-xs text-muted-foreground">Strategy</p>
                   <p className="font-semibold text-sm">
                     {config?.enabled ? modeDisplayName(config.mode) : 'Not set'}
                   </p>
+                  {config?.enabled && (
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      className="h-7 px-2.5 text-xs"
+                      onClick={disableStrategy}
+                      disabled={isSubmitting}
+                    >
+                      Disable Strategy
+                    </Button>
+                  )}
                 </div>
 
                 <div className="rounded-lg border bg-muted/20 p-3 space-y-1">
@@ -863,6 +920,21 @@ export function MeTokenStockVault({
             </Card>
           )}
 
+        {/* Incomplete on-chain history notice (address-based recovery remains usable below) */}
+        {isFacetInstalled && inventoryHistoryIncomplete && (
+          <Alert>
+            <AlertTriangle className="h-4 w-4" />
+            <AlertTitle className="text-sm">
+              Incomplete holdings history
+            </AlertTitle>
+            <AlertDescription className="text-xs">
+              Could not load full on-chain stock history from the RPC. Showing
+              cached and known holdings — if an older off-basket stock is
+              missing, use Recover Unlisted Tokens below.
+            </AlertDescription>
+          </Alert>
+        )}
+
         {/* Held Stock Positions */}
         {isFacetInstalled && positions.length > 0 && (
           <Card>
@@ -998,6 +1070,7 @@ export function MeTokenStockVault({
         )}
 
         {/* Strategy & Basket Configurator */}
+        {isFacetInstalled && eligibility.authHeaders && (
         <Card>
           <CardHeader className="pb-3">
             <CardTitle className="text-base flex items-center gap-2">
@@ -1685,6 +1758,7 @@ export function MeTokenStockVault({
             </div>
           </CardContent>
         </Card>
+        )}
 
         {/* Collapsible Asset Recovery */}
         {isFacetInstalled && (

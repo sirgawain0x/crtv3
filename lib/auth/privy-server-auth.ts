@@ -16,14 +16,14 @@ export type PrivyAuthContext = {
   embeddedWallet: ResolvedEmbeddedWallet;
 };
 
-function extractBearerToken(request: NextRequest): string | null {
+function extractBearerToken(request: Request): string | null {
   const header = request.headers.get("authorization");
   if (!header?.startsWith("Bearer ")) return null;
   const token = header.slice("Bearer ".length).trim();
   return token || null;
 }
 
-export async function getPrivyUserId(request: NextRequest): Promise<string | null> {
+export async function getPrivyUserId(request: Request): Promise<string | null> {
   const accessToken = extractBearerToken(request);
   if (!accessToken) return null;
   try {

@@ -16,6 +16,11 @@ const mocks = vi.hoisted(() => ({
   disableStrategy: vi.fn(),
   refetch: vi.fn(),
   vaultOverride: {} as Record<string, any>,
+  eligibility: vi.fn(),
+}));
+
+vi.mock('@/lib/hooks/metokens/useStockVaultEligibility', () => ({
+  useStockVaultEligibility: mocks.eligibility,
 }));
 
 const MOCK_STOCKS = [
@@ -98,6 +103,7 @@ vi.mock('@/lib/hooks/metokens/useMeTokenStockVault', () => ({
     pendingFeeBalances: [],
     approvedStockSet: DEFAULT_APPROVED_SET,
     positions: [],
+    inventoryHistoryIncomplete: false,
     dividendPositionsByStock: {},
     cumulativeDividendDonated: BigInt(0),
     loading: false,
@@ -145,13 +151,21 @@ function setInputValue(input: HTMLInputElement, value: string) {
   input.dispatchEvent(new Event('input', { bubbles: true }));
 }
 
-describe('MeTokenStockVault recovery UI', () => {
+describe('MeTokenStockVault', () => {
   let root: Root;
   let container: HTMLDivElement;
 
   beforeEach(() => {
     vi.resetAllMocks();
     mocks.vaultOverride = {};
+    mocks.eligibility.mockReturnValue({
+      authHeaders: { Authorization: 'Bearer test-token' },
+      isChecking: false,
+      canCheck: true,
+      error: null,
+      checkEligibility: vi.fn(),
+      authorizeExposure: vi.fn().mockResolvedValue(true),
+    });
     vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
     container = document.createElement('div');
     document.body.appendChild(container);
@@ -164,6 +178,72 @@ describe('MeTokenStockVault recovery UI', () => {
     });
     container.remove();
     vi.unstubAllGlobals();
+  });
+
+  it('keeps enrollment closed while leaving strategy disable and recovery available', async () => {
+    mocks.eligibility.mockReturnValue({
+      authHeaders: null,
+      isChecking: false,
+      canCheck: true,
+      error: null,
+      checkEligibility: vi.fn(),
+      authorizeExposure: vi.fn().mockResolvedValue(false),
+    });
+
+    mocks.vaultOverride = {
+      inventoryHistoryIncomplete: true,
+    };
+
+    await act(async () => {
+      root.render(<MeTokenStockVault meToken={METOKEN_A} />);
+    });
+
+    expect(container.textContent).toContain('Check eligibility');
+    expect(container.textContent).toContain('Incomplete holdings history');
+    expect(container.textContent).not.toContain('Set Up Your Vault');
+    expect(container.textContent).not.toContain('Save Stock Strategy');
+    expect(container.textContent).toContain('Recover Unlisted Tokens');
+    const disable = Array.from(container.querySelectorAll('button')).find(
+      (button) => button.textContent?.trim() === 'Disable Strategy'
+    );
+    expect(disable?.disabled).toBe(false);
+    await act(async () => disable?.click());
+    expect(mocks.disableStrategy).toHaveBeenCalledOnce();
+  });
+
+  it('shows the enrollment controls after a successful eligibility check', async () => {
+    const checkEligibility = vi.fn();
+    mocks.eligibility.mockReturnValue({
+      authHeaders: null,
+      isChecking: false,
+      canCheck: true,
+      error: null,
+      checkEligibility,
+      authorizeExposure: vi.fn(),
+    });
+    await act(async () => {
+      root.render(<MeTokenStockVault meToken={METOKEN_A} />);
+    });
+    const check = Array.from(container.querySelectorAll('button')).find(
+      (button) => button.textContent?.trim() === 'Check eligibility'
+    );
+    await act(async () => check?.click());
+    expect(checkEligibility).toHaveBeenCalledOnce();
+
+    mocks.eligibility.mockReturnValue({
+      authHeaders: { Authorization: 'Bearer test-access-token' },
+      isChecking: false,
+      canCheck: true,
+      error: null,
+      checkEligibility,
+      authorizeExposure: vi.fn(),
+    });
+    await act(async () => {
+      root.render(<MeTokenStockVault meToken={METOKEN_A} />);
+    });
+    expect(container.textContent).toContain('Set Up Your Vault');
+    expect(container.textContent).toContain('Save Stock Strategy');
+    expect(container.textContent).not.toContain('Check eligibility');
   });
 
   it('discards in-flight recovery results when meToken changes', async () => {
@@ -979,5 +1059,63 @@ describe('MeTokenStockVault recovery UI', () => {
       availBtn.click();
     });
     expect(container.textContent).toContain('No stocks match your current filters.');
+  });
+
+  it('resets beneficiary draft when switching from a configured vault A to an unconfigured vault B', async () => {
+    const VAULT_A_BENEFICIARY = '0x000000000000000000000000000000000000bE1e';
+    const ZERO_ADDR = '0x0000000000000000000000000000000000000000';
+
+    mocks.vaultOverride = {
+      config: {
+        ...DEFAULT_CONFIG,
+        enabled: true,
+        beneficiary: VAULT_A_BENEFICIARY,
+        basketStocks: [CUSTOM_STOCK],
+        basketWeightsBps: [10_000],
+      },
+    };
+
+    await act(async () => {
+      root.render(<MeTokenStockVault meToken={METOKEN_A} />);
+    });
+
+    // Switch to unconfigured vault B (beneficiary is zeroAddress, no basket)
+    mocks.vaultOverride = {
+      config: {
+        ...DEFAULT_CONFIG,
+        enabled: false,
+        beneficiary: ZERO_ADDR,
+        basketStocks: [],
+        basketWeightsBps: [],
+      },
+    };
+
+    await act(async () => {
+      root.render(<MeTokenStockVault meToken={METOKEN_B} />);
+    });
+
+    // Add GOOGLc to vault B and save without opening Advanced settings
+    const addButtons = Array.from(container.querySelectorAll('button')).filter(
+      (b) => b.textContent?.trim() === 'Add'
+    ) as HTMLButtonElement[];
+    expect(addButtons.length).toBeGreaterThan(0);
+    await act(async () => {
+      addButtons[0].click();
+    });
+
+    const saveBtn = Array.from(container.querySelectorAll('button')).find(
+      (b) => b.textContent?.trim() === 'Save Stock Strategy'
+    ) as HTMLButtonElement;
+    expect(saveBtn.disabled).toBe(false);
+    await act(async () => {
+      saveBtn.click();
+    });
+
+    // Vault B MUST NOT inherit vault A's beneficiary!
+    expect(mocks.configureStrategy).toHaveBeenCalledWith(
+      expect.objectContaining({
+        beneficiary: ZERO_ADDR,
+      })
+    );
   });
 });

@@ -1,12 +1,39 @@
-import { describe, it, expect, vi, afterEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { GET } from './route';
+
+const { getPrivyUserId } = vi.hoisted(() => ({ getPrivyUserId: vi.fn() }));
+
+vi.mock('@/lib/auth/privy-server-auth', () => ({
+  getPrivyUserId,
+}));
+
+const userId = 'did:privy:invited';
+const request = (country: string) => new Request('https://example.test/api/metokens/tokenized-stocks', {
+  headers: { 'x-vercel-ip-country': country },
+});
 
 describe('GET /api/metokens/tokenized-stocks', () => {
   const originalFetch = global.fetch;
 
+  beforeEach(() => {
+    vi.stubEnv('VERCEL', '1');
+    vi.stubEnv('STOCK_VAULT_ALLOWED_COUNTRIES', 'GB');
+    vi.stubEnv('STOCK_VAULT_ALLOWED_PRIVY_USER_IDS', userId);
+    getPrivyUserId.mockReset().mockResolvedValue(userId);
+  });
+
   afterEach(() => {
     global.fetch = originalFetch;
+    vi.unstubAllEnvs();
     vi.restoreAllMocks();
+  });
+
+  it('blocks US requests before looking up the catalog', async () => {
+    global.fetch = vi.fn();
+    const response = await GET(request('US'));
+    expect(response.status).toBe(403);
+    expect(response.headers.get('Cache-Control')).toBe('private, no-store');
+    expect(global.fetch).not.toHaveBeenCalled();
   });
 
   it('follows next_page_token pagination, deduplicates, and sorts records', async () => {
@@ -49,8 +76,9 @@ describe('GET /api/metokens/tokenized-stocks', () => {
         }),
       }) as unknown as typeof fetch;
 
-    const response = await GET();
+    const response = await GET(request('GB'));
     expect(response.status).toBe(200);
+    expect(response.headers.get('Cache-Control')).toBe('private, no-store');
     const body = await response.json();
     expect(body.pagesFetched).toBe(2);
     expect(body.count).toBe(2);
@@ -65,7 +93,7 @@ describe('GET /api/metokens/tokenized-stocks', () => {
       status: 503,
     }) as unknown as typeof fetch;
 
-    const response = await GET();
+    const response = await GET(request('GB'));
     expect(response.status).toBe(502);
     const body = await response.json();
     expect(body.tokens).toEqual([]);

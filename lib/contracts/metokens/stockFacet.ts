@@ -20,6 +20,72 @@ export const BASE_POLICY_REGISTRY =
 export const BASE_GOOGLC_ADDRESS =
   '0xb2000000000000000000002D0BA3164cc74f58B7' as Address;
 
+export const BASE_AAPLC_ADDRESS =
+  '0xb200000000000000000000C2e324d24d7eEcd1fb' as Address;
+
+export const BASE_NVDAC_ADDRESS =
+  '0xb20000000000000000000078ee7ce2fE4908108C' as Address;
+
+/** Known Base Mainnet B20 tokenized stock addresses used as fallback for position discovery when the catalog is unavailable/gated. */
+export const KNOWN_BASE_B20_STOCKS: readonly Address[] = [
+  BASE_GOOGLC_ADDRESS,
+  BASE_AAPLC_ADDRESS,
+  BASE_NVDAC_ADDRESS,
+];
+
+/**
+ * On-chain events emitted by StockFacet & StockIndexFacet whenever a MeToken configures
+ * a basket or acquires a stock. Querying these logs by indexed `meToken` reconstructs a
+ * per-vault historical stock inventory without relying on the gated Coinbase catalog or
+ * live Chainlink price feeds.
+ */
+export const STOCK_INVENTORY_EVENTS_ABI = [
+  {
+    anonymous: false,
+    inputs: [
+      { indexed: true, internalType: 'address', name: 'meToken', type: 'address' },
+      { indexed: true, internalType: 'address', name: 'assetIn', type: 'address' },
+      { indexed: true, internalType: 'address', name: 'stockOut', type: 'address' },
+      { indexed: false, internalType: 'address', name: 'adapter', type: 'address' },
+      { indexed: false, internalType: 'uint256', name: 'amountIn', type: 'uint256' },
+      { indexed: false, internalType: 'uint256', name: 'stockReceived', type: 'uint256' },
+      { indexed: false, internalType: 'uint256', name: 'multiplierAtExecution', type: 'uint256' },
+    ],
+    name: 'StockConverted',
+    type: 'event',
+  },
+  {
+    anonymous: false,
+    inputs: [
+      { indexed: true, internalType: 'address', name: 'meToken', type: 'address' },
+      { indexed: true, internalType: 'bool', name: 'isBuy', type: 'bool' },
+      { indexed: true, internalType: 'address', name: 'stock', type: 'address' },
+      { indexed: false, internalType: 'address', name: 'hubAsset', type: 'address' },
+      { indexed: false, internalType: 'address', name: 'adapter', type: 'address' },
+      { indexed: false, internalType: 'uint256', name: 'amountIn', type: 'uint256' },
+      { indexed: false, internalType: 'uint256', name: 'amountOut', type: 'uint256' },
+    ],
+    name: 'HybridIndexRebalanced',
+    type: 'event',
+  },
+  {
+    anonymous: false,
+    inputs: [
+      { indexed: true, internalType: 'address', name: 'meToken', type: 'address' },
+      { indexed: true, internalType: 'address', name: 'owner', type: 'address' },
+      { indexed: false, internalType: 'uint8', name: 'mode', type: 'uint8' },
+      { indexed: false, internalType: 'uint16', name: 'feeToStockBps', type: 'uint16' },
+      { indexed: false, internalType: 'uint16', name: 'maxSlippageBps', type: 'uint16' },
+      { indexed: false, internalType: 'bool', name: 'allowKeeperExecution', type: 'bool' },
+      { indexed: false, internalType: 'address', name: 'beneficiary', type: 'address' },
+      { indexed: false, internalType: 'address[]', name: 'basketStocks', type: 'address[]' },
+      { indexed: false, internalType: 'uint16[]', name: 'basketWeightsBps', type: 'uint16[]' },
+    ],
+    name: 'StockStrategyConfigured',
+    type: 'event',
+  },
+] as const;
+
 /** Selector for StockFacet.configureStockStrategy — used with DiamondLoupe to detect if StockFacet is live. */
 export const CONFIGURE_STOCK_STRATEGY_SELECTOR = '0x005d14ed' as const;
 
