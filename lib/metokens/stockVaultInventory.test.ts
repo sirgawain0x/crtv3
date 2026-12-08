@@ -1077,6 +1077,45 @@ describe('createFileInventoryStore concurrency', () => {
       await fs.rm(tmpDir, { recursive: true, force: true });
     }
   });
+
+  it('does not emit an unhandledRejection when a queued file-store operation fails and recovers on subsequent writes', async () => {
+    const tmpDir = await fs.mkdtemp(
+      path.join(os.tmpdir(), 'crtv3-inv-rejection-')
+    );
+    const filePath = path.join(tmpDir, 'inventory.json');
+    const unhandled: unknown[] = [];
+    const onUnhandled = (reason: unknown) => {
+      unhandled.push(reason);
+    };
+    process.on('unhandledRejection', onUnhandled);
+
+    try {
+      await fs.writeFile(filePath, '{corrupt-json', 'utf8');
+      const store = createFileInventoryStore(filePath);
+
+      await expect(
+        store.mergeWrite(METOKEN, [STOCK_A], STOCK_FACET_DEPLOY_BLOCK + 1n)
+      ).rejects.toThrow();
+
+      await new Promise((resolve) => setTimeout(resolve, 25));
+      expect(unhandled).toHaveLength(0);
+
+      await fs.unlink(filePath);
+      const recovered = await store.mergeWrite(
+        METOKEN,
+        [STOCK_A],
+        STOCK_FACET_DEPLOY_BLOCK + 2n
+      );
+      expect(recovered.stocks).toEqual([STOCK_A]);
+      expect(recovered.lastScannedBlock).toBe(STOCK_FACET_DEPLOY_BLOCK + 2n);
+
+      const persisted = await store.read(METOKEN);
+      expect(persisted).toEqual(recovered);
+    } finally {
+      process.off('unhandledRejection', onUnhandled);
+      await fs.rm(tmpDir, { recursive: true, force: true });
+    }
+  });
 });
 
 describe('sanitized lastRpcError propagation', () => {

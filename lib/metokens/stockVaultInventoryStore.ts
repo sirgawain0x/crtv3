@@ -118,11 +118,16 @@ function serializeFileOperation<T>(
   const normalized = path.resolve(filePath);
   const previous = fileWriteQueues.get(normalized) ?? Promise.resolve();
   const next = previous.then(operation, operation);
-  const cleanup = next.finally(() => {
-    if (fileWriteQueues.get(normalized) === cleanup) {
-      fileWriteQueues.delete(normalized);
-    }
-  });
+  const cleanup = next
+    .then(
+      () => undefined,
+      () => undefined
+    )
+    .finally(() => {
+      if (fileWriteQueues.get(normalized) === cleanup) {
+        fileWriteQueues.delete(normalized);
+      }
+    });
   fileWriteQueues.set(normalized, cleanup);
   return next;
 }
