@@ -15,9 +15,8 @@ import {
 } from "@/lib/video/comment-tip";
 import {
   fetchWalletCallsStatus,
-  isWalletCallsStatusConfirmed,
-  isWalletCallsStatusFailure,
-  isWalletCallsStatusPending,
+  isWalletCallsStatusFullyReverted,
+  isWalletCallsStatusVerifyReceipts,
   walletCallsReceiptForTipTransfer,
 } from "@/lib/video/comment-tip-wallet-calls";
 import { serverLogger } from "@/lib/utils/logger";
@@ -193,24 +192,29 @@ export async function POST(request: NextRequest) {
     if (input.action === "confirm") {
       if (!tip.operation_id) return fail("The wallet operation is not recorded yet.", 409);
       const callsStatus = await fetchWalletCallsStatus(tip.operation_id);
-      if (isWalletCallsStatusFailure(callsStatus.status)) {
+      if (isWalletCallsStatusFullyReverted(callsStatus.status)) {
         await deletePendingTipAfterCallsFailure(tip.reservation_id, tip.operation_id);
         return tipResponse(await findTip());
       }
-      if (isWalletCallsStatusPending(callsStatus.status) || !isWalletCallsStatusConfirmed(callsStatus.status)) {
-        return fail("This tip is still pending. Check wallet activity and try again.", 409);
+      if (isWalletCallsStatusVerifyReceipts(callsStatus.status)) {
+        const { receipt, txHash } = walletCallsReceiptForTipTransfer(callsStatus);
+        const hasTransfer = Boolean(txHash) &&
+          hasCommentTipTransfer(receipt, tip.payer, tip.recipient, getCommentTipAmount(tip.cents));
+        if (!hasTransfer) {
+          if (callsStatus.status === 600) {
+            return fail("This tip is still pending. Check wallet activity and try again.", 409);
+          }
+          return fail("This receipt is missing the expected tip transfer. Check your wallet activity.", 409);
+        }
+        const hash = txHash!.toLowerCase() as Hash;
+        const { error } = await db.from("comment_tip_receipts").update({ tx_hash: hash })
+          .eq("payer", payer).eq("comment_id", input.commentId)
+          .eq("owner_id", owner).eq("reservation_id", tip.reservation_id).is("tx_hash", null);
+        if (error?.code === "23505") return fail("This transfer was already recorded. Check wallet activity.", 409);
+        if (error) throw error;
+        return tipResponse(await findTip());
       }
-      const { receipt, txHash } = walletCallsReceiptForTipTransfer(callsStatus);
-      if (!txHash || !hasCommentTipTransfer(receipt, tip.payer, tip.recipient, getCommentTipAmount(tip.cents))) {
-        return fail("This receipt is missing the expected tip transfer. Check your wallet activity.", 409);
-      }
-      const hash = txHash.toLowerCase() as Hash;
-      const { error } = await db.from("comment_tip_receipts").update({ tx_hash: hash })
-        .eq("payer", payer).eq("comment_id", input.commentId)
-        .eq("owner_id", owner).eq("reservation_id", tip.reservation_id).is("tx_hash", null);
-      if (error?.code === "23505") return fail("This transfer was already recorded. Check wallet activity.", 409);
-      if (error) throw error;
-      return tipResponse(await findTip());
+      return fail("This tip is still pending. Check wallet activity and try again.", 409);
     }
 
     if (tip.operation_id) {

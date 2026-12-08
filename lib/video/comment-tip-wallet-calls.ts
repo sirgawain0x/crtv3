@@ -30,16 +30,29 @@ export type WalletCallsStatusResult = {
   receipts?: WalletCallsReceipt[];
 };
 
+/** EIP-5792 category: 100 — batch received, execution not complete onchain. */
 export function isWalletCallsStatusPending(status: number): boolean {
   return status >= 100 && status < 200;
 }
 
-export function isWalletCallsStatusConfirmed(status: number): boolean {
-  return status === 200;
+/** EIP-5792: 200 confirmed or 600 partial — verify receipts before settling. */
+export function isWalletCallsStatusVerifyReceipts(status: number): boolean {
+  return status === 200 || status === 600;
 }
 
-export function isWalletCallsStatusFailure(status: number): boolean {
-  return status >= 400;
+/** EIP-5792: 500 — batch reverted completely (only gas-related changes may be onchain). */
+export function isWalletCallsStatusFullyReverted(status: number): boolean {
+  return status === 500;
+}
+
+/** 1xx, 400 offchain failure, unknown codes, or missing status — keep row pending (409). */
+export function isWalletCallsStatusKeepPending(status: number | undefined): boolean {
+  if (status === undefined || Number.isNaN(status)) return true;
+  if (isWalletCallsStatusPending(status)) return true;
+  if (status === 400) return true;
+  if (isWalletCallsStatusVerifyReceipts(status)) return false;
+  if (isWalletCallsStatusFullyReverted(status)) return false;
+  return true;
 }
 
 export async function fetchWalletCallsStatus(callId: string): Promise<WalletCallsStatusResult> {

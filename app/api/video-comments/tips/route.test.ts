@@ -54,6 +54,46 @@ function chainMock() {
   return chain;
 }
 
+function callsStatusWithTransfer(status: number) {
+  return {
+    id: ALCHEMY_DOCUMENTED_CALLS_ID,
+    status,
+    receipts: [{
+      status: "0x1",
+      transactionHash: hash,
+      logs: [{
+        address: usdc.address,
+        topics: encodeEventTopics({ abi: usdc.abi, eventName: "Transfer", args: { from: payer, to: recipient } }),
+        data: encodeAbiParameters([{ type: "uint256" }], [10_000n]),
+      }],
+    }],
+  };
+}
+
+function confirmMocks(record: CommentTipRecord, callsPayload: Record<string, unknown>, options?: {
+  afterConfirm?: CommentTipRecord | null;
+  withDelete?: boolean;
+}) {
+  mocks.fetchCallsStatus.mockResolvedValue(callsPayload);
+  const after = options && "afterConfirm" in options
+    ? options.afterConfirm
+    : { ...record, tx_hash: hash };
+  const select = {
+    eq: vi.fn().mockReturnThis(),
+    maybeSingle: vi.fn()
+      .mockResolvedValueOnce({ data: record })
+      .mockResolvedValueOnce({ data: after }),
+  };
+  const mutation = { eq: vi.fn().mockReturnThis(), is: vi.fn().mockResolvedValue({}) };
+  const remove = vi.fn(() => mutation);
+  mocks.from.mockReturnValue({
+    select: () => select,
+    update: vi.fn(() => mutation),
+    ...(options?.withDelete ? { delete: remove } : {}),
+  });
+  return { select, remove };
+}
+
 beforeEach(() => {
   vi.resetAllMocks();
   mocks.getOwner.mockResolvedValue("did:privy:sender");
@@ -61,68 +101,68 @@ beforeEach(() => {
 });
 
 describe("tip confirm via wallet_getCallsStatus", () => {
-  it("records tx_hash when the calls status is confirmed with the expected transfer", async () => {
+  it("keeps pending on status 100", async () => {
     const record = pendingRecord();
-    mocks.fetchCallsStatus.mockResolvedValue({
-      id: ALCHEMY_DOCUMENTED_CALLS_ID,
-      status: 200,
-      details: { type: "user-operation", data: { hash: `0x${"cc".repeat(32)}` } },
-      receipts: [{
-        status: "0x1",
-        transactionHash: hash,
-        logs: [{
-          address: usdc.address,
-          topics: encodeEventTopics({ abi: usdc.abi, eventName: "Transfer", args: { from: payer, to: recipient } }),
-          data: encodeAbiParameters([{ type: "uint256" }], [10_000n]),
-        }],
-      }],
-    });
-    const select = {
-      eq: vi.fn().mockReturnThis(),
-      maybeSingle: vi.fn()
-        .mockResolvedValueOnce({ data: record })
-        .mockResolvedValueOnce({ data: { ...record, tx_hash: hash } }),
-    };
-    const mutation = { eq: vi.fn().mockReturnThis(), is: vi.fn().mockResolvedValue({}) };
-    mocks.from.mockReturnValue({ select: () => select, update: vi.fn(() => mutation) });
-
-    const response = await post({
-      action: "confirm", commentId: 1, reservationId: legacyId,
-    });
-
-    expect(response.status).toBe(200);
+    confirmMocks(record, { id: ALCHEMY_DOCUMENTED_CALLS_ID, status: 100 }, { afterConfirm: record });
+    const response = await post({ action: "confirm", commentId: 1, reservationId: legacyId });
+    expect(response.status).toBe(409);
     expect(mocks.fetchCallsStatus).toHaveBeenCalledWith(ALCHEMY_DOCUMENTED_CALLS_ID);
+  });
+
+  it("records tx_hash on status 200 when the expected transfer is in receipts", async () => {
+    const record = pendingRecord();
+    confirmMocks(record, callsStatusWithTransfer(200));
+    const response = await post({ action: "confirm", commentId: 1, reservationId: legacyId });
+    expect(response.status).toBe(200);
     expect(await response.json()).toMatchObject({ tip: { tx_hash: hash } });
   });
 
-  it("releases the reservation when calls status reports failure", async () => {
+  it("keeps pending on status 400 offchain failure without deleting", async () => {
     const record = pendingRecord();
-    mocks.fetchCallsStatus.mockResolvedValue({ id: ALCHEMY_DOCUMENTED_CALLS_ID, status: 500 });
-    const select = {
-      eq: vi.fn().mockReturnThis(),
-      maybeSingle: vi.fn()
-        .mockResolvedValueOnce({ data: record })
-        .mockResolvedValueOnce({ data: null }),
-    };
-    const mutation = { eq: vi.fn().mockReturnThis(), is: vi.fn().mockResolvedValue({}) };
-    const remove = vi.fn(() => mutation);
-    mocks.from.mockReturnValue({ select: () => select, delete: remove });
-
+    const { remove } = confirmMocks(record, { id: ALCHEMY_DOCUMENTED_CALLS_ID, status: 400 }, {
+      afterConfirm: record,
+      withDelete: true,
+    });
     const response = await post({ action: "confirm", commentId: 1, reservationId: legacyId });
+    expect(response.status).toBe(409);
+    expect(remove).not.toHaveBeenCalled();
+  });
 
+  it("releases the reservation on status 500 full revert only", async () => {
+    const record = pendingRecord();
+    const { remove } = confirmMocks(record, { id: ALCHEMY_DOCUMENTED_CALLS_ID, status: 500 }, {
+      afterConfirm: null,
+      withDelete: true,
+    });
+    const response = await post({ action: "confirm", commentId: 1, reservationId: legacyId });
     expect(response.status).toBe(200);
     expect(remove).toHaveBeenCalled();
     expect(await response.json()).toMatchObject({ tip: null });
   });
 
-  it("keeps the reservation pending when calls status is still in flight", async () => {
+  it("records tx_hash on status 600 when the tip transfer is present", async () => {
     const record = pendingRecord();
-    mocks.fetchCallsStatus.mockResolvedValue({ id: ALCHEMY_DOCUMENTED_CALLS_ID, status: 100 });
-    const select = { eq: vi.fn().mockReturnThis(), maybeSingle: vi.fn().mockResolvedValue({ data: record }) };
-    mocks.from.mockReturnValue({ select: () => select, update: vi.fn(), delete: vi.fn() });
-
+    confirmMocks(record, callsStatusWithTransfer(600));
     const response = await post({ action: "confirm", commentId: 1, reservationId: legacyId });
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({ tip: { tx_hash: hash } });
+  });
 
+  it("keeps pending on status 600 when the tip transfer is absent", async () => {
+    const record = pendingRecord();
+    confirmMocks(record, {
+      id: ALCHEMY_DOCUMENTED_CALLS_ID,
+      status: 600,
+      receipts: [{ status: "0x1", transactionHash: hash, logs: [] }],
+    }, { afterConfirm: record });
+    const response = await post({ action: "confirm", commentId: 1, reservationId: legacyId });
+    expect(response.status).toBe(409);
+  });
+
+  it("keeps pending on unknown status codes", async () => {
+    const record = pendingRecord();
+    confirmMocks(record, { id: ALCHEMY_DOCUMENTED_CALLS_ID, status: 701 }, { afterConfirm: record });
+    const response = await post({ action: "confirm", commentId: 1, reservationId: legacyId });
     expect(response.status).toBe(409);
   });
 });
