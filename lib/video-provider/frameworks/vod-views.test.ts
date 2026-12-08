@@ -16,22 +16,40 @@ const {
   streamsResult: vi.fn(),
 }));
 
-function tableLookupChain(handler: (playbackId: string) => Promise<unknown>) {
+type LookupChainState = { limited: boolean; orders: string[] };
+
+function tableLookupChain(
+  handler: (playbackId: string, state: LookupChainState) => Promise<unknown>,
+) {
+  const buildChain = (playbackId: string) => {
+    const state: LookupChainState = { limited: false, orders: [] };
+    const chain = {
+      order: (col: string, opts?: { ascending?: boolean }) => {
+        state.orders.push(`${col}:${opts?.ascending ?? true}`);
+        return chain;
+      },
+      limit: (n: number) => {
+        state.limited = n === 1;
+        return chain;
+      },
+      maybeSingle: () => handler(playbackId, state),
+    };
+    return chain;
+  };
+
   return {
     select: () => ({
       eq: (_col: string, playbackId: string) => ({
-        order: () => ({
-          maybeSingle: () => handler(playbackId),
-        }),
-        eq: () => ({
-          order: () => ({
-            maybeSingle: () => handler(playbackId),
-          }),
-        }),
+        ...buildChain(playbackId),
+        eq: () => buildChain(playbackId),
       }),
     }),
   };
 }
+
+const MULTIPLE_ROWS_ERROR = {
+  message: 'JSON object requested, multiple (or no) rows returned',
+};
 
 vi.mock('@/lib/sdk/supabase/service', () => ({
   createServiceClient: () => ({
@@ -271,8 +289,14 @@ describe('FrameWorks VOD and stream views fetcher', () => {
       expect.any(String),
       expect.objectContaining({ artifactHash: 'artifact-canonical' }),
     );
-    expect(videoAssetsResult).toHaveBeenCalledWith('canonical-pb');
-    expect(videoAssetsResult).not.toHaveBeenCalledWith('legacy-pb');
+    expect(videoAssetsResult).toHaveBeenCalledWith(
+      'canonical-pb',
+      expect.objectContaining({ limited: true }),
+    );
+    expect(videoAssetsResult).not.toHaveBeenCalledWith(
+      'legacy-pb',
+      expect.anything(),
+    );
   });
 
   it('does not retry without timeRange on rate-limit errors', async () => {
@@ -285,5 +309,60 @@ describe('FrameWorks VOD and stream views fetcher', () => {
     const res = await fetchFrameworksViewMetrics('pb-rate');
     expect(graphqlRequest).toHaveBeenCalledTimes(1);
     expect(res).toEqual({ ok: false, reason: 'upstream_error' });
+  });
+
+  it('resolves duplicate video_assets playback_id to the newest row (created_at desc, id desc)', async () => {
+    videoAssetsResult.mockImplementation(async (_playbackId, state) => {
+      if (!state.limited) {
+        return { data: null, error: MULTIPLE_ROWS_ERROR };
+      }
+      expect(state.orders).toEqual(['created_at:false', 'id:false']);
+      return { data: { asset_id: 'newest-vod-artifact' }, error: null };
+    });
+    graphqlRequest.mockResolvedValue({
+      analytics: {
+        health: {
+          vodRetention: { totalSessions: 2 },
+          sessionQoeSummary: { sessionCount: 2, playedHours: 0 },
+        },
+      },
+    });
+
+    const res = await fetchFrameworksViewMetrics('dup-vod-pb');
+    expect(res.ok).toBe(true);
+    expect(graphqlRequest).toHaveBeenCalledWith(
+      expect.any(String),
+      expect.objectContaining({ artifactHash: 'newest-vod-artifact' }),
+    );
+  });
+
+  it('resolves duplicate streams playback_id to the newest row (created_at desc, id desc)', async () => {
+    streamsResult.mockImplementation(async (_playbackId, state) => {
+      if (!state.limited) {
+        return { data: null, error: MULTIPLE_ROWS_ERROR };
+      }
+      expect(state.orders).toEqual(['created_at:false', 'id:false']);
+      return { data: { stream_id: 'newest-stream-id' }, error: null };
+    });
+    graphqlRequest.mockResolvedValue({
+      analytics: {
+        usage: {
+          streaming: {
+            streamAnalyticsSummary: {
+              rangeTotalViews: 5,
+              rangeTotalSessions: 5,
+              rangeViewerHours: 0.1,
+            },
+          },
+        },
+      },
+    });
+
+    const res = await fetchFrameworksViewMetrics('dup-live-pb');
+    expect(res.ok).toBe(true);
+    expect(graphqlRequest).toHaveBeenCalledWith(
+      expect.stringContaining('streamAnalyticsSummary'),
+      expect.objectContaining({ streamId: 'newest-stream-id' }),
+    );
   });
 });

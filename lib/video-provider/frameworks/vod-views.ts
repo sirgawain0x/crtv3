@@ -172,7 +172,9 @@ async function resolveVodArtifactHash(
       .from('video_assets')
       .select('asset_id')
       .eq('playback_id', playbackId)
-      .order('playback_id', { ascending: true })
+      .order('created_at', { ascending: false })
+      .order('id', { ascending: false })
+      .limit(1)
       .maybeSingle();
 
     if (videoError) {
@@ -236,7 +238,9 @@ async function resolveStreamId(candidates: string[]): Promise<string | null> {
       .from('streams')
       .select('stream_id')
       .eq('playback_id', playbackId)
-      .order('playback_id', { ascending: true })
+      .order('created_at', { ascending: false })
+      .order('id', { ascending: false })
+      .limit(1)
       .maybeSingle();
 
     if (error) {
