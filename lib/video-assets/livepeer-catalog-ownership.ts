@@ -6,7 +6,7 @@ import {
   getStreamSessions,
 } from "@/lib/livepeer/studio-api";
 import { livepeerCreatorMatchesCaller } from "@/lib/video-assets/creator-identity";
-import type { AssetSummary, CreatorIdRef } from "@/lib/video-provider/types";
+import type { AssetSource, AssetSummary, CreatorIdRef } from "@/lib/video-provider/types";
 import { getStreamByPlaybackId, getStreamByStreamId } from "@/services/streams";
 import {
   LivepeerCatalogAssetNotFoundError,
@@ -27,25 +27,30 @@ function readRecordingSessionId(asset: AssetSummary): string | null {
 }
 
 /**
- * Livepeer Studio OpenAPI (api/studio.yaml): recording asset source is
- * `{ type: "recording", sessionId }` (no streamId on the asset).
+ * Livepeer Studio OpenAPI (api/studio.yaml) / SDK Asset3 clip source fields.
  */
 function readClipSourceFields(asset: AssetSummary): {
   sessionId: string | null;
   sourcePlaybackId: string | null;
+  sourceId: string | null;
+  parentAssetId: string | null;
 } {
   if (asset.source?.type !== "clip") {
-    return { sessionId: null, sourcePlaybackId: null };
+    return {
+      sessionId: null,
+      sourcePlaybackId: null,
+      sourceId: null,
+      parentAssetId: null,
+    };
   }
-  // Clip source shape: AssetSchemasSource3 — type "clip", optional sessionId / playbackId
-  const sessionId = asset.source.sessionId;
-  const sourcePlaybackId = (asset.source as { playbackId?: string }).playbackId;
+  const src: AssetSource = asset.source;
+  const pick = (value: unknown) =>
+    typeof value === "string" && value.length > 0 ? value : null;
   return {
-    sessionId: typeof sessionId === "string" && sessionId.length > 0 ? sessionId : null,
-    sourcePlaybackId:
-      typeof sourcePlaybackId === "string" && sourcePlaybackId.length > 0
-        ? sourcePlaybackId
-        : null,
+    sessionId: pick(src.sessionId),
+    sourcePlaybackId: pick(src.playbackId),
+    sourceId: pick(src.sourceId),
+    parentAssetId: pick(src.assetId),
   };
 }
 
@@ -57,21 +62,80 @@ async function sessionBelongsToStream(
   return sessions.some((session) => session.id === sessionId);
 }
 
+async function referencedSourceProvesParentStream(
+  referenceId: string,
+  parentStream: { stream_id: string; playback_id: string },
+): Promise<boolean> {
+  if (referenceId === parentStream.stream_id) {
+    return true;
+  }
+
+  const referenced = await getLivepeerAsset(referenceId);
+  if (!referenced) {
+    return false;
+  }
+
+  if (referenced.playbackId === parentStream.playback_id) {
+    return true;
+  }
+
+  const recordingSession = readRecordingSessionId(referenced);
+  if (
+    recordingSession &&
+    (await sessionBelongsToStream(parentStream.stream_id, recordingSession))
+  ) {
+    return true;
+  }
+
+  const clipFields = readClipSourceFields(referenced);
+  if (clipFields.sourcePlaybackId === parentStream.playback_id) {
+    return true;
+  }
+  if (
+    clipFields.sessionId &&
+    (await sessionBelongsToStream(parentStream.stream_id, clipFields.sessionId))
+  ) {
+    return true;
+  }
+
+  return false;
+}
+
 async function proveClipDerivesFromParentStream(
   asset: AssetSummary,
   parentStream: { stream_id: string; playback_id: string },
 ): Promise<void> {
-  const { sessionId, sourcePlaybackId } = readClipSourceFields(asset);
   if (asset.source?.type !== "clip") {
     throw new LivepeerCatalogForbiddenError("Livepeer asset is not a clip");
   }
 
-  const matchesPlayback = sourcePlaybackId === parentStream.playback_id;
-  const matchesSession =
-    sessionId != null &&
-    (await sessionBelongsToStream(parentStream.stream_id, sessionId));
+  const { sessionId, sourcePlaybackId, sourceId, parentAssetId } =
+    readClipSourceFields(asset);
 
-  if (!matchesPlayback && !matchesSession) {
+  let proven = false;
+
+  if (sourcePlaybackId === parentStream.playback_id) {
+    proven = true;
+  }
+
+  if (
+    sessionId != null &&
+    (await sessionBelongsToStream(parentStream.stream_id, sessionId))
+  ) {
+    proven = true;
+  }
+
+  const referenceIds = [sourceId, parentAssetId].filter(
+    (id): id is string => id != null,
+  );
+  for (const referenceId of referenceIds) {
+    if (await referencedSourceProvesParentStream(referenceId, parentStream)) {
+      proven = true;
+      break;
+    }
+  }
+
+  if (!proven) {
     throw new LivepeerCatalogForbiddenError(
       "Clip provenance does not match parent stream",
     );
@@ -144,6 +208,9 @@ export async function verifyLivepeerClipForCatalog(
       );
     }
   }
+  // Else: viewer-clip path (intentional). Livepeer commonly omits creatorId on clips taken from
+  // livestreams. The clipper need not own the parent stream; proveClipDerivesFromParentStream
+  // already ties the asset to parentPlaybackId. Row creator_id stays the authenticated clipper.
 
   return {
     asset: { ...asset, playbackId: canonicalPlaybackId },

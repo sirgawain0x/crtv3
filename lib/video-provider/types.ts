@@ -30,6 +30,7 @@ export type CreatedStream = {
 
 export type StreamSession = {
   id: string;
+  /** Livepeer session.parentId — parent stream id (OpenAPI Session schema). */
   parentId?: string;
   recordingStatus?: string;
   recordingUrl?: string;
@@ -38,10 +39,18 @@ export type StreamSession = {
   createdAt?: number;
 };
 
+/**
+ * Subset of Livepeer Studio asset source (api/studio.yaml / SDK Asset3 + recording).
+ * Clip sources: type clip + optional sourceId, sessionId, playbackId, assetId, requesterId.
+ */
 export type AssetSource = {
   type?: string;
   sessionId?: string;
   streamId?: string;
+  sourceId?: string;
+  playbackId?: string;
+  assetId?: string;
+  requesterId?: string;
 };
 
 export type AssetSummary = {

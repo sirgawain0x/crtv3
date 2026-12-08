@@ -165,6 +165,22 @@ describe("verifyLivepeerClipForCatalog", () => {
       }),
     ).resolves.toBeDefined();
   });
+
+  it("accepts sourceId-only clip provenance (stream sourceId)", async () => {
+    mocks.getAsset.mockResolvedValue({
+      id: "clip-1",
+      playbackId: "real-play",
+      source: { type: "clip", sourceId: streamUuid },
+    });
+    await expect(
+      verifyLivepeerClipForCatalog({
+        assetId: "clip-1",
+        playbackIdFromClient: "real-play",
+        parentPlaybackId: parentPlay,
+        clipperAddress: owner,
+      }),
+    ).resolves.toMatchObject({ parentPlaybackId: parentPlay });
+  });
 });
 
 describe("verifyLivepeerRecordingForCatalog", () => {

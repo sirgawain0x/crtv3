@@ -8,6 +8,7 @@ import {
   listRecentRecordingAssets,
   type LivepeerAssetSummary,
 } from "@/lib/livepeer/studio-api";
+import { resolveParentStreamIdForRecording } from "@/lib/livepeer/recording-parent-stream";
 import { getClipThumbnailUrl } from "@/services/livepeer-clips";
 import { getStreamByStreamId } from "@/services/streams";
 import { verifyLivepeerRecordingForCatalog } from "@/lib/video-assets/livepeer-catalog-ownership";
@@ -26,62 +27,105 @@ async function resolveThumbnail(
   return fromAsset ?? streamThumbnail ?? null;
 }
 
+export type PersistRecordingResult =
+  | { outcome: "persisted"; row: Awaited<ReturnType<typeof createLivestreamVideoAsset>> }
+  | { outcome: "skipped"; reason: string; assetId?: string; streamId?: string };
+
 export async function persistRecordingAsset(
   asset: LivepeerAssetSummary,
-  options?: { streamId?: string }
-) {
-  if (resolveVideoProviderId() === "frameworks" && !frameworksReplayEnabled()) return null;
-  if (!isRecordingAsset(asset)) return null;
-  if (!asset.id || !asset.playbackId) return null;
-  if (asset.status?.phase && asset.status.phase !== "ready") return null;
+  options?: { streamId?: string },
+): Promise<PersistRecordingResult> {
+  const assetId = asset.id;
 
-  const streamId = options?.streamId;
-  if (!streamId) {
-    serverLogger.warn("Recording persist requires resolved parent streamId", {
-      assetId: asset.id,
-    });
-    return null;
+  if (resolveVideoProviderId() === "frameworks" && !frameworksReplayEnabled()) {
+    return { outcome: "skipped", reason: "frameworks_replay_disabled", assetId };
+  }
+  if (!isRecordingAsset(asset)) {
+    return { outcome: "skipped", reason: "not_recording_asset", assetId };
+  }
+  if (!assetId || !asset.playbackId) {
+    return { outcome: "skipped", reason: "incomplete_asset_identity", assetId };
+  }
+  if (asset.status?.phase && asset.status.phase !== "ready") {
+    return { outcome: "skipped", reason: "asset_not_ready", assetId };
   }
 
+  const resolved = await resolveParentStreamIdForRecording(asset, options?.streamId);
+  if (resolved.streamId === null) {
+    serverLogger.warn("Could not resolve parent stream for recording asset", {
+      assetId,
+      reason: resolved.reason,
+      webhookStreamHint: options?.streamId ?? null,
+    });
+    return {
+      outcome: "skipped",
+      reason: resolved.reason,
+      assetId,
+    };
+  }
+
+  const streamId = resolved.streamId;
   const stream = await getStreamByStreamId(streamId);
   if (!stream) {
-    serverLogger.warn("No stream row for recording asset", { streamId, assetId: asset.id });
-    return null;
+    serverLogger.warn("No stream row for recording asset", { streamId, assetId });
+    return { outcome: "skipped", reason: "catalog_stream_not_found", assetId, streamId };
   }
 
   if (stream.save_recording === false) {
-    serverLogger.debug("Skipping recording persistence because save_recording is false", {
+    serverLogger.info("Recording persistence skipped: save_recording is false", {
       streamId,
-      assetId: asset.id,
+      assetId,
     });
-    return null;
+    return { outcome: "skipped", reason: "save_recording_disabled", assetId, streamId };
   }
 
-  const verified = await verifyLivepeerRecordingForCatalog(
-    asset,
-    stream.creator_id,
-    streamId,
-  );
+  try {
+    const verified = await verifyLivepeerRecordingForCatalog(
+      asset,
+      stream.creator_id,
+      streamId,
+    );
 
-  const thumbnailUrl = await resolveThumbnail(
-    verified.playbackId,
-    stream.thumbnail_url,
-  );
-  const durationSec =
-    verified.videoSpec?.duration != null
-      ? Math.round(verified.videoSpec.duration)
-      : null;
+    const thumbnailUrl = await resolveThumbnail(
+      verified.playbackId,
+      stream.thumbnail_url,
+    );
+    const durationSec =
+      verified.videoSpec?.duration != null
+        ? Math.round(verified.videoSpec.duration)
+        : null;
 
-  return createLivestreamVideoAsset({
-    assetId: verified.id,
-    playbackId: verified.playbackId,
-    creatorId: stream.creator_id,
-    parentPlaybackId: stream.playback_id,
-    title: verified.name ?? stream.name ?? null,
-    thumbnailUrl,
-    durationSec,
-    sessionId: verified.source?.sessionId ?? null,
-  });
+    const row = await createLivestreamVideoAsset({
+      assetId: verified.id,
+      playbackId: verified.playbackId,
+      creatorId: stream.creator_id,
+      parentPlaybackId: stream.playback_id,
+      title: verified.name ?? stream.name ?? null,
+      thumbnailUrl,
+      durationSec,
+      sessionId: verified.source?.sessionId ?? null,
+    });
+
+    serverLogger.info("Persisted livestream recording asset", {
+      assetId,
+      streamId,
+      parentStreamSource: resolved.source,
+    });
+
+    return { outcome: "persisted", row };
+  } catch (err) {
+    serverLogger.error("Recording catalog verification or insert failed", {
+      assetId,
+      streamId,
+      err,
+    });
+    return {
+      outcome: "skipped",
+      reason: "catalog_verification_or_insert_failed",
+      assetId,
+      streamId,
+    };
+  }
 }
 
 async function findRecordingAssetForSession(
@@ -139,8 +183,8 @@ export async function finalizeStreamRecordings(streamId: string) {
         continue;
       }
 
-      const row = await persistRecordingAsset(asset, { streamId });
-      if (row) created += 1;
+      const result = await persistRecordingAsset(asset, { streamId });
+      if (result.outcome === "persisted") created += 1;
       else skipped += 1;
     } catch (err) {
       serverLogger.error("Failed to finalize session recording", {

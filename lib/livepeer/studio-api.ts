@@ -55,6 +55,8 @@ export async function getLivepeerAsset(
   return provider.assets.get(assetId);
 }
 
+export { getLivepeerSessionOrNull } from "@/lib/livepeer/studio-session";
+
 export async function listRecentRecordingAssets(
   limit = 20,
 ): Promise<import("@/lib/video-provider/types").AssetSummary[]> {

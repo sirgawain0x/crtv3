@@ -49,7 +49,14 @@ async function handleLivepeerWebhook(
         }
       }
       if (asset?.id) {
-        await persistRecordingAsset(asset, { streamId });
+        const result = await persistRecordingAsset(asset, { streamId });
+        if (result.outcome === "skipped") {
+          serverLogger.warn("asset.ready recording was not cataloged", {
+            assetId: asset.id,
+            streamId,
+            reason: result.reason,
+          });
+        }
       }
     } else if (event === "stream.started") {
       if (streamId) {

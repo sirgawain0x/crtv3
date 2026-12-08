@@ -25,7 +25,7 @@ vi.mock('@/lib/sdk/supabase/service', () => ({
       return {
         select: (columns: string) => ({
           eq: (col: string) => {
-            if (columns === '*') {
+            if (columns === '*' || columns === 'asset_id') {
               if (col === 'asset_id') {
                 return { maybeSingle: mockConflictSelectMaybeSingle };
               }
@@ -100,16 +100,31 @@ describe('server-only video asset catalog writers', () => {
     expect(mockInsert).not.toHaveBeenCalled();
   });
 
+  it('rejects insert when pre-check finds playback_id bound to another asset', async () => {
+    mockConflictSelectMaybeSingle.mockResolvedValue({ data: null, error: null });
+    mockConflictLimit.mockResolvedValue({
+      data: [{ asset_id: 'other-asset-id' }],
+      error: null,
+    });
+
+    await expect(createClipVideoAsset(clipParams)).rejects.toBeInstanceOf(
+      PlaybackIdBindingConflictError,
+    );
+    expect(mockInsert).not.toHaveBeenCalled();
+  });
+
   it('maps concurrent playback_id unique violations to PlaybackIdBindingConflictError', async () => {
     mockInsertSingle.mockResolvedValue({
       data: null,
       error: { code: '23505', message: 'duplicate key value violates unique constraint "video_assets_playback_id_key"' },
     });
     mockConflictSelectMaybeSingle.mockResolvedValue({ data: null, error: null });
-    mockConflictLimit.mockResolvedValue({
-      data: [{ id: 99, asset_id: 'other-asset-id', playback_id: 'clip-pb-1' }],
-      error: null,
-    });
+    mockConflictLimit
+      .mockResolvedValueOnce({ data: [], error: null })
+      .mockResolvedValueOnce({
+        data: [{ id: 99, asset_id: 'other-asset-id', playback_id: 'clip-pb-1' }],
+        error: null,
+      });
 
     await expect(createClipVideoAsset(clipParams)).rejects.toBeInstanceOf(
       PlaybackIdBindingConflictError,
@@ -123,10 +138,12 @@ describe('server-only video asset catalog writers', () => {
       error: { code: '23505', message: 'duplicate key' },
     });
     mockConflictSelectMaybeSingle.mockResolvedValue({ data: null, error: null });
-    mockConflictLimit.mockResolvedValue({
-      data: [{ id: 3, asset_id: 'clip-asset-1', playback_id: 'clip-pb-1' }],
-      error: null,
-    });
+    mockConflictLimit
+      .mockResolvedValueOnce({ data: [], error: null })
+      .mockResolvedValueOnce({
+        data: [{ id: 3, asset_id: 'clip-asset-1', playback_id: 'clip-pb-1' }],
+        error: null,
+      });
 
     await expect(createClipVideoAsset(clipParams)).resolves.toEqual({
       id: 3,
@@ -149,6 +166,7 @@ describe('server-only video asset catalog writers', () => {
     expect(mockInsert).not.toHaveBeenCalled();
 
     mockConflictSelectMaybeSingle.mockResolvedValueOnce({ data: null, error: null });
+    mockConflictLimit.mockResolvedValueOnce({ data: [], error: null });
     await expect(createClipVideoAsset(clipParams)).resolves.toEqual({ id: 1 });
     expect(mockInsert).toHaveBeenCalledTimes(1);
   });
@@ -162,6 +180,7 @@ describe('server-only video asset catalog writers', () => {
       data: { id: 9, asset_id: 'clip-asset-1', playback_id: 'clip-pb-1' },
       error: null,
     });
+    mockConflictLimit.mockResolvedValue({ data: [], error: null });
 
     await expect(createClipVideoAsset(clipParams)).resolves.toEqual({
       id: 9,
@@ -176,10 +195,12 @@ describe('server-only video asset catalog writers', () => {
       error: { code: '23505', message: 'duplicate key' },
     });
     mockConflictSelectMaybeSingle.mockResolvedValue({ data: null, error: null });
-    mockConflictLimit.mockResolvedValue({
-      data: [{ id: 99, asset_id: 'other-asset-id', playback_id: 'rec-pb-1' }],
-      error: null,
-    });
+    mockConflictLimit
+      .mockResolvedValueOnce({ data: [], error: null })
+      .mockResolvedValueOnce({
+        data: [{ id: 99, asset_id: 'other-asset-id', playback_id: 'rec-pb-1' }],
+        error: null,
+      });
 
     await expect(createLivestreamVideoAsset(livestreamParams)).rejects.toBeInstanceOf(
       PlaybackIdBindingConflictError,

@@ -33,6 +33,27 @@ export interface CreateLivestreamVideoAssetParams {
   sessionId?: string | null;
 }
 
+/** Defense in depth before unique index is applied in production. */
+async function assertPlaybackIdBindingAvailable(
+  supabase: SupabaseClient,
+  playbackId: string,
+  assetId: string,
+): Promise<void> {
+  const { data, error } = await supabase
+    .from("video_assets")
+    .select("asset_id")
+    .eq("playback_id", playbackId)
+    .limit(2);
+
+  if (error) {
+    throw new Error("Could not verify playback binding");
+  }
+
+  if (data?.some((row) => row.asset_id !== assetId)) {
+    throw new PlaybackIdBindingConflictError();
+  }
+}
+
 async function resolvePlaybackBindingConflict(
   supabase: SupabaseClient,
   playbackId: string,
@@ -137,6 +158,8 @@ export async function createLivestreamVideoAsset(
     : `Livestream recording ${new Date().toISOString().slice(0, 10)}`;
   const title = params.title?.trim() || defaultTitle;
 
+  await assertPlaybackIdBindingAvailable(supabase, params.playbackId, params.assetId);
+
   return insertVideoAssetRow(
     supabase,
     {
@@ -199,6 +222,8 @@ export async function createClipVideoAsset(params: CreateClipVideoAssetParams) {
     0,
     Math.round((params.clipEndMs - params.clipStartMs) / 1000),
   );
+
+  await assertPlaybackIdBindingAvailable(supabase, params.playbackId, params.assetId);
 
   return insertVideoAssetRow(
     supabase,
