@@ -37,7 +37,8 @@ import {
   SubtitlesLanguageSelect,
   useSubtitles,
 } from "@/components/Player/Subtitles";
-import { getDetailPlaybackSource } from "@/lib/hooks/livepeer/useDetailPlaybackSources";
+import { getDetailPlaybackSource, PlaybackAuthorizationError } from "@/lib/hooks/livepeer/useDetailPlaybackSources";
+import { buildFrameworksHlsConfig } from "@/lib/video-provider/frameworks/hls-config";
 import { useWalletAuth } from '@/lib/auth/useWalletAuth';
 import {
   livepeerViewMetricsQueryKey,
@@ -217,8 +218,11 @@ export default function VideoDetails({
   const [playbackSources, setPlaybackSources] = useState<Src[] | null>(null);
   const [sourcesLoading, setSourcesLoading] = useState(true);
   const [sourcesError, setSourcesError] = useState<string | null>(null);
+  const [sourcesErrorKind, setSourcesErrorKind] = useState<"auth" | "playback" | null>(null);
+  const [playbackRequested, setPlaybackRequested] = useState(false);
   const playbackRequestRef = useRef<AbortController | null>(null);
   const playbackReadyRef = useRef(false);
+  const hlsConfig = useMemo(() => buildFrameworksHlsConfig(playbackSources), [playbackSources]);
   const [conditionalProps, setConditionalProps] = useState<any>({});
   const [dbStatus, setDbStatus] = useState<"draft" | "published" | "minted" | "archived" | null>(null);
   const [thumbnailUrl, setThumbnailUrl] = useState<string | null>(null);
@@ -384,25 +388,39 @@ export default function VideoDetails({
 
   useEffect(() => () => playbackRequestRef.current?.abort(), []);
 
-  // Do not leave a VOD spinner mounted indefinitely if the SDK never supplies media.
+  const markPlaybackRequested = useCallback(() => {
+    if (playbackReadyRef.current) return;
+    setPlaybackRequested(true);
+  }, []);
+
+  const markPlaybackReady = useCallback(() => {
+    playbackReadyRef.current = true;
+    setPlaybackRequested(false);
+  }, []);
+
+  // Do not leave a VOD spinner mounted indefinitely once playback or media loading is requested.
   useEffect(() => {
-    if (!isConnected || !playbackSources?.length) return;
+    if (!isConnected || !playbackSources?.length || !playbackRequested) return;
     const timer = setTimeout(() => {
       const video = containerRef.current?.querySelector("video");
       if (playbackReadyRef.current || (video && video.readyState >= HTMLMediaElement.HAVE_CURRENT_DATA)) return;
+      setSourcesErrorKind("playback");
       setSourcesError("Video playback did not start. Please retry to request a fresh playback session.");
       setPlaybackSources(null);
+      setPlaybackRequested(false);
     }, 45_000);
     return () => clearTimeout(timer);
-  }, [isConnected, playbackSources]);
+  }, [isConnected, playbackSources, playbackRequested]);
 
   const loadPlaybackSources = useCallback(async (verifyWallet = false) => {
     playbackRequestRef.current?.abort();
     const controller = new AbortController();
     playbackRequestRef.current = controller;
     playbackReadyRef.current = false;
+    setPlaybackRequested(false);
     if (!asset?.playbackId) {
       setSourcesLoading(false);
+      setSourcesErrorKind("playback");
       setSourcesError("No playback ID available.");
       setPlaybackSources(null);
       return;
@@ -410,6 +428,7 @@ export default function VideoDetails({
 
     setSourcesLoading(true);
     setSourcesError(null);
+    setSourcesErrorKind(null);
     setPlaybackSources(null);
 
     try {
@@ -419,14 +438,25 @@ export default function VideoDetails({
         companionAddress: user?.address });
       if (controller.signal.aborted) return;
       if (!sources?.length) {
+        setSourcesErrorKind("playback");
         setSourcesError("Unable to load playback sources.");
         setPlaybackSources(null);
       } else {
         setPlaybackSources(sources);
       }
-    } catch {
+    } catch (error) {
       if (controller.signal.aborted) return;
-      setSourcesError("Unable to load playback sources.");
+      if (error instanceof PlaybackAuthorizationError) {
+        setSourcesErrorKind("auth");
+        setSourcesError(
+          error.status === 401
+            ? "Wallet verification is required to watch this video."
+            : "You do not have permission to view this video. Verify your wallet access to continue.",
+        );
+      } else {
+        setSourcesErrorKind("playback");
+        setSourcesError("Unable to load playback sources.");
+      }
       setPlaybackSources(null);
     } finally {
       if (!controller.signal.aborted) setSourcesLoading(false);
@@ -481,7 +511,17 @@ export default function VideoDetails({
         setThumbnailUrl("/Creative_TV.png");
       }
     };
-    void loadPlaybackSources();
+    if (isConnected) {
+      void loadPlaybackSources();
+    } else {
+      playbackRequestRef.current?.abort();
+      playbackReadyRef.current = false;
+      setPlaybackRequested(false);
+      setPlaybackSources(null);
+      setSourcesError(null);
+      setSourcesErrorKind(null);
+      setSourcesLoading(false);
+    }
     fetchDbStatus();
     // Wrap in try-catch to prevent unhandled promise rejection
     fetchThumbnail().catch(() => {
@@ -503,7 +543,7 @@ export default function VideoDetails({
         return prev;
       return conProps;
     });
-  }, [account, asset, loadPlaybackSources]);
+  }, [account, asset, isConnected, loadPlaybackSources]);
 
   const Seek = forwardRef<HTMLButtonElement, Player.SeekProps>(
     ({ children, ...props }, forwardedRef) => (
@@ -817,14 +857,35 @@ export default function VideoDetails({
             <Skeleton className="h-96 w-full" />
           ) : sourcesError ? (
             <div className="relative flex aspect-video w-full flex-col items-center justify-center gap-4 overflow-hidden rounded-lg bg-gray-800 p-8 text-center">
-              <p className="text-lg font-medium text-white">Failed to load video</p>
+              <p className="text-lg font-medium text-white">
+                {sourcesErrorKind === "auth" ? "Access verification required" : "Failed to load video"}
+              </p>
               <p className="text-sm text-gray-300">{sourcesError}</p>
-              <Button type="button" variant="outline" onClick={() => void loadPlaybackSources()}>
-                Retry
-              </Button>
-              {walletAuthReady && <Button type="button" onClick={() => void loadPlaybackSources(true)}>
-                Verify wallet access
-              </Button>}
+              <div className="flex flex-wrap items-center justify-center gap-3">
+                {sourcesErrorKind === "auth" ? (
+                  <>
+                    {walletAuthReady && (
+                      <Button type="button" onClick={() => void loadPlaybackSources(true)}>
+                        Verify wallet access
+                      </Button>
+                    )}
+                    <Button type="button" variant="outline" onClick={() => void loadPlaybackSources()}>
+                      Retry
+                    </Button>
+                  </>
+                ) : (
+                  <>
+                    <Button type="button" variant="outline" onClick={() => void loadPlaybackSources()}>
+                      Retry playback
+                    </Button>
+                    {walletAuthReady && (
+                      <Button type="button" onClick={() => void loadPlaybackSources(true)}>
+                        Verify wallet access
+                      </Button>
+                    )}
+                  </>
+                )}
+              </div>
             </div>
           ) : playbackSources ? (
             <>
@@ -839,9 +900,13 @@ export default function VideoDetails({
                     title={asset?.name}
                     className="h-full w-full"
                     poster={thumbnailUrl || undefined}
+                    hlsConfig={hlsConfig}
                     onTimeUpdate={handleShoppableTimeUpdate}
-                    onLoadedData={() => { playbackReadyRef.current = true; }}
-                    onPlaying={() => { playbackReadyRef.current = true; }}
+                    onPlay={markPlaybackRequested}
+                    onWaiting={markPlaybackRequested}
+                    onCanPlay={markPlaybackReady}
+                    onLoadedData={markPlaybackReady}
+                    onPlaying={markPlaybackReady}
                   />
                   <CreativeBrandOverlay />
                   {shoppableCampaignId && shoppableAnnotations.length > 0 ? (
@@ -919,9 +984,12 @@ export default function VideoDetails({
                     data-[visible=true]:animate-in data-[visible=false]:animate-out 
                     data-[visible=false]:fade-out-0 data-[visible=true]:fade-in-0 pointer-events-none"
                   >
-                    <Player.PlayPauseTrigger className="group relative flex h-20 w-20 cursor-pointer 
+                    <Player.PlayPauseTrigger
+                      onClick={markPlaybackRequested}
+                      className="group relative flex h-20 w-20 cursor-pointer 
                       touch-none items-center justify-center rounded-full bg-black/50 
-                      hover:bg-black/70 transition-all duration-200 hover:scale-110 pointer-events-auto">
+                      hover:bg-black/70 transition-all duration-200 hover:scale-110 pointer-events-auto"
+                    >
                       <Player.PlayingIndicator asChild matcher={false}>
                         <PlayIcon
                           className="h-12 w-12 ml-1"
@@ -945,7 +1013,10 @@ export default function VideoDetails({
                   >
                     <div className="flex justify-between gap-4">
                       <div className="flex flex-1 items-center gap-3">
-                        <Player.PlayPauseTrigger className="h-6 w-6 flex-shrink-0 transition hover:scale-110">
+                        <Player.PlayPauseTrigger
+                          onClick={markPlaybackRequested}
+                          className="h-6 w-6 flex-shrink-0 transition hover:scale-110"
+                        >
                           <Player.PlayingIndicator asChild matcher={false}>
                             <PlayIcon
                               className="h-full w-full"

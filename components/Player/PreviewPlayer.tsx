@@ -9,7 +9,8 @@ import {
   EnterFullscreenIcon,
   ExitFullscreenIcon,
 } from "@livepeer/react/assets";
-import { useEffect, useState, useRef, useCallback } from "react";
+import { useEffect, useState, useRef, useCallback, useMemo } from "react";
+import { buildFrameworksHlsConfig } from "@/lib/video-provider/frameworks/hls-config";
 import "./Player.css";
 import { ViewsComponent } from "./ViewsComponent";
 import { useVideo } from "@/context/VideoContext";
@@ -25,6 +26,7 @@ export const PreviewPlayer: React.FC<{
   playbackId?: string;
 }> = ({ src, title, playbackId: playbackIdProp }) => {
   const [controlsVisible, setControlsVisible] = useState(true);
+  const hlsConfig = useMemo(() => buildFrameworksHlsConfig(src), [src]);
   const fadeTimeoutRef = useRef<NodeJS.Timeout>();
   const containerRef = useRef<HTMLDivElement>(null);
   const { currentPlayingId, setCurrentPlayingId } = useVideo();
@@ -193,6 +195,7 @@ export const PreviewPlayer: React.FC<{
           <Player.Video
             className="absolute inset-0 h-full w-full object-cover"
             title={title}
+            hlsConfig={hlsConfig}
             playsInline
             controls={false}
             onPlay={() => {

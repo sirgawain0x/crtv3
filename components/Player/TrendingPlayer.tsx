@@ -16,7 +16,8 @@ import {
   SubtitlesProvider,
   useSubtitles,
 } from "@/components/Player/Subtitles";
-import { useEffect, useState, useRef, useCallback } from "react";
+import { useEffect, useState, useRef, useCallback, useMemo } from "react";
+import { buildFrameworksHlsConfig } from "@/lib/video-provider/frameworks/hls-config";
 import { useVideo } from "@/context/VideoContext";
 import { Subtitles } from "@/lib/types/video-asset";
 import "./Player.css";
@@ -69,6 +70,7 @@ export const TrendingPlayer: React.FC<{
   const containerRef = useRef<HTMLDivElement>(null);
   const { currentPlayingId, setCurrentPlayingId } = useVideo();
   const playerId = useRef(Math.random().toString(36).substring(7)).current;
+  const hlsConfig = useMemo(() => buildFrameworksHlsConfig(src), [src]);
 
   const resetFadeTimeout = () => {
     if (fadeTimeoutRef.current) {
@@ -136,6 +138,7 @@ export const TrendingPlayer: React.FC<{
           <Player.Video
             title={title}
             className="absolute inset-0 h-full w-full object-cover"
+            hlsConfig={hlsConfig}
             playsInline
             controls={false}
           />

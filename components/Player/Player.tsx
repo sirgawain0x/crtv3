@@ -23,7 +23,7 @@ import {
 import { FloatingTipHearts } from "@/components/Live/FloatingTipHearts";
 import { safelyPauseVideo } from "@/lib/utils/video-controls";
 import { logger } from '@/lib/utils/logger';
-import {frameworksHlsDiagnostics} from '@/lib/video-provider/frameworks/hls-diagnostics';
+import { buildFrameworksHlsConfig } from '@/lib/video-provider/frameworks/hls-config';
 
 
 export const PlayerLoading: React.FC<{ title: string }> = ({ title }) => {
@@ -84,11 +84,22 @@ export function Player(props: PlayerProps) {
   );
   const activeIdsRef = useRef<Set<string>>(new Set());
   const lastTickRef = useRef(0);
-  const hlsConfig=useMemo(()=>({
-    manifestLoadingTimeOut:HLS_WARMUP_MS,manifestLoadingMaxRetry:6,manifestLoadingRetryDelay:1500,
-    levelLoadingTimeOut:20000,levelLoadingMaxRetry:3,fragLoadingTimeOut:20000,fragLoadingMaxRetry:3,
-    ...(typeof window!=='undefined'&&window.location.hostname==='staging.tv.creativeplatform.xyz'?frameworksHlsDiagnostics(src??[]):undefined),
-  }),[src]);
+  const hlsConfig = useMemo(
+    () =>
+      buildFrameworksHlsConfig(src, {
+        manifestTimeoutMs: HLS_WARMUP_MS,
+        baseConfig: {
+          manifestLoadingTimeOut: HLS_WARMUP_MS,
+          manifestLoadingMaxRetry: 6,
+          manifestLoadingRetryDelay: 1500,
+          levelLoadingTimeOut: 20000,
+          levelLoadingMaxRetry: 3,
+          fragLoadingTimeOut: 20000,
+          fragLoadingMaxRetry: 3,
+        },
+      }),
+    [src],
+  );
 
   const annotationMap = useMemo(() => {
     const map = new Map<number, ShoppableAnnotation[]>();

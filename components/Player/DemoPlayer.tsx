@@ -2,7 +2,8 @@
 import * as Player from '@livepeer/react/player';
 import { Src } from '@livepeer/react';
 import { PlayIcon, PauseIcon, MuteIcon, UnmuteIcon } from '@livepeer/react/assets';
-import { useEffect, useState, useRef, useCallback } from 'react';
+import { useEffect, useState, useRef, useCallback, useMemo } from 'react';
+import { buildFrameworksHlsConfig } from '@/lib/video-provider/frameworks/hls-config';
 import { useVideo } from '../../context/VideoContext';
 import './Player.css';
 import { safelyPauseVideo } from '@/lib/utils/video-controls';
@@ -17,6 +18,7 @@ export const DemoPlayer: React.FC<{
   const containerRef = useRef<HTMLDivElement>(null);
   const { currentPlayingId, setCurrentPlayingId } = useVideo();
   const playerId = useRef(Math.random().toString(36).substring(7)).current;
+  const hlsConfig = useMemo(() => buildFrameworksHlsConfig(src), [src]);
 
   useEffect(() => {
     resetFadeTimeout();
@@ -80,6 +82,7 @@ export const DemoPlayer: React.FC<{
         <Player.Video 
           title={title} 
           onPlay={handlePlay}
+          hlsConfig={hlsConfig}
           className="h-full w-full"
           playsInline
           controls={false}

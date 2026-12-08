@@ -1,6 +1,7 @@
 "use client";
 
-import { useEffect, useState, useRef } from "react";
+import { useEffect, useState, useRef, useMemo } from "react";
+import { buildFrameworksHlsConfig } from "@/lib/video-provider/frameworks/hls-config";
 import * as Player from "@livepeer/react/player";
 import {
   LoadingIcon,
@@ -34,6 +35,7 @@ export function OrbisPlayer({
   const [isLoading, setIsLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [controlsVisible, setControlsVisible] = useState(true);
+  const hlsConfig = useMemo(() => buildFrameworksHlsConfig(playbackSources), [playbackSources]);
   const fadeTimeoutRef = useRef<NodeJS.Timeout>();
   const containerRef = useRef<HTMLDivElement>(null);
 
@@ -123,6 +125,7 @@ export function OrbisPlayer({
         <Player.Video
           title="Video"
           className="h-full w-full"
+          hlsConfig={hlsConfig}
           playsInline
           controls={false}
         />

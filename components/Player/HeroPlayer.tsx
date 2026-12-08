@@ -7,7 +7,7 @@ import { useVideo } from '../../context/VideoContext';
 import './Player.css';
 import { safelyPauseVideo } from '@/lib/utils/video-controls';
 import { CreativeBrandOverlay } from './CreativeBrandOverlay';
-import { frameworksHlsDiagnostics } from '@/lib/video-provider/frameworks/hls-diagnostics';
+import { buildFrameworksHlsConfig } from '@/lib/video-provider/frameworks/hls-config';
 
 export const HeroPlayer: React.FC<{
   src: Src[] | null;
@@ -20,19 +20,19 @@ export const HeroPlayer: React.FC<{
   const { currentPlayingId, setCurrentPlayingId } = useVideo();
   const playerId = useRef(Math.random().toString(36).substring(7)).current;
   const hlsConfig = useMemo(
-    () => ({
-      manifestLoadingTimeOut: 30_000,
-      manifestLoadingMaxRetry: 6,
-      manifestLoadingRetryDelay: 1_500,
-      levelLoadingTimeOut: 20_000,
-      levelLoadingMaxRetry: 3,
-      fragLoadingTimeOut: 20_000,
-      fragLoadingMaxRetry: 3,
-      ...(typeof window !== 'undefined' &&
-      window.location.hostname === 'staging.tv.creativeplatform.xyz'
-        ? frameworksHlsDiagnostics(src ?? [])
-        : undefined),
-    }),
+    () =>
+      buildFrameworksHlsConfig(src, {
+        manifestTimeoutMs: 30_000,
+        baseConfig: {
+          manifestLoadingTimeOut: 30_000,
+          manifestLoadingMaxRetry: 6,
+          manifestLoadingRetryDelay: 1_500,
+          levelLoadingTimeOut: 20_000,
+          levelLoadingMaxRetry: 3,
+          fragLoadingTimeOut: 20_000,
+          fragLoadingMaxRetry: 3,
+        },
+      }),
     [src],
   );
 
