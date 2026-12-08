@@ -9,7 +9,6 @@ import {
   commentTipStillPendingMessage,
   commentTipUnmatchedBatchMessage,
   createCommentTipReservationId,
-  isCommentTipReservationAgeExpired,
   getCommentTipAmount,
   getCommentTipRecipient,
   hasCommentTipTransfer,
@@ -225,7 +224,15 @@ export async function POST(request: NextRequest) {
     if (input.action === "confirm") {
       if (!tip.operation_id) return fail("The wallet operation is not recorded yet.", 409);
       const callsId = tip.operation_id;
-      const callsStatus = await fetchWalletCallsStatus(callsId);
+      let callsStatus: Awaited<ReturnType<typeof fetchWalletCallsStatus>>;
+      try {
+        callsStatus = await fetchWalletCallsStatus(callsId);
+      } catch (error) {
+        serverLogger.warn("wallet_getCallsStatus failed for recorded calls ID", {
+          errorType: error instanceof Error ? error.name : "UnknownError",
+        });
+        return abandonUnmatchedBatch(tip.reservation_id, callsId);
+      }
       const status = callsStatus.status;
       if (typeof status !== "number" || Number.isNaN(status)) {
         return abandonUnmatchedBatch(tip.reservation_id, callsId);
@@ -265,9 +272,6 @@ export async function POST(request: NextRequest) {
         return tipResponse(await findTip());
       }
       if (isWalletCallsStatusPending(status)) {
-        if (isCommentTipReservationAgeExpired(tip.reservation_id)) {
-          return abandonUnmatchedBatch(tip.reservation_id, callsId);
-        }
         return pendingTipResponse(commentTipStillPendingMessage(), tip);
       }
       return abandonUnmatchedBatch(tip.reservation_id, callsId);

@@ -1,7 +1,7 @@
 "use client";
 
 import { usePrivy } from "@privy-io/react-auth";
-import React, { useRef, useState, type FormEvent } from "react";
+import React, { useEffect, useRef, useState, type FormEvent } from "react";
 import { BaseError, UserRejectedRequestError, formatUnits, type Address } from "viem";
 import { Button } from "@/components/ui/button";
 import {
@@ -11,7 +11,8 @@ import { useWalletAuth, type AuthHeaders } from "@/lib/auth/useWalletAuth";
 import { USDC_TOKEN_DECIMALS } from "@/lib/contracts/USDCToken";
 import { useSmartAccountClient } from "@/lib/wallet/react";
 import {
-  buildCommentTipTransfer, COMMENT_TIP_CHAIN_ID, commentTipStillPendingMessage,
+  buildCommentTipTransfer, COMMENT_TIP_CHAIN_ID, COMMENT_TIP_STATUS_POLL_MS,
+  commentTipStillPendingMessage,
   commentTipUnmatchedBatchMessage, getCommentTipRecipient,
   getCommentTipAmount, type CommentTipCents, type CommentTipRecord, type CommentTipStatus,
 } from "@/lib/video/comment-tip";
@@ -114,9 +115,6 @@ export function CommentTipDialog({
       } catch (error) {
         if (error instanceof Error && error.message === "Transaction reverted") {
           callsFailed = true;
-        } else {
-          setMessage("The tip was submitted but isn’t confirmed yet. Check its status again.");
-          return;
         }
       }
     }
@@ -205,6 +203,7 @@ export function CommentTipDialog({
     }
   }
 
+  const checkStatusRef = useRef<() => Promise<void>>(async () => {});
   async function checkStatus() {
     if (inFlight.current || !samePayer || !onBase) return;
     inFlight.current = true;
@@ -217,20 +216,23 @@ export function CommentTipDialog({
         onTipChange(savedTip);
         return;
       }
-      onTipChange(savedTip);
 
-      const operationId = savedTip.operation_id ??
-        (tip?.reservation_id === savedTip.reservation_id ? tip.operation_id : null);
+      const localOperationId =
+        tip?.reservation_id === savedTip.reservation_id ? tip.operation_id : null;
+      const operationId = savedTip.operation_id ?? localOperationId ?? null;
+      const merged = { ...savedTip, operation_id: operationId };
+      onTipChange(merged);
+
       if (!operationId) {
         setMessage("This tip is awaiting wallet confirmation. Check your wallet activity for this payment.");
         return;
       }
       if (!savedTip.operation_id) {
-        await requestTip(headers, "submitted", { reservationId: savedTip.reservation_id, operationId });
+        await requestTip(headers, "submitted", {
+          reservationId: savedTip.reservation_id, operationId,
+        });
       }
-      const submitted = { ...savedTip, operation_id: operationId };
-      onTipChange(submitted);
-      await confirm(headers, submitted);
+      await confirm(headers, merged);
     } catch (error) {
       setMessage(error instanceof Error ? error.message : "Tip status is temporarily unavailable.");
     } finally {
@@ -238,6 +240,16 @@ export function CommentTipDialog({
       setActivity(null);
     }
   }
+  checkStatusRef.current = checkStatus;
+
+  useEffect(() => {
+    if (confirmed || !tip?.operation_id || !samePayer || !onBase) return;
+    const poll = () => {
+      if (!inFlight.current) void checkStatusRef.current();
+    };
+    const intervalId = setInterval(poll, COMMENT_TIP_STATUS_POLL_MS);
+    return () => clearInterval(intervalId);
+  }, [confirmed, tip?.operation_id, tip?.reservation_id, samePayer, onBase]);
 
   return (
     <Dialog open onOpenChange={(open) => { if (!open && !inFlight.current) onClose(); }}>

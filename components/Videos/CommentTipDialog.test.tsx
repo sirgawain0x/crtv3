@@ -3,7 +3,12 @@ import React, { act, useState } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { UserRejectedRequestError } from "viem";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { commentTipUnmatchedBatchMessage, type CommentTipRecord } from "@/lib/video/comment-tip";
+import {
+  COMMENT_TIP_STATUS_POLL_MS,
+  commentTipStillPendingMessage,
+  commentTipUnmatchedBatchMessage,
+  type CommentTipRecord,
+} from "@/lib/video/comment-tip";
 import { CommentTipDialog } from "./CommentTipDialog";
 import { VideoComments } from "./VideoComments";
 
@@ -88,8 +93,11 @@ describe("Comment tips", () => {
           record = { ...record!, operation_id: body.operationId };
           break;
         case "confirm":
-          record = body.txHash ? { ...record!, tx_hash: body.txHash } : null;
-          break;
+          if (body.txHash) {
+            record = { ...record!, tx_hash: body.txHash };
+            break;
+          }
+          return json({ error: commentTipStillPendingMessage(), tip: record }, false);
         case "release":
           record = null;
           break;
@@ -239,6 +247,85 @@ describe("Comment tips", () => {
     expect(document.body.textContent).toContain("The wallet declined the tip");
   });
 
+  it("keeps the local calls ID when submitted fails and hides Cancel on check status", async () => {
+    wallet.sendUserOperation.mockResolvedValue({ hash: "local-batch-id" });
+    let submittedCalls = 0;
+    vi.stubGlobal("fetch", vi.fn(async (_url: string, options?: RequestInit) => {
+      const body = JSON.parse(String(options?.body));
+      const json = (payload: unknown, ok = true) => ({ ok, json: async () => payload });
+      if (body.action === "reserve") {
+        record = {
+          comment_id: body.commentId, payer, recipient: author, cents: body.cents,
+          reservation_id: "reservation-id", operation_id: null, tx_hash: null,
+        };
+        return json({ tip: record, reserved: true });
+      }
+      if (body.action === "submitted") {
+        submittedCalls += 1;
+        return json({ error: "Tip status is temporarily unavailable." }, false);
+      }
+      if (body.action === "status") {
+        return json({ tip: { ...record!, operation_id: null } });
+      }
+      if (body.action === "confirm") {
+        return json({ error: "still pending" }, false);
+      }
+      return json({ tip: record });
+    }));
+    await render();
+    await submitTwice();
+    expect(submittedCalls).toBe(1);
+    await act(async () => button("Check status").click());
+    expect(document.body.textContent).not.toContain("Cancel tip");
+  });
+
+  it("schedules wallet status polling while a calls ID is recorded", async () => {
+    const pollSpy = vi.spyOn(globalThis, "setInterval");
+    const pendingWithOp: CommentTipRecord = {
+      comment_id: 1, payer, recipient: author, cents: 3,
+      reservation_id: "reservation-id", operation_id: "batch-id", tx_hash: null,
+    };
+    await render(false, { initialTip: pendingWithOp, initialStatus: "pending" });
+    expect(pollSpy).toHaveBeenCalledWith(expect.any(Function), COMMENT_TIP_STATUS_POLL_MS);
+    pollSpy.mockRestore();
+  });
+
+  it("confirms through repeated 1xx then shows Cancel when the server clears the calls ID on 400", async () => {
+    let confirmCalls = 0;
+    const stillPending = commentTipStillPendingMessage();
+    const unmatched = commentTipUnmatchedBatchMessage();
+    wallet.waitForUserOperationTransaction.mockRejectedValue(new Error("Timeout"));
+    const reservationId = "reservation-id";
+    const pendingWithOp: CommentTipRecord = {
+      comment_id: 1, payer, recipient: author, cents: 3,
+      reservation_id: reservationId, operation_id: "batch-id", tx_hash: null,
+    };
+    record = pendingWithOp;
+    vi.stubGlobal("fetch", vi.fn(async (_url: string, options?: RequestInit) => {
+      const body = options?.body ? JSON.parse(String(options.body)) : null;
+      const json = (payload: unknown, ok = true) => ({ ok, json: async () => payload });
+      if (!body) return json({ tip: record });
+      if (body.action === "status") return json({ tip: record });
+      if (body.action === "confirm") {
+        confirmCalls += 1;
+        if (confirmCalls <= 2) {
+          return json({ error: stillPending, tip: record }, false);
+        }
+        record = { ...record!, operation_id: null };
+        return json({ error: unmatched, tip: record }, false);
+      }
+      if (body.action === "release") return json({ tip: null });
+      return json({ tip: record });
+    }));
+    await render(false, { initialTip: pendingWithOp, initialStatus: "pending" });
+    expect(document.body.textContent).not.toContain("Cancel tip");
+    for (let i = 0; i < 3; i += 1) {
+      await act(async () => button("Check status").click());
+    }
+    expect(confirmCalls).toBe(3);
+    expect(document.body.textContent).toContain("Cancel tip");
+  });
+
   it("releases a legacy v4 pending null-op reservation after reload when reservation_id is known", async () => {
     let released = false;
     vi.stubGlobal("fetch", vi.fn(async (_url: string, options?: RequestInit) => {
@@ -346,7 +433,8 @@ describe("Comment tips", () => {
     await act(async () => root.render(<VideoComments videoAssetId={1} />));
     await act(async () => button("1¢ Tip").click());
     await submitTwice();
-    expect(document.body.textContent).toContain("The tip was submitted but isn’t confirmed yet");
+    expect(document.body.textContent).toContain("Check status");
+    expect(document.body.textContent).not.toContain("Cancel tip");
 
     await act(async () => button("Close").click());
     expect(document.querySelector('[role="dialog"]')).toBeNull();

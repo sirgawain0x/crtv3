@@ -240,14 +240,122 @@ describe("tip confirm via wallet_getCallsStatus", () => {
     expect(releaseResponse.status).toBe(200);
   });
 
-  it("clears the calls ID when status 100 outlasts the reservation TTL", async () => {
+  it("keeps the calls ID on status 100 even when the reservation TTL has passed", async () => {
     const staleReservationId = createCommentTipReservationId(Date.now() - COMMENT_TIP_PENDING_TTL_MS - 60_000);
     const record = pendingRecord({ reservation_id: staleReservationId });
-    const cleared = { ...record, operation_id: null };
-    confirmMocks(record, { id: ALCHEMY_DOCUMENTED_CALLS_ID, status: 100 }, { afterConfirm: cleared });
-    const response = await post({
+    confirmMocks(record, { id: ALCHEMY_DOCUMENTED_CALLS_ID, status: 100 }, { afterConfirm: record });
+    const confirmResponse = await post({
       action: "confirm", commentId: 1, reservationId: staleReservationId,
     });
+    expect(confirmResponse.status).toBe(409);
+    expect((await confirmResponse.json()).tip?.operation_id).toBe(ALCHEMY_DOCUMENTED_CALLS_ID);
+
+    vi.resetAllMocks();
+    mocks.getOwner.mockResolvedValue("did:privy:sender");
+    mocks.getWallet.mockResolvedValue({ address: payer });
+    const select = {
+      eq: vi.fn().mockReturnThis(),
+      maybeSingle: vi.fn().mockResolvedValue({ data: record }),
+    };
+    mocks.from.mockReturnValue({ select: () => select, delete: vi.fn() });
+    const releaseResponse = await post({
+      action: "release", commentId: 1, reservationId: staleReservationId,
+    });
+    expect(releaseResponse.status).toBe(409);
+  });
+
+  it("keeps the calls ID through repeated status 100 then clears on 400 and allows release", async () => {
+    const record = pendingRecord();
+    const cleared = { ...record, operation_id: null };
+    mocks.fetchCallsStatus
+      .mockResolvedValueOnce({ id: ALCHEMY_DOCUMENTED_CALLS_ID, status: 100 })
+      .mockResolvedValueOnce({ id: ALCHEMY_DOCUMENTED_CALLS_ID, status: 100 })
+      .mockResolvedValueOnce({ id: ALCHEMY_DOCUMENTED_CALLS_ID, status: 400 });
+    const mutation = { eq: vi.fn().mockReturnThis(), is: vi.fn().mockResolvedValue({}) };
+    const select = {
+      eq: vi.fn().mockReturnThis(),
+      maybeSingle: vi.fn()
+        .mockResolvedValueOnce({ data: record })
+        .mockResolvedValueOnce({ data: record })
+        .mockResolvedValueOnce({ data: record })
+        .mockResolvedValueOnce({ data: cleared })
+        .mockResolvedValueOnce({ data: cleared }),
+    };
+    mocks.from.mockReturnValue({
+      select: () => select,
+      update: vi.fn(() => mutation),
+    });
+
+    for (let i = 0; i < 2; i += 1) {
+      const response = await post({ action: "confirm", commentId: 1, reservationId: legacyId });
+      expect(response.status).toBe(409);
+      expect((await response.json()).tip?.operation_id).toBe(ALCHEMY_DOCUMENTED_CALLS_ID);
+    }
+    const finalConfirm = await post({ action: "confirm", commentId: 1, reservationId: legacyId });
+    expect(finalConfirm.status).toBe(409);
+    expect((await finalConfirm.json()).tip?.operation_id).toBeNull();
+
+    vi.resetAllMocks();
+    mocks.getOwner.mockResolvedValue("did:privy:sender");
+    mocks.getWallet.mockResolvedValue({ address: payer });
+    const deleteChain = chainMock();
+    deleteChain.is
+      .mockReturnValueOnce(deleteChain)
+      .mockReturnValueOnce(deleteChain)
+      .mockResolvedValueOnce({});
+    const remove = vi.fn(() => deleteChain);
+    const releaseSelect = {
+      eq: vi.fn().mockReturnThis(),
+      maybeSingle: vi.fn()
+        .mockResolvedValueOnce({ data: cleared })
+        .mockResolvedValueOnce({ data: null }),
+    };
+    mocks.from.mockReturnValue({ select: () => releaseSelect, delete: remove });
+    const releaseResponse = await post({ action: "release", commentId: 1, reservationId: legacyId });
+    expect(releaseResponse.status).toBe(200);
+    expect(remove).toHaveBeenCalled();
+  });
+
+  it("keeps the calls ID on status 100 then abandons when wallet_getCallsStatus errors", async () => {
+    const record = pendingRecord();
+    const cleared = { ...record, operation_id: null };
+    mocks.fetchCallsStatus
+      .mockResolvedValueOnce({ id: ALCHEMY_DOCUMENTED_CALLS_ID, status: 100 })
+      .mockRejectedValueOnce(new Error("Call batch not found"));
+    const mutation = { eq: vi.fn().mockReturnThis(), is: vi.fn().mockResolvedValue({}) };
+    const select = {
+      eq: vi.fn().mockReturnThis(),
+      maybeSingle: vi.fn()
+        .mockResolvedValueOnce({ data: record })
+        .mockResolvedValueOnce({ data: record })
+        .mockResolvedValueOnce({ data: cleared }),
+    };
+    mocks.from.mockReturnValue({
+      select: () => select,
+      update: vi.fn(() => mutation),
+    });
+    const pendingResponse = await post({ action: "confirm", commentId: 1, reservationId: legacyId });
+    expect(pendingResponse.status).toBe(409);
+    expect((await pendingResponse.json()).tip?.operation_id).toBe(ALCHEMY_DOCUMENTED_CALLS_ID);
+
+    const abandonResponse = await post({ action: "confirm", commentId: 1, reservationId: legacyId });
+    expect(abandonResponse.status).toBe(409);
+    expect((await abandonResponse.json()).tip?.operation_id).toBeNull();
+  });
+
+  it("clears the calls ID when wallet_getCallsStatus returns a JSON-RPC error", async () => {
+    const record = pendingRecord();
+    const cleared = { ...record, operation_id: null };
+    mocks.fetchCallsStatus.mockRejectedValue(new Error("Call batch not found"));
+    const select = {
+      eq: vi.fn().mockReturnThis(),
+      maybeSingle: vi.fn()
+        .mockResolvedValueOnce({ data: record })
+        .mockResolvedValueOnce({ data: cleared }),
+    };
+    const updateChain = { eq: vi.fn().mockReturnThis(), is: vi.fn().mockResolvedValue({}) };
+    mocks.from.mockReturnValue({ select: () => select, update: vi.fn(() => updateChain) });
+    const response = await post({ action: "confirm", commentId: 1, reservationId: legacyId });
     expect(response.status).toBe(409);
     expect((await response.json()).tip?.operation_id).toBeNull();
   });
