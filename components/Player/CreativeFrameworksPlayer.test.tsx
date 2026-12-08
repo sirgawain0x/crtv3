@@ -1,0 +1,134 @@
+/** @vitest-environment jsdom */
+import React, { act } from 'react';
+import { createRoot, type Root } from 'react-dom/client';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+const mocks = vi.hoisted(() => ({
+  renderedProps: [] as Array<Record<string, unknown>>,
+  retryFn: vi.fn(),
+  latestOnStateChange: null as ((state: string, ctx?: Record<string, unknown>) => void) | null,
+}));
+
+vi.mock('@livepeer-frameworks/player-react/player.css', () => ({}));
+
+vi.mock('@livepeer-frameworks/player-react', () => {
+  const Player = React.forwardRef<any, any>(
+    ({ contentId, contentType, thumbnailUrl, options, endpoints, onStateChange }, ref) => {
+      mocks.renderedProps.push({ contentId, contentType, thumbnailUrl, options, endpoints });
+      mocks.latestOnStateChange = onStateChange ?? null;
+      const videoRef = React.useRef<HTMLVideoElement | null>(null);
+
+      React.useImperativeHandle(ref, () => ({
+        retry: mocks.retryFn,
+        getVideoElement: () => videoRef.current,
+      }));
+
+      return (
+        <div data-testid="mock-fw-sdk-player">
+          <video ref={videoRef} data-testid="mock-fw-video" />
+        </div>
+      );
+    },
+  );
+  Player.displayName = 'MockFrameworksPlayer';
+  return { Player };
+});
+
+import { CreativeFrameworksPlayer } from './CreativeFrameworksPlayer';
+
+let root: Root;
+let container: HTMLDivElement;
+
+beforeEach(() => {
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+  mocks.renderedProps.length = 0;
+  mocks.retryFn.mockReset();
+  mocks.latestOnStateChange = null;
+  container = document.createElement('div');
+  document.body.append(container);
+  root = createRoot(container);
+});
+
+afterEach(async () => {
+  await act(async () => root.unmount());
+  container.remove();
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+});
+
+describe('CreativeFrameworksPlayer POC wrapper', () => {
+  it('passes scoped playbackAuth token without tenant authToken and forwards video lifecycle events', async () => {
+    vi.stubGlobal('MediaSource', function MediaSource() {});
+    const onPlay = vi.fn();
+    const onTimeUpdate = vi.fn();
+
+    await act(async () => {
+      root.render(
+        <CreativeFrameworksPlayer
+          contentId="soORC6JjEknpRMw1"
+          contentType="vod"
+          viewerJwt="es256.viewer.jwt"
+          thumbnailUrl="https://cdn.example/poster.jpg"
+          onPlay={onPlay}
+          onTimeUpdate={onTimeUpdate}
+        />,
+      );
+    });
+
+    const props = mocks.renderedProps.at(-1)!;
+    expect(props.contentId).toBe('soORC6JjEknpRMw1');
+    expect(props.contentType).toBe('vod');
+    expect(props.thumbnailUrl).toBe('https://cdn.example/poster.jpg');
+    expect(props.options).toMatchObject({
+      autoplay: false,
+      muted: false,
+      playbackMode: 'quality',
+      forcePlayer: 'hlsjs',
+      playbackAuth: {
+        token: 'es256.viewer.jwt',
+        transport: 'query',
+      },
+    });
+    expect((props.options as Record<string, unknown>).authToken).toBeUndefined();
+
+    const video = container.querySelector('[data-testid="mock-fw-video"]') as HTMLVideoElement;
+    Object.defineProperty(video, 'currentTime', { value: 12.5, configurable: true });
+
+    await act(async () => {
+      video.dispatchEvent(new Event('play'));
+      video.dispatchEvent(new Event('timeupdate'));
+    });
+
+    expect(onPlay).toHaveBeenCalledTimes(1);
+    expect(onTimeUpdate).toHaveBeenCalledWith(12.5, video);
+  });
+
+  it('shows an actionable retry alert instead of an infinite spinner on error states', async () => {
+    const onRetry = vi.fn();
+
+    await act(async () => {
+      root.render(
+        <CreativeFrameworksPlayer
+          contentId="soORC6JjEknpRMw1"
+          viewerJwt="es256.viewer.jwt"
+          onRetry={onRetry}
+        />,
+      );
+    });
+
+    await act(async () => {
+      mocks.latestOnStateChange?.('gateway_error', { error: 'Gateway unavailable' });
+    });
+
+    const alert = container.querySelector('[role="alert"]');
+    expect(alert).not.toBeNull();
+    expect(alert?.textContent).toContain('Unable to play this video');
+    expect(alert?.textContent).toContain('Gateway unavailable');
+
+    const retryBtn = alert?.querySelector('button') as HTMLButtonElement;
+    await act(async () => {
+      retryBtn.click();
+    });
+    expect(onRetry).toHaveBeenCalledTimes(1);
+  });
+});
