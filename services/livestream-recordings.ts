@@ -31,7 +31,7 @@ function isRecordingAsset(asset: LivepeerAssetSummary): boolean {
 
 /** Skips that should fail finalize so upstream/webhook callers retry. */
 function isTransientPersistSkipReason(reason: string): boolean {
-  return reason === "asset_not_ready";
+  return reason === "asset_not_ready" || reason === "recording_not_ready";
 }
 
 function isTransientUpstreamError(err: unknown): boolean {
@@ -224,9 +224,14 @@ async function findRecordingAssetForSession(
     throw err;
   }
 
-  if (direct && isRecordingAsset(direct) && direct.status?.phase === "ready") {
-    if (!isFrameworks || frameworksRecordingMatchesStream(direct, streamId)) {
-      return { asset: direct, failure: "none" };
+  if (direct && isRecordingAsset(direct)) {
+    const phase = direct.status?.phase;
+    if (phase === "ready") {
+      if (!isFrameworks || frameworksRecordingMatchesStream(direct, streamId)) {
+        return { asset: direct, failure: "none" };
+      }
+    } else if (!phase || phase === "processing") {
+      return { asset: null, failure: "transient" };
     }
   }
 
@@ -290,7 +295,7 @@ export async function finalizeStreamRecordings(streamId: string) {
       if (lookup.failure === "transient") {
         transientFailures.push({
           sessionId: session.id,
-          error: new Error("upstream_recording_unavailable"),
+          error: new Error("recording_not_ready"),
         });
         continue;
       }
@@ -305,6 +310,13 @@ export async function finalizeStreamRecordings(streamId: string) {
       }
 
       const asset = lookup.asset;
+      if (asset.status?.phase && asset.status.phase !== "ready") {
+        transientFailures.push({
+          sessionId: session.id,
+          error: new Error("asset_not_ready"),
+        });
+        continue;
+      }
 
       const provenance = recordingCatalogProvenanceForActiveProvider();
       const result = await persistRecordingAsset(asset, { provenance });

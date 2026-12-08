@@ -122,6 +122,19 @@ describe("finalizeStreamRecordings", () => {
     expect(mocks.create).toHaveBeenCalled();
   });
 
+  it("fails finalize when a recording exists but is still processing", async () => {
+    mocks.getAsset.mockResolvedValue({
+      id: "0xhash",
+      playbackId: "play-fw",
+      status: { phase: "processing" },
+      source: { type: "recording", streamId },
+    });
+
+    await expect(finalizeStreamRecordings(streamId)).rejects.toThrow(
+      /Finalize stream recordings failed/,
+    );
+  });
+
   it("does not fail finalize when a ready session is permanently unmatchable", async () => {
     mocks.providerId.mockReturnValue("frameworks");
     mocks.getSessions.mockResolvedValue([

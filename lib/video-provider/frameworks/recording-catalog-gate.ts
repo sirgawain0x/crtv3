@@ -1,6 +1,7 @@
 import "server-only";
 
 import { createServiceClient } from "@/lib/sdk/supabase/service";
+import { isPostgresUniqueViolation } from "@/lib/video-assets/catalog-errors";
 import { secureFrameworksVod } from "@/lib/video-provider/frameworks/vod-policy";
 
 export type FrameworksRecordingParentStream = {
@@ -42,31 +43,80 @@ export function mergeFrameworksRecordingGate(
   return { requires_metoken: true, metoken_price: fallback };
 }
 
-function mergedVideoGate(
-  video: GateRow,
-  access: GateRow,
-): { requires_metoken: boolean; metoken_price: number | null } {
-  const requires =
-    Boolean(video.requires_metoken) || Boolean(access.requires_metoken);
+function combineExistingGate(
+  video: GateRow | null,
+  access: GateRow | null,
+): GateRow | null {
+  if (!video && !access) {
+    return null;
+  }
+  const requires = Boolean(video?.requires_metoken) || Boolean(access?.requires_metoken);
   if (!requires) {
     return { requires_metoken: false, metoken_price: null };
   }
-  const videoPrice = numericPrice(video.metoken_price);
-  const accessPrice = numericPrice(access.metoken_price);
-  if (videoPrice != null && (accessPrice == null || accessPrice === 0)) {
-    return { requires_metoken: true, metoken_price: videoPrice };
-  }
-  if (
-    videoPrice != null &&
-    accessPrice != null &&
-    accessPrice < videoPrice
-  ) {
-    return { requires_metoken: true, metoken_price: videoPrice };
+  const videoPrice = numericPrice(video?.metoken_price) ?? 0;
+  const accessPrice = numericPrice(access?.metoken_price) ?? 0;
+  const greatest = Math.max(videoPrice, accessPrice);
+  if (greatest > 0) {
+    return { requires_metoken: true, metoken_price: greatest };
   }
   return {
     requires_metoken: true,
-    metoken_price: accessPrice ?? videoPrice,
+    metoken_price: numericPrice(video?.metoken_price) ?? numericPrice(access?.metoken_price),
   };
+}
+
+async function loadAccessRow(supabase: ReturnType<typeof createServiceClient>, assetId: string) {
+  const { data, error } = await supabase
+    .from("frameworks_vod_access")
+    .select("asset_id, playback_id, creator_id, status, requires_metoken, metoken_price")
+    .eq("asset_id", assetId)
+    .maybeSingle();
+  if (error) {
+    throw new Error("Could not load frameworks_vod_access for gate sync");
+  }
+  return data;
+}
+
+async function ensureFrameworksVodAccessRow(params: {
+  supabase: ReturnType<typeof createServiceClient>;
+  assetId: string;
+  playbackId: string;
+  creatorId: string;
+  status: string;
+  gate: { requires_metoken: boolean; metoken_price: number | null };
+}): Promise<void> {
+  const { supabase, assetId, playbackId, creatorId, status, gate } = params;
+  const row = {
+    asset_id: assetId,
+    playback_id: playbackId,
+    creator_id: creatorId,
+    status,
+    requires_metoken: gate.requires_metoken,
+    metoken_price: gate.metoken_price,
+  };
+
+  const { error: upsertError } = await supabase
+    .from("frameworks_vod_access")
+    .upsert(row, { onConflict: "asset_id" });
+
+  if (!upsertError) {
+    return;
+  }
+
+  if (isPostgresUniqueViolation(upsertError)) {
+    const raced = await loadAccessRow(supabase, assetId);
+    if (
+      !raced ||
+      raced.playback_id !== playbackId ||
+      raced.creator_id?.toLowerCase() !== creatorId
+    ) {
+      throw new Error("Recording playback authority conflict");
+    }
+    return;
+  }
+
+  throw new Error("Could not register frameworks_vod_access for recording");
 }
 
 /**
@@ -93,49 +143,42 @@ export async function syncFrameworksRecordingCatalogGate(params: {
     throw new Error("Could not load recording video row for gate sync");
   }
 
-  const initialGate = mergeFrameworksRecordingGate(existingVideo, parentStream);
-
-  const { data: existingAccess, error: accessReadError } = await supabase
-    .from("frameworks_vod_access")
-    .select("asset_id, playback_id, creator_id, status, requires_metoken, metoken_price")
-    .eq("asset_id", assetId)
-    .maybeSingle();
-  if (accessReadError) {
-    throw new Error("Could not load frameworks_vod_access for gate sync");
-  }
-
-  if (!existingAccess) {
-    const { error: insertError } = await supabase.from("frameworks_vod_access").insert({
-      asset_id: assetId,
-      playback_id: playbackId,
-      creator_id: creatorId,
-      status: existingVideo?.status ?? "published",
-      requires_metoken: initialGate.requires_metoken,
-      metoken_price: initialGate.metoken_price,
-    });
-    if (insertError) {
-      throw new Error("Could not register frameworks_vod_access for recording");
-    }
-  } else if (
-    existingAccess.playback_id !== playbackId ||
-    existingAccess.creator_id?.toLowerCase() !== creatorId
+  const existingAccess = await loadAccessRow(supabase, assetId);
+  if (
+    existingAccess &&
+    (existingAccess.playback_id !== playbackId ||
+      existingAccess.creator_id?.toLowerCase() !== creatorId)
   ) {
     throw new Error("Recording playback authority conflict");
   }
 
-  const { data: access, error: accessReloadError } = await supabase
-    .from("frameworks_vod_access")
-    .select("requires_metoken, metoken_price, status")
-    .eq("asset_id", assetId)
-    .single();
-  if (accessReloadError || !access) {
-    throw new Error("Protected playback authority unavailable after gate sync");
-  }
+  const canonicalGate = mergeFrameworksRecordingGate(
+    combineExistingGate(existingVideo, existingAccess),
+    parentStream,
+  );
 
-  const videoGate = mergedVideoGate(existingVideo ?? { requires_metoken: false }, {
-    requires_metoken: Boolean(access.requires_metoken) || initialGate.requires_metoken,
-    metoken_price: access.metoken_price ?? initialGate.metoken_price,
+  await ensureFrameworksVodAccessRow({
+    supabase,
+    assetId,
+    playbackId,
+    creatorId,
+    status: existingVideo?.status ?? existingAccess?.status ?? "published",
+    gate: canonicalGate,
   });
+
+  const { error: updateAccessError } = await supabase
+    .from("frameworks_vod_access")
+    .update({
+      requires_metoken: canonicalGate.requires_metoken,
+      metoken_price: canonicalGate.metoken_price,
+    })
+    .eq("asset_id", assetId)
+    .eq("playback_id", playbackId)
+    .eq("creator_id", creatorId);
+
+  if (updateAccessError) {
+    throw new Error("Could not update frameworks_vod_access gate");
+  }
 
   const { error: updateVideoError } = await supabase
     .from("video_assets")
@@ -143,8 +186,8 @@ export async function syncFrameworksRecordingCatalogGate(params: {
       provider: "frameworks",
       frameworks_asset_id: assetId,
       frameworks_playback_id: playbackId,
-      requires_metoken: videoGate.requires_metoken,
-      metoken_price: videoGate.metoken_price,
+      requires_metoken: canonicalGate.requires_metoken,
+      metoken_price: canonicalGate.metoken_price,
     })
     .eq("asset_id", assetId)
     .eq("playback_id", playbackId)
@@ -152,22 +195,5 @@ export async function syncFrameworksRecordingCatalogGate(params: {
 
   if (updateVideoError) {
     throw new Error("Could not update recording gate on video_assets");
-  }
-
-  const accessGate = mergeFrameworksRecordingGate(access, parentStream);
-  if (
-    Boolean(access.requires_metoken) !== accessGate.requires_metoken ||
-    numericPrice(access.metoken_price) !== accessGate.metoken_price
-  ) {
-    const { error: accessUpdateError } = await supabase
-      .from("frameworks_vod_access")
-      .update({
-        requires_metoken: accessGate.requires_metoken,
-        metoken_price: accessGate.metoken_price,
-      })
-      .eq("asset_id", assetId);
-    if (accessUpdateError) {
-      throw new Error("Could not update frameworks_vod_access gate");
-    }
   }
 }

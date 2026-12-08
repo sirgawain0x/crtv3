@@ -1,22 +1,25 @@
 import {afterEach,beforeEach,describe,expect,it,vi} from 'vitest';
-const {get,commit,syncGate,getStream}=vi.hoisted(()=>({get:vi.fn(),commit:vi.fn(),syncGate:vi.fn(),getStream:vi.fn()}));
+const {get,commit,syncGate,getStream,secure}=vi.hoisted(()=>({get:vi.fn(),commit:vi.fn(),syncGate:vi.fn(),getStream:vi.fn(),secure:vi.fn()}));
 vi.mock('../index',()=>({getVideoProvider:()=>({assets:{get}})}));
 vi.mock('./webhook-store',()=>({commitFrameworksWebhook:commit}));
 vi.mock('./recording-catalog-gate',()=>({syncFrameworksRecordingCatalogGate:syncGate}));
+vi.mock('./vod-policy',()=>({secureFrameworksVod:secure}));
 vi.mock('@/services/streams',()=>({getStreamByStreamId:getStream}));
 const {info,warn}=vi.hoisted(()=>({info:vi.fn(),warn:vi.fn()}));
 vi.mock('@/lib/utils/logger',()=>({serverLogger:{info,warn,error:vi.fn(),debug:vi.fn()}}));
 import {handleFrameworksWebhookEvent,type FrameworksWebhookEvent} from './handle-frameworks-webhook';
-const event=(type:string,data:Record<string,unknown>={}):FrameworksWebhookEvent=>({id:'evt',type,created_at:'2026-11-23T10:00:00Z',data});
+const event=(type:string,data:Record<string, unknown>={}):FrameworksWebhookEvent=>({id:'evt',type,created_at:'2026-11-23T10:00:00Z',data});
 const asset={id:'hash',playbackId:'play',status:{phase:'ready'},source:{type:'recording',streamId:'parent'},videoSpec:{duration:12}};
+const parentStream={creator_id:'0xowner',playback_id:'parent-play',save_recording:true as const,requires_metoken:true,metoken_price:2};
 afterEach(()=>vi.unstubAllEnvs());
-beforeEach(()=>{vi.stubEnv("FRAMEWORKS_NATIVE_REPLAY_ENABLED","true");vi.clearAllMocks();syncGate.mockResolvedValue(undefined);getStream.mockResolvedValue({creator_id:'0xowner',playback_id:'parent-play',requires_metoken:true,metoken_price:2});commit.mockResolvedValue('processed');get.mockResolvedValue(asset);});
+beforeEach(()=>{vi.stubEnv("FRAMEWORKS_NATIVE_REPLAY_ENABLED","true");vi.clearAllMocks();syncGate.mockResolvedValue(undefined);secure.mockResolvedValue(undefined);getStream.mockResolvedValue(parentStream);commit.mockResolvedValue('processed');get.mockResolvedValue(asset);});
 describe('durable FrameWorks event dispatch',()=>{
  it('ignores recording callbacks with replay disabled before provider or catalog work', async () => {
   vi.stubEnv('FRAMEWORKS_NATIVE_REPLAY_ENABLED', undefined);
   expect(await handleFrameworksWebhookEvent(event('recording.ready', {artifact:{artifactHash:'hash'}}))).toBe('ignored');
   expect(get).not.toHaveBeenCalled();
   expect(syncGate).not.toHaveBeenCalled();
+  expect(secure).not.toHaveBeenCalled();
   expect(commit).not.toHaveBeenCalled();
  });
  it.each(['stream.live','stream.idle'])('normalizes %s parent IDs and delegates atomic persistence',async(type)=>{
@@ -28,19 +31,33 @@ describe('durable FrameWorks event dispatch',()=>{
   commit.mockResolvedValueOnce('processed').mockResolvedValueOnce('duplicate');const input=event('stream.live',{streamId:'parent'});
   expect(await handleFrameworksWebhookEvent(input)).toBe('processed');expect(await handleFrameworksWebhookEvent(input)).toBe('duplicate');expect(commit).toHaveBeenCalledTimes(2);
  });
- it('syncs recording gate before commit when the catalog row already exists',async()=>{
-  getStream.mockResolvedValueOnce({creator_id:'0xowner',playback_id:'parent-play',requires_metoken:true,metoken_price:5});
+ it('syncs recording gate only after a processed commit',async()=>{
   await handleFrameworksWebhookEvent(event('recording.ready',{artifact:{artifactHash:'hash'}}));
-  expect(syncGate).toHaveBeenCalledWith(expect.objectContaining({assetId:'hash',parentStream:expect.objectContaining({requires_metoken:true,metoken_price:5})}));
+  expect(commit).toHaveBeenCalled();
+  expect(syncGate).toHaveBeenCalledWith(expect.objectContaining({assetId:'hash',playbackId:'play'}));
+  expect(commit.mock.invocationCallOrder[0]).toBeLessThan(syncGate.mock.invocationCallOrder[0]);
+ });
+ it('does not write gate rows for opted-out recording.ready (save_recording false)',async()=>{
+  getStream.mockResolvedValueOnce({...parentStream,save_recording:false});
+  commit.mockResolvedValueOnce('ignored');
+  expect(await handleFrameworksWebhookEvent(event('recording.ready',{artifact:{artifactHash:'hash'}}))).toBe('ignored');
+  expect(secure).not.toHaveBeenCalled();
+  expect(syncGate).not.toHaveBeenCalled();
+  expect(commit).toHaveBeenCalled();
+ });
+ it('does not write gate rows when the durable transaction returns ignored',async()=>{
+  commit.mockResolvedValueOnce('ignored');
+  expect(await handleFrameworksWebhookEvent(event('recording.ready',{artifact:{artifactHash:'hash'}}))).toBe('ignored');
+  expect(syncGate).not.toHaveBeenCalled();
  });
  it('records verified canonical recording data, excluding event-supplied owner and URLs',async()=>{
   await handleFrameworksWebhookEvent(event('recording.ready',{artifact:{artifactId:'hash'},creator:'attacker',url:'https://private.example'}));
   expect(commit).toHaveBeenCalledWith(expect.objectContaining({streamId:'parent',artifact:{assetId:'hash',playbackId:'play',durationSeconds:12,policyConfirmed:true}}));
   expect(JSON.stringify(commit.mock.calls[0])).not.toContain('attacker');
-  expect(syncGate).toHaveBeenCalledWith(expect.objectContaining({assetId:'hash',playbackId:'play'}));expect(syncGate.mock.invocationCallOrder[0]).toBeLessThan(commit.mock.invocationCallOrder[0]);
+  expect(secure.mock.invocationCallOrder[0]).toBeLessThan(commit.mock.invocationCallOrder[0]);
  });
- it('does not acknowledge a recording or create authority until its exact JWT policy is confirmed',async()=>{
-  syncGate.mockRejectedValueOnce(new Error('Policy unavailable'));await expect(handleFrameworksWebhookEvent(event('recording.ready',{artifact:{artifactHash:'hash'}}))).rejects.toThrow('Policy unavailable');expect(commit).not.toHaveBeenCalled();
+ it('does not acknowledge a recording until its exact JWT policy is confirmed',async()=>{
+  secure.mockRejectedValueOnce(new Error('Policy unavailable'));await expect(handleFrameworksWebhookEvent(event('recording.ready',{artifact:{artifactHash:'hash'}}))).rejects.toThrow('Policy unavailable');expect(commit).not.toHaveBeenCalled();
   await handleFrameworksWebhookEvent(event('recording.ready',{artifact:{artifactHash:'hash'}}));expect(commit).toHaveBeenCalledOnce();
  });
  it.each(['upload.ready','clip.ready'])('stores %s readiness without inventing ownership or publishing',async(type)=>{
