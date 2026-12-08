@@ -37,6 +37,7 @@ import { updateStream } from "@/services/streams";
 import { useWalletAuth } from "@/lib/auth/useWalletAuth";
 import { walletAuthHeadersToArgs } from "@/lib/auth/require-wallet";
 import { parseStreamProxyFailure } from "@/lib/livepeer/stream-proxy-errors";
+import { requestFinalizeStreamRecordings } from "@/lib/streams/finalize-stream-recordings-client";
 import { getDetailPlaybackSource } from "@/lib/hooks/livepeer/useDetailPlaybackSources";
 import { CreativeBrandOverlay } from "@/components/Player/CreativeBrandOverlay";
 import { FloatingTipHearts } from "@/components/Live/FloatingTipHearts";
@@ -150,17 +151,6 @@ export async function fetchStreamKeyForCreator(
   }>;
 }
 
-async function finalizeStreamRecordings(streamId: string) {
-  try {
-    await fetch("/api/streams/recordings/finalize", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ streamId }),
-    });
-  } catch (err) {
-    logger.error("Failed to finalize stream recordings:", err);
-  }
-}
 
 /** Poll until Livepeer reports playable sources (HLS warm-up), or give up. */
 async function waitForPlaybackSources(
@@ -291,6 +281,7 @@ function BroadcastWithControls({
   });
 
   const finalizeTimeoutsRef = useRef<ReturnType<typeof setTimeout>[]>([]);
+  const finalizeAuthBlockedRef = useRef(false);
   const broadcastSessionRef = useRef({ identity: "", reachedLive: false });
 
   // Sync is_live with DB only after Livepeer playback is ready (or warm-up budget expires).
@@ -301,6 +292,7 @@ function BroadcastWithControls({
     const identity = `${creatorAddress}:${activeStreamId}`;
     if (broadcastSessionRef.current.identity !== identity) {
       broadcastSessionRef.current = { identity, reachedLive: false };
+      finalizeAuthBlockedRef.current = false;
     }
     if (status === "live") broadcastSessionRef.current.reachedLive = true;
     // A fresh studio, failed camera setup, or failed connection is not a stop.
@@ -338,7 +330,33 @@ function BroadcastWithControls({
             // Recording assets may take a minute to process; retry a few times.
             const delays = [15_000, 45_000, 120_000];
             finalizeTimeoutsRef.current = delays.map((delay) =>
-              setTimeout(() => finalizeStreamRecordings(activeStreamId), delay)
+              setTimeout(() => {
+                void (async () => {
+                  if (finalizeAuthBlockedRef.current) return;
+                  try {
+                    const authHeaders = await getAuthHeaders();
+                    const result = await requestFinalizeStreamRecordings(
+                      activeStreamId,
+                      authHeaders,
+                    );
+                    if (result.ok) return;
+                    logger.error("Stream recording finalize failed", {
+                      streamId: activeStreamId,
+                      status: result.status,
+                      message: result.message,
+                    });
+                    if (result.status === 401 || result.status === 403) {
+                      finalizeAuthBlockedRef.current = true;
+                      toast.error("Recording finalize was denied. Sign in and try again from your library.");
+                    }
+                  } catch (err) {
+                    logger.error("Stream recording finalize request failed", {
+                      streamId: activeStreamId,
+                      err,
+                    });
+                  }
+                })();
+              }, delay),
             );
           }
         }

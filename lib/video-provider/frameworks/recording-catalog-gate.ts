@@ -43,6 +43,28 @@ export function mergeFrameworksRecordingGate(
   return { requires_metoken: true, metoken_price: fallback };
 }
 
+function parentStreamAsGate(
+  parentStream: FrameworksRecordingParentStream,
+): GateRow {
+  return {
+    requires_metoken: parentStream.requires_metoken,
+    metoken_price: parentStream.metoken_price,
+  };
+}
+
+/** Strictest gate from parent stream, video_assets, and frameworks_vod_access (never relaxes). */
+export function strictestRecordingGateFromSources(
+  parentStream: FrameworksRecordingParentStream,
+  existingVideo: GateRow | null,
+  accessRow: GateRow | null,
+): { requires_metoken: boolean; metoken_price: number | null } {
+  const combined = combineExistingGate(
+    combineExistingGate(existingVideo, accessRow),
+    parentStreamAsGate(parentStream),
+  );
+  return mergeFrameworksRecordingGate(combined, parentStream);
+}
+
 function combineExistingGate(
   video: GateRow | null,
   access: GateRow | null,
@@ -174,12 +196,10 @@ export async function syncFrameworksRecordingCatalogGate(params: {
     throw new Error("Protected playback authority unavailable after gate sync");
   }
 
-  const gateForSync = mergeFrameworksRecordingGate(
-    {
-      requires_metoken: accessRow.requires_metoken,
-      metoken_price: accessRow.metoken_price,
-    },
+  const gateForSync = strictestRecordingGateFromSources(
     parentStream,
+    existingVideo,
+    accessRow,
   );
 
   const { error: updateAccessError } = await supabase
@@ -196,19 +216,14 @@ export async function syncFrameworksRecordingCatalogGate(params: {
     throw new Error("Could not update frameworks_vod_access gate");
   }
 
-  const videoGateForSync = mergeFrameworksRecordingGate(
-    combineExistingGate(existingVideo, accessRow),
-    parentStream,
-  );
-
   const { error: updateVideoError } = await supabase
     .from("video_assets")
     .update({
       provider: "frameworks",
       frameworks_asset_id: assetId,
       frameworks_playback_id: playbackId,
-      requires_metoken: videoGateForSync.requires_metoken,
-      metoken_price: videoGateForSync.metoken_price,
+      requires_metoken: gateForSync.requires_metoken,
+      metoken_price: gateForSync.metoken_price,
     })
     .eq("asset_id", assetId)
     .eq("playback_id", playbackId)
