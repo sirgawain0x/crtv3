@@ -46,19 +46,27 @@ interface CreatorMessageButtonProps {
   className?: string;
 }
 
-export function CreatorMessageButton({
+interface CreatorMessageDialogProps {
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  address: string;
+  creatorAddress: string;
+  meTokenAddress: string;
+  meTokenSymbol?: string | null;
+  minBalance: number;
+}
+
+function CreatorMessageDialog({
+  open,
+  onOpenChange,
+  address,
   creatorAddress,
   meTokenAddress,
   meTokenSymbol,
-  minBalance = DEFAULT_MIN_BALANCE,
-  className = "",
-}: CreatorMessageButtonProps) {
-  const user = useUser();
-  const { openAuthModal } = useAuthModal();
-  const { address } = useWalletAuth();
+  minBalance,
+}: CreatorMessageDialogProps) {
   const { client, isLoading: xmtpLoading, error: xmtpError } = useXmtpClient();
 
-  const [open, setOpen] = useState(false);
   const [checking, setChecking] = useState(false);
   const [balance, setBalance] = useState<number | null>(null);
   const [gateError, setGateError] = useState<string | null>(null);
@@ -91,21 +99,11 @@ export function CreatorMessageButton({
   }, [meTokenAddress, address]);
 
   useEffect(() => {
-    if (open) void fetchBalance();
+    if (open) {
+      setDmReady(false);
+      void fetchBalance();
+    }
   }, [open, fetchBalance]);
-
-  const handleOpen = () => {
-    if (!user || !address) {
-      openAuthModal();
-      return;
-    }
-    if (!meTokenAddress) {
-      toast.error("This creator does not have a meToken yet.");
-      return;
-    }
-    setOpen(true);
-    setDmReady(false);
-  };
 
   const handleStartDm = async () => {
     if (balance === null || balance < minBalance) {
@@ -145,6 +143,94 @@ export function CreatorMessageButton({
   const hasAccess = balance !== null && balance >= minBalance;
 
   return (
+    <Dialog open={open} onOpenChange={onOpenChange}>
+      <DialogContent className="max-w-md">
+        <DialogHeader>
+          <DialogTitle>Message creator</DialogTitle>
+          <DialogDescription>
+            Hold at least {minBalance}{" "}
+            {meTokenSymbol || "meTokens"} to start a private XMTP conversation.
+          </DialogDescription>
+        </DialogHeader>
+
+        <div className="space-y-3 text-sm">
+          {checking || xmtpLoading ? (
+            <div className="flex items-center gap-2 text-muted-foreground">
+              <Loader2 className="h-4 w-4 animate-spin" />
+              Checking access…
+            </div>
+          ) : (
+            <>
+              <p>
+                Your balance:{" "}
+                <span className="font-medium">
+                  {balance === null
+                    ? "—"
+                    : `${balance} ${meTokenSymbol || "tokens"}`}
+                </span>
+              </p>
+              {!hasAccess && meTokenAddress && (
+                <p className="text-amber-600 dark:text-amber-400">
+                  Not enough tokens yet.{" "}
+                  <Link
+                    href={`/profile/${creatorAddress}`}
+                    className="underline"
+                  >
+                    Buy {meTokenSymbol || "meTokens"}
+                  </Link>{" "}
+                  to unlock messaging.
+                </p>
+              )}
+              {gateError && (
+                <p className="text-destructive text-xs">{gateError}</p>
+              )}
+              {dmReady && (
+                <p className="text-green-600 dark:text-green-400">
+                  DM conversation created. Open your XMTP inbox to continue.
+                </p>
+              )}
+            </>
+          )}
+
+          <Button
+            className="w-full"
+            disabled={!hasAccess || checking || xmtpLoading || dmReady}
+            onClick={() => void handleStartDm()}
+          >
+            {dmReady ? "DM ready" : "Start direct message"}
+          </Button>
+        </div>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+export function CreatorMessageButton({
+  creatorAddress,
+  meTokenAddress,
+  meTokenSymbol,
+  minBalance = DEFAULT_MIN_BALANCE,
+  className = "",
+}: CreatorMessageButtonProps) {
+  const user = useUser();
+  const { openAuthModal } = useAuthModal();
+  const { address } = useWalletAuth();
+
+  const [open, setOpen] = useState(false);
+
+  const handleOpen = () => {
+    if (!user || !address) {
+      openAuthModal();
+      return;
+    }
+    if (!meTokenAddress) {
+      toast.error("This creator does not have a meToken yet.");
+      return;
+    }
+    setOpen(true);
+  };
+
+  return (
     <>
       <Button
         variant="ghost"
@@ -156,65 +242,17 @@ export function CreatorMessageButton({
         <span className="text-sm font-medium">Message</span>
       </Button>
 
-      <Dialog open={open} onOpenChange={setOpen}>
-        <DialogContent className="max-w-md">
-          <DialogHeader>
-            <DialogTitle>Message creator</DialogTitle>
-            <DialogDescription>
-              Hold at least {minBalance}{" "}
-              {meTokenSymbol || "meTokens"} to start a private XMTP conversation.
-            </DialogDescription>
-          </DialogHeader>
-
-          <div className="space-y-3 text-sm">
-            {checking || xmtpLoading ? (
-              <div className="flex items-center gap-2 text-muted-foreground">
-                <Loader2 className="h-4 w-4 animate-spin" />
-                Checking access…
-              </div>
-            ) : (
-              <>
-                <p>
-                  Your balance:{" "}
-                  <span className="font-medium">
-                    {balance === null
-                      ? "—"
-                      : `${balance} ${meTokenSymbol || "tokens"}`}
-                  </span>
-                </p>
-                {!hasAccess && meTokenAddress && (
-                  <p className="text-amber-600 dark:text-amber-400">
-                    Not enough tokens yet.{" "}
-                    <Link
-                      href={`/profile/${creatorAddress}`}
-                      className="underline"
-                    >
-                      Buy {meTokenSymbol || "meTokens"}
-                    </Link>{" "}
-                    to unlock messaging.
-                  </p>
-                )}
-                {gateError && (
-                  <p className="text-destructive text-xs">{gateError}</p>
-                )}
-                {dmReady && (
-                  <p className="text-green-600 dark:text-green-400">
-                    DM conversation created. Open your XMTP inbox to continue.
-                  </p>
-                )}
-              </>
-            )}
-
-            <Button
-              className="w-full"
-              disabled={!hasAccess || checking || xmtpLoading || dmReady}
-              onClick={() => void handleStartDm()}
-            >
-              {dmReady ? "DM ready" : "Start direct message"}
-            </Button>
-          </div>
-        </DialogContent>
-      </Dialog>
+      {open && address && meTokenAddress ? (
+        <CreatorMessageDialog
+          open={open}
+          onOpenChange={setOpen}
+          address={address}
+          creatorAddress={creatorAddress}
+          meTokenAddress={meTokenAddress}
+          meTokenSymbol={meTokenSymbol}
+          minBalance={minBalance}
+        />
+      ) : null}
     </>
   );
 }

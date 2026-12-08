@@ -132,11 +132,13 @@ export function HeartBitTipButton({
 }: HeartBitTipButtonProps) {
   const { address } = useSmartAccountClient({});
   const { mintHeartBit } = useHeartBit();
-  const { sendTip, isTipping, balances, fetchBalances } = useVideoTip();
+  const { sendTip, isTipping } = useVideoTip({ autoFetchPrices: false });
   const { getAuthHeaders } = useWalletAuth();
 
   const [stickers, setStickers] = useState<StickerOption[]>([]);
   const [selected, setSelected] = useState<StickerOption | null>(null);
+  const [cachedUsdcBalance, setCachedUsdcBalance] = useState<number | null>(null);
+  const [loadingInventory, setLoadingInventory] = useState(false);
   const [holding, setHolding] = useState(false);
   const [elapsed, setElapsed] = useState(0);
   const [myTipTotal, setMyTipTotal] = useState<number | null>(null);
@@ -145,6 +147,7 @@ export function HeartBitTipButton({
   const startTimeRef = useRef<number | null>(null);
   const tickRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const holdingRef = useRef(false);
+  const inventoryLoadedAddressRef = useRef<string | null>(null);
 
   const videoHash = videoIpfsHash || `playback:${videoId}`;
 
@@ -160,15 +163,12 @@ export function HeartBitTipButton({
 
   const overfillPulsing = holding && elapsed > FILL_SECONDS;
 
-  const cachedUsdcBalance = useMemo(
-    () => parseFloat(balances.USDC || "0") || 0,
-    [balances.USDC]
-  );
-
   useEffect(() => {
-    if (!address) return;
-    void fetchBalances();
-  }, [address, fetchBalances]);
+    setCachedUsdcBalance(null);
+    setStickers([]);
+    setSelected(null);
+    inventoryLoadedAddressRef.current = null;
+  }, [address]);
 
   const readUsdcBalance = useCallback(async (): Promise<number> => {
     if (!address) return 0;
@@ -177,10 +177,12 @@ export function HeartBitTipButton({
         token: USDC_TOKEN_ADDRESSES.base as Address,
         owner: address as Address,
       });
-      return Number(formatUnits(raw, USDC_TOKEN_DECIMALS));
+      const parsed = Number(formatUnits(raw, USDC_TOKEN_DECIMALS));
+      setCachedUsdcBalance(parsed);
+      return parsed;
     } catch (err) {
       logger.debug("USDC balance read failed, using cache:", err);
-      return cachedUsdcBalance;
+      return cachedUsdcBalance ?? 0;
     }
   }, [address, cachedUsdcBalance]);
 
@@ -189,6 +191,7 @@ export function HeartBitTipButton({
       setStickers([]);
       return;
     }
+    setLoadingInventory(true);
     try {
       const res = await fetch("/api/stickers/list");
       if (!res.ok) {
@@ -209,6 +212,7 @@ export function HeartBitTipButton({
           "0x0000000000000000000000000000000000000000"
       ) {
         setStickers([]);
+        inventoryLoadedAddressRef.current = address;
         return;
       }
 
@@ -235,14 +239,13 @@ export function HeartBitTipButton({
 
       setStickers(owned);
       setSelected((prev) => prev ?? owned[0] ?? null);
+      inventoryLoadedAddressRef.current = address;
     } catch (err) {
       logger.debug("sticker inventory load failed:", err);
+    } finally {
+      setLoadingInventory(false);
     }
   }, [address]);
-
-  useEffect(() => {
-    void loadInventory();
-  }, [loadInventory]);
 
   const loadTipHistory = useCallback(async () => {
     if (!address) return;
@@ -294,13 +297,26 @@ export function HeartBitTipButton({
     setElapsed(0);
   }, [stopTimer]);
 
+  const openAddFundsModal = useCallback(() => {
+    window.dispatchEvent(
+      new CustomEvent("crtv:open-account-action", {
+        detail: { action: "buy" },
+      }),
+    );
+  }, []);
+
   const onPointerDown = useCallback(
     (e: ReactPointerEvent<HTMLButtonElement>) => {
       if (!address || isTipping) return;
 
-      // Fast path from cache; live check runs on release before sending.
-      if (cachedUsdcBalance > 0 && cachedUsdcBalance < MIN_TIP_USDC) {
-        toast.message("Add USDC to tip — need at least $0.01");
+      // Fast path from cache once a USDC read has occurred in this session; live check runs on release.
+      if (cachedUsdcBalance !== null && cachedUsdcBalance < MIN_TIP_USDC) {
+        toast.message("Add USDC to tip — need at least $0.01", {
+          action: {
+            label: "Add Funds",
+            onClick: openAddFundsModal,
+          },
+        });
         return;
       }
 
@@ -320,7 +336,7 @@ export function HeartBitTipButton({
         pulseHaptic();
       }, 1000);
     },
-    [address, isTipping, cachedUsdcBalance]
+    [address, isTipping, cachedUsdcBalance, openAddFundsModal]
   );
 
   const onPointerUp = useCallback(
@@ -357,7 +373,15 @@ export function HeartBitTipButton({
         toast.message(
           liveUsdc < MIN_TIP_USDC
             ? "Add USDC to tip — need at least $0.01"
-            : `Not enough USDC for $${usdcAmount.toFixed(2)} tip`
+            : `Not enough USDC for $${usdcAmount.toFixed(2)} tip`,
+          liveUsdc < MIN_TIP_USDC
+            ? {
+                action: {
+                  label: "Add Funds",
+                  onClick: openAddFundsModal,
+                },
+              }
+            : undefined,
         );
         setElapsed(0);
         return;
@@ -368,6 +392,7 @@ export function HeartBitTipButton({
         selected?.ipfs_hash ?? null
       );
 
+      let tipSucceeded = false;
       try {
         const mintEnd = start + seconds;
         const [tipResult] = await Promise.all([
@@ -382,6 +407,7 @@ export function HeartBitTipButton({
             return null;
           }),
         ]);
+        tipSucceeded = Boolean(tipResult);
 
         const authHeaders = await getAuthHeaders();
         const tipRecordRes = await fetch("/api/stickers/tips", {
@@ -438,7 +464,9 @@ export function HeartBitTipButton({
         toast.error(err instanceof Error ? err.message : "Tip failed");
       } finally {
         setElapsed(0);
-        void fetchBalances();
+        if (tipSucceeded) {
+          void readUsdcBalance();
+        }
       }
     },
     [
@@ -452,7 +480,7 @@ export function HeartBitTipButton({
       videoId,
       getAuthHeaders,
       readUsdcBalance,
-      fetchBalances,
+      openAddFundsModal,
       onTipSuccess,
     ]
   );
@@ -476,7 +504,18 @@ export function HeartBitTipButton({
   return (
     <div className={cn("relative flex items-center gap-2", className)}>
       {showStickerPicker && (
-      <DropdownMenu>
+      <DropdownMenu
+        onOpenChange={(isOpen) => {
+          if (
+            isOpen &&
+            address &&
+            inventoryLoadedAddressRef.current !== address &&
+            !loadingInventory
+          ) {
+            void loadInventory();
+          }
+        }}
+      >
         <DropdownMenuTrigger asChild>
           <Button type="button" variant="outline" size="sm" className="gap-1">
             {selected ? (
@@ -500,7 +539,11 @@ export function HeartBitTipButton({
           </Button>
         </DropdownMenuTrigger>
         <DropdownMenuContent align="start" className="w-64 max-h-56 overflow-y-auto">
-          {stickers.length === 0 ? (
+          {loadingInventory ? (
+            <div className="px-2 py-3 text-xs text-muted-foreground">
+              Loading stickers…
+            </div>
+          ) : stickers.length === 0 ? (
             <div className="px-2 py-3 text-xs text-muted-foreground space-y-1">
               <p>No campaign stickers in this wallet.</p>
               <p>Tip without a sticker, or claim one to attach.</p>

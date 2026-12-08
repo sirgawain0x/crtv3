@@ -935,6 +935,7 @@ export const AccountDropdown = forwardRef<AccountDropdownHandle>(
               prefillEmail={user?.email}
               onSuccess={() => {
                 setBalanceRefreshKey((key) => key + 1);
+                window.dispatchEvent(new Event("crtv:wallet-funded"));
                 setTimeout(() => setIsDialogOpen(false), 1500);
               }}
               onClose={() => setIsDialogOpen(false)}
