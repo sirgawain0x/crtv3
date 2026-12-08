@@ -217,6 +217,8 @@ export default function VideoDetails({
   const [playbackSources, setPlaybackSources] = useState<Src[] | null>(null);
   const [sourcesLoading, setSourcesLoading] = useState(true);
   const [sourcesError, setSourcesError] = useState<string | null>(null);
+  const playbackRequestRef = useRef<AbortController | null>(null);
+  const playbackReadyRef = useRef(false);
   const [conditionalProps, setConditionalProps] = useState<any>({});
   const [dbStatus, setDbStatus] = useState<"draft" | "published" | "minted" | "archived" | null>(null);
   const [thumbnailUrl, setThumbnailUrl] = useState<string | null>(null);
@@ -380,7 +382,25 @@ export default function VideoDetails({
     };
   }, [isConnected, asset?.playbackId, playbackSources, queryClient]);
 
+  useEffect(() => () => playbackRequestRef.current?.abort(), []);
+
+  // Do not leave a VOD spinner mounted indefinitely if the SDK never supplies media.
+  useEffect(() => {
+    if (!isConnected || !playbackSources?.length) return;
+    const timer = setTimeout(() => {
+      const video = containerRef.current?.querySelector("video");
+      if (playbackReadyRef.current || (video && video.readyState >= HTMLMediaElement.HAVE_CURRENT_DATA)) return;
+      setSourcesError("Video playback did not start. Please retry to request a fresh playback session.");
+      setPlaybackSources(null);
+    }, 45_000);
+    return () => clearTimeout(timer);
+  }, [isConnected, playbackSources]);
+
   const loadPlaybackSources = useCallback(async (verifyWallet = false) => {
+    playbackRequestRef.current?.abort();
+    const controller = new AbortController();
+    playbackRequestRef.current = controller;
+    playbackReadyRef.current = false;
     if (!asset?.playbackId) {
       setSourcesLoading(false);
       setSourcesError("No playback ID available.");
@@ -394,8 +414,10 @@ export default function VideoDetails({
 
     try {
       const authHeaders = verifyWallet ? await getAuthHeaders() : getCachedAuthHeaders();
-      const sources = await getDetailPlaybackSource(asset.playbackId, { authHeaders: authHeaders ?? undefined,
+      if (controller.signal.aborted) return;
+      const sources = await getDetailPlaybackSource(asset.playbackId, { signal: controller.signal, authHeaders: authHeaders ?? undefined,
         companionAddress: user?.address });
+      if (controller.signal.aborted) return;
       if (!sources?.length) {
         setSourcesError("Unable to load playback sources.");
         setPlaybackSources(null);
@@ -403,10 +425,11 @@ export default function VideoDetails({
         setPlaybackSources(sources);
       }
     } catch {
+      if (controller.signal.aborted) return;
       setSourcesError("Unable to load playback sources.");
       setPlaybackSources(null);
     } finally {
-      setSourcesLoading(false);
+      if (!controller.signal.aborted) setSourcesLoading(false);
     }
   }, [asset?.playbackId, getAuthHeaders, getCachedAuthHeaders, user?.address]);
 
@@ -817,6 +840,8 @@ export default function VideoDetails({
                     className="h-full w-full"
                     poster={thumbnailUrl || undefined}
                     onTimeUpdate={handleShoppableTimeUpdate}
+                    onLoadedData={() => { playbackReadyRef.current = true; }}
+                    onPlaying={() => { playbackReadyRef.current = true; }}
                   />
                   <CreativeBrandOverlay />
                   {shoppableCampaignId && shoppableAnnotations.length > 0 ? (
@@ -838,40 +863,38 @@ export default function VideoDetails({
 
                   <Player.ErrorIndicator
                     matcher="all"
-                    className="absolute inset-0 flex select-none flex-col items-center justify-center gap-4 bg-black/40 
+                    className="absolute inset-0 z-40 flex select-none flex-col items-center justify-center gap-4 bg-black/40 
                     text-center backdrop-blur-lg duration-1000 data-[visible=true]:animate-in 
                     data-[visible=false]:animate-out data-[visible=false]:fade-out-0 
                     data-[visible=true]:fade-in-0"
                   >
-                    <div className="absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2">
-                      <LoadingIcon className="h-8 w-8 animate-spin" />
-                    </div>
-                    <PlayerLoading />
+                    <p className="text-lg font-semibold text-white">Unable to play this video</p>
+                    <p className="px-4 text-sm text-gray-100">The stream could not be loaded. Please try again.</p>
+                    <Button type="button" variant="outline" onClick={() => void loadPlaybackSources()}>Retry playback</Button>
                   </Player.ErrorIndicator>
 
                   <Player.ErrorIndicator
                     matcher="offline"
-                    className="absolute inset-0 flex select-none flex-col items-center justify-center 
+                    className="absolute inset-0 z-50 flex select-none flex-col items-center justify-center 
                     gap-4 bg-black/40 text-center backdrop-blur-lg duration-1000 animate-in fade-in-0 
                     data-[visible=true]:animate-in data-[visible=false]:animate-out data-[visible=false]:fade-out-0 data-[visible=true]:fade-in-0"
                   >
                     <div className="flex flex-col gap-5">
                       <div className="flex flex-col gap-1">
                         <div className="text-lg font-bold sm:text-2xl">
-                          Stream is offline
+                          Video temporarily unavailable
                         </div>
                         <div className="text-xs text-gray-100 sm:text-sm">
-                          Playback will start automatically once the stream has
-                          started
+                          The stream could not be opened. Please retry.
                         </div>
                       </div>
-                      <LoadingIcon className="mx-auto h-6 w-6 animate-spin md:h-8 md:w-8" />
+                      <Button type="button" variant="outline" onClick={() => void loadPlaybackSources()}>Retry playback</Button>
                     </div>
                   </Player.ErrorIndicator>
 
                   <Player.ErrorIndicator
                     matcher="access-control"
-                    className="absolute inset-0 flex select-none flex-col items-center 
+                    className="absolute inset-0 z-50 flex select-none flex-col items-center 
                     justify-center gap-4 bg-black/40 text-center backdrop-blur-lg duration-1000 
                     data-[visible=true]:animate-in data-[visible=false]:animate-out data-[visible=false]:fade-out-0 data-[visible=true]:fade-in-0"
                   >
@@ -885,7 +908,7 @@ export default function VideoDetails({
                           this content
                         </div>
                       </div>
-                      <LoadingIcon className="mx-auto h-6 w-6 animate-spin md:h-8 md:w-8" />
+                      {walletAuthReady && <Button type="button" onClick={() => void loadPlaybackSources(true)}>Verify wallet access</Button>}
                     </div>
                   </Player.ErrorIndicator>
 
