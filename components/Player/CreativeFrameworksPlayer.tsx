@@ -12,6 +12,7 @@ import type {
   PlayerState,
   PlayerStateContext,
 } from "@livepeer-frameworks/player-react";
+import { Loader2, Play } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 
@@ -78,8 +79,14 @@ export function CreativeFrameworksPlayer({
 }: CreativeFrameworksPlayerProps) {
   const containerRef = useRef<HTMLDivElement>(null);
   const controllerRef = useRef<PlayerController | null>(null);
+  const videoElementRef = useRef<HTMLVideoElement | null>(null);
+  const playDispatchedForAttemptRef = useRef(false);
   const [playerState, setPlayerState] = useState<PlayerState>("booting");
   const [errorDetail, setErrorDetail] = useState<string | null>(null);
+  const [hasStarted, setHasStarted] = useState(false);
+  const [hasEnded, setHasEnded] = useState(false);
+  const [playRequested, setPlayRequested] = useState(false);
+  const [videoReady, setVideoReady] = useState(false);
 
   const resolvedMode: PlaybackMode =
     playbackMode ?? (contentType === "vod" || contentType === "clip" ? "quality" : "auto");
@@ -182,7 +189,13 @@ export function CreativeFrameworksPlayer({
   const handleStateChange = useCallback(
     (nextState: PlayerState, context?: PlayerStateContext) => {
       setPlayerState(nextState);
+      if (nextState === "playing") {
+        setHasStarted(true);
+        setHasEnded(false);
+        setPlayRequested(false);
+      }
       if (ERROR_STATES.has(nextState)) {
+        setPlayRequested(false);
         setErrorDetail(
           context?.error ??
             context?.reason ??
@@ -196,8 +209,56 @@ export function CreativeFrameworksPlayer({
     [onStateChange],
   );
 
+  const attemptPlay = useCallback(() => {
+    const controller = controllerRef.current;
+    if (controller?.play) {
+      void Promise.resolve(controller.play()).catch(() => {});
+      return true;
+    }
+    const video = videoElementRef.current;
+    if (video?.play) {
+      void Promise.resolve(video.play()).catch(() => {});
+      return true;
+    }
+    return false;
+  }, []);
+
+  const handleCenterPlayClick = useCallback(() => {
+    setPlayRequested(true);
+    setHasEnded(false);
+    if (videoReady || playerState === "paused" || playerState === "ended") {
+      playDispatchedForAttemptRef.current = attemptPlay();
+    } else {
+      playDispatchedForAttemptRef.current = false;
+    }
+  }, [attemptPlay, playerState, videoReady]);
+
+  useEffect(() => {
+    playDispatchedForAttemptRef.current = false;
+    setHasStarted(false);
+    setHasEnded(false);
+    setPlayRequested(false);
+    setVideoReady(Boolean(videoElementRef.current));
+  }, [contentId, viewerJwt]);
+
+  useEffect(() => {
+    if (!playRequested || (hasStarted && !hasEnded) || ERROR_STATES.has(playerState)) {
+      playDispatchedForAttemptRef.current = false;
+      return;
+    }
+    if (
+      !playDispatchedForAttemptRef.current &&
+      (videoReady || playerState === "paused" || playerState === "ended")
+    ) {
+      playDispatchedForAttemptRef.current = attemptPlay();
+    }
+  }, [playRequested, hasStarted, hasEnded, playerState, videoReady, attemptPlay]);
+
   const handleRetry = useCallback(() => {
     setErrorDetail(null);
+    setPlayRequested(false);
+    setHasStarted(false);
+    setHasEnded(false);
     if (onRetry) {
       onRetry();
       return;
@@ -212,7 +273,15 @@ export function CreativeFrameworksPlayer({
     let attachedVideo: HTMLVideoElement | null = null;
 
     const handleVideoPlay = () => {
+      setHasStarted(true);
+      setHasEnded(false);
+      setPlayRequested(false);
       onPlay?.();
+    };
+
+    const handleVideoEnded = () => {
+      setHasEnded(true);
+      setPlayRequested(false);
     };
 
     const handleVideoTimeUpdate = (event: Event) => {
@@ -225,12 +294,16 @@ export function CreativeFrameworksPlayer({
       if (attachedVideo) {
         attachedVideo.removeEventListener("play", handleVideoPlay);
         attachedVideo.removeEventListener("timeupdate", handleVideoTimeUpdate);
+        attachedVideo.removeEventListener("ended", handleVideoEnded);
       }
       attachedVideo = video;
+      videoElementRef.current = video;
+      setVideoReady(Boolean(video));
       onVideoElementChange?.(video);
       if (video) {
         video.addEventListener("play", handleVideoPlay);
         video.addEventListener("timeupdate", handleVideoTimeUpdate);
+        video.addEventListener("ended", handleVideoEnded);
       }
     };
 
@@ -276,6 +349,23 @@ export function CreativeFrameworksPlayer({
       />
 
       {overlayChildren}
+
+      {!autoplay && (!hasStarted || hasEnded) && !hasFatalState ? (
+        <div className="pointer-events-none absolute inset-x-0 top-0 bottom-14 z-20 flex items-center justify-center">
+          <button
+            type="button"
+            onClick={handleCenterPlayClick}
+            aria-label={hasEnded ? "Replay video" : "Play video"}
+            className="pointer-events-auto flex h-16 w-16 items-center justify-center rounded-full bg-black/70 text-white shadow-2xl ring-1 ring-white/25 backdrop-blur-sm transition-transform hover:scale-105 hover:bg-black/85 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white sm:h-20 sm:w-20"
+          >
+            {playRequested && (!hasStarted || hasEnded) ? (
+              <Loader2 className="h-8 w-8 animate-spin" aria-hidden />
+            ) : (
+              <Play className="ml-1 h-8 w-8 fill-current" aria-hidden />
+            )}
+          </button>
+        </div>
+      ) : null}
 
       {hasFatalState ? (
         <div

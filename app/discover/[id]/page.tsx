@@ -18,7 +18,7 @@ import { Metadata } from "next";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import Link from "next/link";
-import { Suspense } from "react";
+import { cache, Suspense } from "react";
 import { VideoShareButton } from "@/components/Videos/VideoShareButton";
 import { VideoHeartBitSection } from "@/components/heartbit/VideoHeartBitSection";
 import { BuyIPButton } from "@/components/Videos/BuyIPButton";
@@ -32,11 +32,19 @@ import { ActivePredictionsStripServer } from "./ActivePredictionsStripServer";
 import { NewsletterSignupStrip } from "@/components/dear-creative/NewsletterSignupStrip";
 import { logger } from '@/lib/utils/logger';
 import { resolveVideoProviderId } from "@/lib/video-provider/config";
+import { isMeTokenGateActive } from "@/lib/utils/metoken-access";
+import { convertFailingGateway } from "@/lib/utils/image-gateway";
+import { createServiceClient } from "@/lib/sdk/supabase/service";
+import { signAuthorizedFrameworksPlaybackToken } from "@/lib/video-provider/frameworks/playback";
+import { resolveFrameworksPlaybackAlias } from "@/lib/video-provider/frameworks/playback-alias";
+import type { FrameworksPlaybackSession } from "@/lib/video-provider/frameworks/playback-session";
 import {
   getSiteOrigin,
   getVideoOgImageUrl,
   DEFAULT_VIDEO_OG_IMAGE_ALT,
 } from "@/lib/utils/og-image";
+
+export const dynamic = "force-dynamic";
 
 type VideoDetailsPageProps = {
   params: Promise<{
@@ -57,7 +65,62 @@ function assetFromVideoRow(
   } as Asset;
 }
 
-async function loadVideoPageData(id: string): Promise<{
+const VALID_DB_STATUSES = ["draft", "published", "minted", "archived"] as const;
+type DbStatus = (typeof VALID_DB_STATUSES)[number];
+
+function parseDbStatus(status: string | null | undefined): DbStatus | null {
+  return status && (VALID_DB_STATUSES as readonly string[]).includes(status)
+    ? (status as DbStatus)
+    : null;
+}
+
+async function resolveInitialPublicFrameworksSession(
+  videoAsset: NonNullable<VideoAssetRow>,
+): Promise<FrameworksPlaybackSession | null> {
+  if (resolveVideoProviderId() !== "frameworks") return null;
+  const rawPlaybackId = videoAsset.playback_id?.trim();
+  if (!rawPlaybackId) return null;
+  if (!videoAsset.status || !["published", "minted"].includes(videoAsset.status)) {
+    return null;
+  }
+  if (isMeTokenGateActive(videoAsset.requires_metoken, videoAsset.metoken_price)) {
+    return null;
+  }
+
+  try {
+    const canonicalPlaybackId = await resolveFrameworksPlaybackAlias(rawPlaybackId);
+    const { data: accessRow, error } = await createServiceClient()
+      .from("frameworks_vod_access")
+      .select("status, requires_metoken, metoken_price")
+      .eq("playback_id", canonicalPlaybackId)
+      .maybeSingle();
+
+    if (
+      error ||
+      !accessRow ||
+      !["published", "minted"].includes(accessRow.status ?? "") ||
+      isMeTokenGateActive(accessRow.requires_metoken, accessRow.metoken_price)
+    ) {
+      return null;
+    }
+
+    const token = signAuthorizedFrameworksPlaybackToken({
+      playbackId: canonicalPlaybackId,
+      subject: "anonymous",
+      expiresInSeconds: 3600,
+    });
+    if (!token) return null;
+
+    return {
+      contentId: canonicalPlaybackId,
+      viewerJwt: token,
+    };
+  } catch {
+    return null;
+  }
+}
+
+const loadVideoPageData = cache(async function loadVideoPageData(id: string): Promise<{
   assetData: Asset | null;
   videoAsset: VideoAssetRow | null;
 }> {
@@ -95,7 +158,7 @@ async function loadVideoPageData(id: string): Promise<{
   }
 
   return { assetData, videoAsset };
-}
+});
 
 export default async function VideoDetailsPage({
   params,
@@ -108,6 +171,12 @@ export default async function VideoDetailsPage({
   }
 
   const creatorAddress = videoAsset?.creator_id || null;
+  const initialFrameworksSession =
+    await resolveInitialPublicFrameworksSession(videoAsset);
+  const initialThumbnailUrl = videoAsset.thumbnail_url?.trim()
+    ? convertFailingGateway(videoAsset.thumbnail_url)
+    : null;
+  const initialDbStatus = parseDbStatus(videoAsset.status);
 
   return (
     <div className="container max-w-7xl mx-auto px-4">
@@ -160,6 +229,9 @@ export default async function VideoDetailsPage({
               storyLicenseTermsId={videoAsset?.story_license_terms_id ?? null}
               contractAddress={videoAsset?.contract_address ?? null}
               tokenId={videoAsset?.token_id ?? null}
+              initialFrameworksSession={initialFrameworksSession}
+              initialThumbnailUrl={initialThumbnailUrl}
+              initialDbStatus={initialDbStatus}
             />
             <div className="mt-4">
               <NewsletterSignupStrip variant="compact" />

@@ -1,6 +1,5 @@
 import React, { Suspense } from "react";
 import type { Metadata } from "next";
-import Image from "next/image";
 import {
   Breadcrumb,
   BreadcrumbItem,
@@ -11,6 +10,7 @@ import {
 } from "@/components/ui/breadcrumb";
 import Link from "next/link";
 import { Slash } from "lucide-react";
+import { PredictionBanner } from "@/components/predictions/PredictionBanner";
 import { PredictionList } from "@/components/predictions/PredictionList";
 import { PredictionListSkeleton } from "@/components/predictions/PredictionListSkeleton";
 
@@ -42,15 +42,7 @@ export const metadata: Metadata = {
 export default function PredictPage() {
   return (
     <div className="min-h-screen px-2 sm:px-6 py-6 overflow-x-hidden">
-      <div className="relative w-full h-44 mb-8 overflow-hidden rounded-lg">
-        <Image
-          src="/images/prediction_banner.svg"
-          alt="The best way to predict the future is to create it."
-          fill
-          style={{ objectFit: "cover" }}
-          priority
-        />
-      </div>
+      <PredictionBanner />
       <div className="my-5 p-4">
         <Breadcrumb>
           <BreadcrumbList>

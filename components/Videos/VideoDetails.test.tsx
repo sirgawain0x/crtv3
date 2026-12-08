@@ -455,4 +455,41 @@ describe("VideoDetails native FrameWorks player migration", () => {
         ?.getAttribute("data-viewer-jwt"),
     ).toBe("connected-viewer-jwt");
   });
+
+  it("hydrates SSR-pre-signed FrameWorks session and thumbnail immediately with zero client sign-jwt waterfall", async () => {
+    mockUseUser.mockReturnValue(null);
+
+    await renderVideoDetails({
+      requiresMeToken: false,
+      initialFrameworksSession: {
+        contentId: "Mxeb7ZTszj45ebci",
+        viewerJwt: "ssr-viewer-jwt",
+      },
+      initialThumbnailUrl: "https://cdn.example/ssr-thumb.jpg",
+      initialDbStatus: "published",
+    });
+
+    expect(mockFetchFrameworksSession).not.toHaveBeenCalled();
+    expect(mockFetchVideoAssetByPlaybackId).not.toHaveBeenCalled();
+
+    const player = container.querySelector('[data-testid="discover-frameworks-player"]');
+    expect(player).not.toBeNull();
+    expect(player?.getAttribute("data-viewer-jwt")).toBe("ssr-viewer-jwt");
+    expect(player?.getAttribute("data-thumbnail-url")).toBe(
+      "https://cdn.example/ssr-thumb.jpg",
+    );
+
+    // Explicit retry still requests a fresh client session
+    mockFetchFrameworksSession.mockResolvedValueOnce({
+      contentId: "Mxeb7ZTszj45ebci",
+      viewerJwt: "fresh-retry-jwt",
+    });
+    await clickButton("Trigger Retry");
+    expect(mockFetchFrameworksSession).toHaveBeenCalledTimes(1);
+    expect(
+      container
+        .querySelector('[data-testid="discover-frameworks-player"]')
+        ?.getAttribute("data-viewer-jwt"),
+    ).toBe("fresh-retry-jwt");
+  });
 });

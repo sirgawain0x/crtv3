@@ -214,6 +214,12 @@ type VideoDetailsProps = {
   /** Optional: NFT contract and token ID for Story/IP links. */
   contractAddress?: string | null;
   tokenId?: string | null;
+  /** Optional SSR-pre-signed public FrameWorks session to avoid client sign-jwt waterfall. */
+  initialFrameworksSession?: FrameworksPlaybackSession | null;
+  /** Optional SSR-resolved poster thumbnail URL. */
+  initialThumbnailUrl?: string | null;
+  /** Optional SSR-resolved video status badge. */
+  initialDbStatus?: "draft" | "published" | "minted" | "archived" | null;
 };
 
 export default function VideoDetails({
@@ -230,22 +236,46 @@ export default function VideoDetails({
   storyLicenseTermsId,
   contractAddress,
   tokenId,
+  initialFrameworksSession = null,
+  initialThumbnailUrl = null,
+  initialDbStatus = null,
 }: VideoDetailsProps) {
   const isVideoAdmin = useIsVideoAdmin();
   const { getAuthHeaders, getCachedAuthHeaders, isReady: walletAuthReady } = useWalletAuth();
+  const useFrameworksPlayer =
+    videoProvider === "frameworks" ||
+    (!videoProvider && isFrameworksPlaybackUrl(asset?.playbackUrl));
+  const isTokenGated = isMeTokenGateActive(requiresMeToken, meTokenPrice);
+  const hasInitialFrameworksSession = Boolean(
+    useFrameworksPlayer &&
+      !isTokenGated &&
+      initialFrameworksSession?.contentId &&
+      initialFrameworksSession?.viewerJwt,
+  );
   const [playbackSources, setPlaybackSources] = useState<Src[] | null>(null);
   const [frameworksSession, setFrameworksSession] =
-    useState<FrameworksPlaybackSession | null>(null);
-  const [sourcesLoading, setSourcesLoading] = useState(true);
+    useState<FrameworksPlaybackSession | null>(() =>
+      hasInitialFrameworksSession ? initialFrameworksSession : null,
+    );
+  const [sourcesLoading, setSourcesLoading] = useState(
+    () => !hasInitialFrameworksSession,
+  );
   const [sourcesError, setSourcesError] = useState<string | null>(null);
   const [authRequired, setAuthRequired] = useState(false);
   const [currentTime, setCurrentTime] = useState(0);
   const [conditionalProps, setConditionalProps] = useState<any>({});
-  const [dbStatus, setDbStatus] = useState<"draft" | "published" | "minted" | "archived" | null>(null);
-  const [thumbnailUrl, setThumbnailUrl] = useState<string | null>(null);
+  const [dbStatus, setDbStatus] = useState<
+    "draft" | "published" | "minted" | "archived" | null
+  >(() => initialDbStatus ?? null);
+  const [thumbnailUrl, setThumbnailUrl] = useState<string | null>(
+    () => initialThumbnailUrl ?? null,
+  );
 
   const containerRef = useRef<HTMLDivElement>(null);
   const playbackRequestRef = useRef<AbortController | null>(null);
+  const hydratedInitialPlaybackIdRef = useRef<string | null>(
+    hasInitialFrameworksSession ? (asset?.playbackId ?? null) : null,
+  );
   const incrementedPlaybackIdsRef = useRef<Set<string>>(new Set());
   const incrementingRef = useRef(false);
   const queryClient = useQueryClient();
@@ -263,10 +293,6 @@ export default function VideoDetails({
   userAddressRef.current = user?.address;
   getAuthHeadersRef.current = getAuthHeaders;
   getCachedAuthHeadersRef.current = getCachedAuthHeaders;
-  const useFrameworksPlayer =
-    videoProvider === "frameworks" ||
-    (!videoProvider && isFrameworksPlaybackUrl(asset?.playbackUrl));
-  const isTokenGated = isMeTokenGateActive(requiresMeToken, meTokenPrice);
   const gatedWalletKey = isTokenGated
     ? isConnected
       ? user?.address ?? "connected"
@@ -548,6 +574,7 @@ export default function VideoDetails({
 
   useEffect(() => {
     if (isTokenGated && gatedWalletKey === "disconnected") {
+      hydratedInitialPlaybackIdRef.current = null;
       playbackRequestRef.current?.abort();
       setPlaybackSources(null);
       setFrameworksSession(null);
@@ -557,11 +584,21 @@ export default function VideoDetails({
       return;
     }
 
+    if (
+      !isTokenGated &&
+      useFrameworksPlayer &&
+      hydratedInitialPlaybackIdRef.current &&
+      hydratedInitialPlaybackIdRef.current === asset?.playbackId
+    ) {
+      hydratedInitialPlaybackIdRef.current = null;
+      return;
+    }
+
     void loadPlaybackSources();
     return () => {
       playbackRequestRef.current?.abort();
     };
-  }, [isTokenGated, gatedWalletKey, loadPlaybackSources]);
+  }, [isTokenGated, gatedWalletKey, useFrameworksPlayer, asset?.playbackId, loadPlaybackSources]);
 
   const prevConnectedForAuthRetryRef = useRef(isConnected);
   const prevAddressForAuthRetryRef = useRef(user?.address);
@@ -627,11 +664,15 @@ export default function VideoDetails({
         setThumbnailUrl("/Creative_TV.png");
       }
     };
-    fetchDbStatus();
-    // Wrap in try-catch to prevent unhandled promise rejection
-    fetchThumbnail().catch(() => {
-      // Silently handle - thumbnail is optional
-    });
+    if (!initialDbStatus) {
+      void fetchDbStatus();
+    }
+    if (!initialThumbnailUrl) {
+      // Wrap in try-catch to prevent unhandled promise rejection
+      fetchThumbnail().catch(() => {
+        // Silently handle - thumbnail is optional
+      });
+    }
     const conProps: Record<string, unknown> = {
       ...(asset.playbackPolicy && {
         accessKey: generateAccessKey(
@@ -648,7 +689,7 @@ export default function VideoDetails({
         return prev;
       return conProps;
     });
-  }, [account, asset]);
+  }, [account, asset, initialDbStatus, initialThumbnailUrl]);
 
   const Seek = forwardRef<HTMLButtonElement, Player.SeekProps>(
     ({ children, ...props }, forwardedRef) => (

@@ -269,8 +269,8 @@ const VideoCard: React.FC<VideoCardProps> = ({
   };
 
   return (
-    <div className="w-full" ref={cardRef}>
-      <Card key={asset?.id} className={cn("w-full overflow-hidden")}>
+    <div className="h-full w-full" ref={cardRef}>
+      <Card key={asset?.id} className={cn("flex h-full w-full flex-col overflow-hidden")}>
         <div className="mx-auto flex-1 flex-wrap">
           <CardHeader>
             <Link
@@ -321,8 +321,8 @@ const VideoCard: React.FC<VideoCardProps> = ({
             }}
           />
         </Link>
-        <CardContent>
-          <div className="my-2 flex items-center justify-between">
+        <CardContent className="flex-1">
+          <div className="my-2 flex min-h-5 items-center justify-between">
             <div className="flex items-center gap-2">
               {isVideoAdmin && (
                 <>
