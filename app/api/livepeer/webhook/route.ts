@@ -1,6 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
 import {
-  extractAssetFromWebhook,
   extractAssetIdFromWebhook,
   extractStreamIdFromWebhook,
   type LivepeerWebhookPayload,
@@ -41,20 +40,24 @@ async function handleLivepeerWebhook(
 
   try {
     if (event === "asset.ready") {
-      let asset = extractAssetFromWebhook(payload);
-      if (!asset?.id) {
-        const assetId = extractAssetIdFromWebhook(payload);
-        if (assetId) {
-          asset = (await getLivepeerAsset(assetId)) ?? undefined;
-        }
-      }
-      if (asset?.id) {
-        const result = await persistRecordingAsset(asset, { streamId });
-        if (result.outcome === "skipped") {
-          serverLogger.warn("asset.ready recording was not cataloged", {
-            assetId: asset.id,
+      const assetId = extractAssetIdFromWebhook(payload);
+      if (assetId) {
+        const asset = await getLivepeerAsset(assetId);
+        if (asset?.id) {
+          const result = await persistRecordingAsset(asset, {
+            provenance: "livepeer-studio",
+          });
+          if (result.outcome === "skipped") {
+            serverLogger.warn("asset.ready recording was not cataloged", {
+              assetId: asset.id,
+              streamId,
+              reason: result.reason,
+            });
+          }
+        } else {
+          serverLogger.warn("asset.ready: Studio asset not available for refetch", {
+            assetId,
             streamId,
-            reason: result.reason,
           });
         }
       }

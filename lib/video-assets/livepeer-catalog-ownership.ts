@@ -13,6 +13,7 @@ import {
   LivepeerCatalogAssetNotFoundError,
   LivepeerCatalogForbiddenError,
 } from "@/lib/video-assets/catalog-errors";
+import type { RecordingCatalogProvenance } from "@/lib/video-assets/recording-catalog-provenance";
 
 function readCreatorAddress(asset: AssetSummary & { creatorId?: CreatorIdRef }): string | null {
   const value = asset.creatorId?.value;
@@ -277,6 +278,7 @@ export async function verifyLivepeerRecordingForCatalog(
   asset: AssetSummary,
   expectedCreatorId: string,
   parentStreamId: string,
+  provenance: RecordingCatalogProvenance = "livepeer-studio",
 ): Promise<AssetSummary & { playbackId: string }> {
   if (!asset.id || !asset.playbackId) {
     throw new LivepeerCatalogForbiddenError("Recording asset identity incomplete");
@@ -286,7 +288,10 @@ export async function verifyLivepeerRecordingForCatalog(
     throw new LivepeerCatalogForbiddenError("Asset is not a stream recording");
   }
 
-  if (recordingUsesStreamIdProvenance(asset)) {
+  if (
+    provenance === "frameworks-provider" &&
+    recordingUsesStreamIdProvenance(asset)
+  ) {
     const recordingStreamId = readRecordingStreamId(asset)!;
     if (recordingStreamId !== parentStreamId) {
       throw new LivepeerCatalogForbiddenError(

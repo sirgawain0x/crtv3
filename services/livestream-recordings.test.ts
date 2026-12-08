@@ -65,7 +65,9 @@ describe("persistRecordingAsset", () => {
   it("resolves parent stream without webhook hint and returns persisted", async () => {
     const result = await persistRecordingAsset(recording);
     expect(result).toEqual({ outcome: "persisted", row: { id: 1 } });
-    expect(mocks.resolveParent).toHaveBeenCalledWith(recording, undefined);
+    expect(mocks.resolveParent).toHaveBeenCalledWith(recording, {
+      provenance: "livepeer-studio",
+    });
   });
 
   it("returns explicit skipped outcome when parent stream cannot be resolved", async () => {

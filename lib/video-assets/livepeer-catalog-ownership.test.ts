@@ -234,7 +234,7 @@ describe("verifyLivepeerRecordingForCatalog", () => {
     ).rejects.toBeInstanceOf(LivepeerCatalogForbiddenError);
   });
 
-  it("accepts FrameWorks-shaped recordings with streamId and no sessionId", async () => {
+  it("accepts server-fetched FrameWorks recordings with streamId provenance", async () => {
     mocks.providerId.mockReturnValue("livepeer");
     await expect(
       verifyLivepeerRecordingForCatalog(
@@ -245,9 +245,25 @@ describe("verifyLivepeerRecordingForCatalog", () => {
         },
         owner,
         streamUuid,
+        "frameworks-provider",
       ),
     ).resolves.toMatchObject({ playbackId: "rec-play" });
     expect(mocks.getSession).not.toHaveBeenCalled();
+  });
+
+  it("rejects streamId-only recordings for livepeer-studio provenance", async () => {
+    await expect(
+      verifyLivepeerRecordingForCatalog(
+        {
+          id: "rec-fw",
+          playbackId: "rec-play",
+          source: { type: "recording", streamId: streamUuid },
+        },
+        owner,
+        streamUuid,
+        "livepeer-studio",
+      ),
+    ).rejects.toBeInstanceOf(LivepeerCatalogForbiddenError);
   });
 
   it("proves clip session via GET session parentId without record filter", async () => {

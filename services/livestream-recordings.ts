@@ -12,6 +12,7 @@ import { resolveParentStreamIdForRecording } from "@/lib/livepeer/recording-pare
 import { getClipThumbnailUrl } from "@/services/livepeer-clips";
 import { getStreamByStreamId } from "@/services/streams";
 import { verifyLivepeerRecordingForCatalog } from "@/lib/video-assets/livepeer-catalog-ownership";
+import type { RecordingCatalogProvenance } from "@/lib/video-assets/recording-catalog-provenance";
 import {
   LivepeerCatalogForbiddenError,
   PlaybackIdBindingConflictError,
@@ -35,9 +36,13 @@ export type PersistRecordingResult =
   | { outcome: "persisted"; row: Awaited<ReturnType<typeof createLivestreamVideoAsset>> }
   | { outcome: "skipped"; reason: string; assetId?: string; streamId?: string };
 
+export type PersistRecordingAssetOptions = {
+  provenance?: RecordingCatalogProvenance;
+};
+
 export async function persistRecordingAsset(
   asset: LivepeerAssetSummary,
-  options?: { streamId?: string },
+  options?: PersistRecordingAssetOptions,
 ): Promise<PersistRecordingResult> {
   const assetId = asset.id;
 
@@ -54,12 +59,12 @@ export async function persistRecordingAsset(
     return { outcome: "skipped", reason: "asset_not_ready", assetId };
   }
 
-  const resolved = await resolveParentStreamIdForRecording(asset, options?.streamId);
+  const provenance = options?.provenance ?? "livepeer-studio";
+  const resolved = await resolveParentStreamIdForRecording(asset, { provenance });
   if (resolved.streamId === null) {
     serverLogger.warn("Could not resolve parent stream for recording asset", {
       assetId,
       reason: resolved.reason,
-      webhookStreamHint: options?.streamId ?? null,
     });
     return {
       outcome: "skipped",
@@ -89,6 +94,7 @@ export async function persistRecordingAsset(
       asset,
       stream.creator_id,
       streamId,
+      provenance,
     );
   } catch (err) {
     if (err instanceof LivepeerCatalogForbiddenError) {
@@ -201,6 +207,7 @@ export async function finalizeStreamRecordings(streamId: string) {
 
   let created = 0;
   let skipped = 0;
+  const transientFailures: Array<{ sessionId: string; error: unknown }> = [];
 
   for (const session of readySessions) {
     try {
@@ -215,17 +222,43 @@ export async function finalizeStreamRecordings(streamId: string) {
         continue;
       }
 
-      const result = await persistRecordingAsset(asset, { streamId });
+      const result = await persistRecordingAsset(asset, {
+        provenance: "livepeer-studio",
+      });
       if (result.outcome === "persisted") created += 1;
       else skipped += 1;
     } catch (err) {
-      serverLogger.error("Failed to finalize session recording", {
+      if (err instanceof LivepeerCatalogForbiddenError) {
+        skipped += 1;
+        serverLogger.warn("Finalize skipped session recording (permanent)", {
+          streamId,
+          sessionId: session.id,
+          message: err.message,
+        });
+        continue;
+      }
+      if (err instanceof PlaybackIdBindingConflictError) {
+        skipped += 1;
+        serverLogger.warn("Finalize skipped session recording (playback conflict)", {
+          streamId,
+          sessionId: session.id,
+        });
+        continue;
+      }
+      serverLogger.error("Failed to finalize session recording (transient)", {
         streamId,
         sessionId: session.id,
         err,
       });
-      throw err;
+      transientFailures.push({ sessionId: session.id, error: err });
     }
+  }
+
+  if (transientFailures.length > 0) {
+    const sessionIds = transientFailures.map((f) => f.sessionId).join(", ");
+    throw new Error(
+      `Finalize stream recordings failed for ${transientFailures.length} session(s): ${sessionIds}`,
+    );
   }
 
   return { created, skipped };
