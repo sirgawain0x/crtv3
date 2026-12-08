@@ -152,6 +152,43 @@ async function graphqlWithTimeRangeFallback<T>(
   }
 }
 
+function trimmedIdentity(value: unknown): string | null {
+  if (typeof value !== 'string') return null;
+  const trimmed = value.trim();
+  return trimmed ? trimmed : null;
+}
+
+/**
+ * When duplicate playback_id rows exist, only trust a single unambiguous identity value.
+ */
+function resolveUnambiguousPlaybackIdentity(
+  rows: Record<string, unknown>[] | null,
+  field: string,
+  context: { table: string; playbackId: string },
+): string | null {
+  if (!rows?.length) return null;
+
+  const values = rows
+    .map((row) => trimmedIdentity(row[field]))
+    .filter((value): value is string => value !== null);
+
+  if (!values.length) return null;
+
+  if (rows.length >= 2) {
+    const distinct = new Set(values);
+    if (distinct.size > 1) {
+      serverLogger.warn('[frameworks views] ambiguous playback_id identity', {
+        table: context.table,
+        playbackId: context.playbackId,
+        rowCount: rows.length,
+      });
+      return null;
+    }
+  }
+
+  return values[0];
+}
+
 function logAndThrowLookupError(
   source: string,
   error: { message: string },
@@ -168,23 +205,24 @@ async function resolveVodArtifactHash(
   const supabase = createServiceClient();
 
   for (const playbackId of candidates) {
-    const { data: videoAsset, error: videoError } = await supabase
+    const { data: videoRows, error: videoError } = await supabase
       .from('video_assets')
       .select('asset_id')
       .eq('playback_id', playbackId)
       .order('created_at', { ascending: false })
       .order('id', { ascending: false })
-      .limit(1)
-      .maybeSingle();
+      .limit(2);
 
     if (videoError) {
       logAndThrowLookupError('video_assets', videoError);
     }
-    if (
-      typeof videoAsset?.asset_id === 'string' &&
-      videoAsset.asset_id.trim()
-    ) {
-      return videoAsset.asset_id.trim();
+    const assetId = resolveUnambiguousPlaybackIdentity(
+      videoRows,
+      'asset_id',
+      { table: 'video_assets', playbackId },
+    );
+    if (assetId) {
+      return assetId;
     }
   }
 
@@ -234,21 +272,25 @@ async function resolveStreamId(candidates: string[]): Promise<string | null> {
   const supabase = createServiceClient();
 
   for (const playbackId of candidates) {
-    const { data, error } = await supabase
+    const { data: streamRows, error } = await supabase
       .from('streams')
       .select('stream_id')
       .eq('playback_id', playbackId)
       .order('created_at', { ascending: false })
       .order('id', { ascending: false })
-      .limit(1)
-      .maybeSingle();
+      .limit(2);
 
     if (error) {
       logAndThrowLookupError('streams', error);
     }
 
-    if (typeof data?.stream_id === 'string' && data.stream_id.trim()) {
-      return data.stream_id.trim();
+    const streamId = resolveUnambiguousPlaybackIdentity(
+      streamRows,
+      'stream_id',
+      { table: 'streams', playbackId },
+    );
+    if (streamId) {
+      return streamId;
     }
   }
 

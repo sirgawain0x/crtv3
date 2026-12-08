@@ -1,18 +1,29 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { NextRequest } from 'next/server';
+import { NextRequest, NextResponse } from 'next/server';
+
+const mocks = vi.hoisted(() => ({
+  checkBotIdDeep: vi.fn(async () => ({ isBot: false })),
+  requirePlatformApiAccess: vi.fn(async () => ({ allowed: true as const })),
+  rateLimit: vi.fn(async () => null as NextResponse | null),
+}));
 
 const mockFetchAllViews = vi.fn();
 const mockSyncStoredViewsCount = vi.fn();
 const mockGetStoredViewsCount = vi.fn();
 const mockCreateServiceClient = vi.fn();
 
-vi.mock('botid/server', () => ({
-  checkBotId: vi.fn(async () => ({ isBot: false })),
+vi.mock('@/lib/middleware/botIdGuard', () => ({
+  checkBotIdDeep: mocks.checkBotIdDeep,
+}));
+
+vi.mock('@/lib/middleware/platformApiAccess', () => ({
+  requirePlatformApiAccess: (...args: unknown[]) =>
+    mocks.requirePlatformApiAccess(...args),
 }));
 
 vi.mock('@/lib/middleware/rateLimit', () => ({
   rateLimiters: {
-    standard: vi.fn(async () => null),
+    standard: (...args: unknown[]) => mocks.rateLimit(...args),
   },
 }));
 
@@ -35,7 +46,22 @@ vi.mock('@/lib/utils/logger', () => ({
 
 import { GET, POST } from './route';
 
-describe('sync-views POST security', () => {
+function syncViewsRequest(method: 'GET' | 'POST', body?: unknown) {
+  return new NextRequest(
+    'http://localhost/api/video-assets/sync-views/playback-1',
+    {
+      method,
+      ...(body !== undefined
+        ? {
+            body: JSON.stringify(body),
+            headers: { 'Content-Type': 'application/json' },
+          }
+        : {}),
+    },
+  );
+}
+
+describe('sync-views route', () => {
   beforeEach(() => {
     mockCreateServiceClient.mockReturnValue({});
     mockFetchAllViews.mockResolvedValue({
@@ -49,23 +75,17 @@ describe('sync-views POST security', () => {
     });
     mockSyncStoredViewsCount.mockResolvedValue({ viewCount: 17, updated: true });
     mockGetStoredViewsCount.mockResolvedValue(0);
+    mocks.checkBotIdDeep.mockResolvedValue({ isBot: false });
+    mocks.requirePlatformApiAccess.mockResolvedValue({ allowed: true });
+    mocks.rateLimit.mockResolvedValue(null);
   });
 
   afterEach(() => {
     vi.clearAllMocks();
   });
 
-  it('ignores spoofed viewCount in body and uses Livepeer metrics', async () => {
-    const request = new NextRequest(
-      'http://localhost/api/video-assets/sync-views/playback-1',
-      {
-        method: 'POST',
-        body: JSON.stringify({ viewCount: 1_000_000 }),
-        headers: { 'Content-Type': 'application/json' },
-      },
-    );
-
-    const response = await POST(request, {
+  it('POST ignores spoofed viewCount in body and uses Livepeer metrics', async () => {
+    const response = await POST(syncViewsRequest('POST', { viewCount: 1_000_000 }), {
       params: Promise.resolve({ playbackId: 'playback-1' }),
     });
     const json = await response.json();
@@ -78,11 +98,66 @@ describe('sync-views POST security', () => {
       livepeerSynced: true,
     });
     expect(mockFetchAllViews).toHaveBeenCalledWith('playback-1');
-    expect(mockSyncStoredViewsCount).toHaveBeenCalledWith(
-      {},
-      'playback-1',
-      17,
+    expect(mockSyncStoredViewsCount).toHaveBeenCalledWith({}, 'playback-1', 17);
+  });
+
+  it('GET returns 403 when BotID marks the caller as a bot', async () => {
+    mocks.checkBotIdDeep.mockResolvedValue({ isBot: true });
+
+    const response = await GET(syncViewsRequest('GET'), {
+      params: Promise.resolve({ playbackId: 'playback-1' }),
+    });
+
+    expect(response.status).toBe(403);
+    expect(mockFetchAllViews).not.toHaveBeenCalled();
+  });
+
+  it('GET is blocked by the platform API gate', async () => {
+    mocks.requirePlatformApiAccess.mockResolvedValue({
+      allowed: false,
+      response: NextResponse.json({ error: 'Payment required' }, { status: 402 }),
+    });
+
+    const response = await GET(syncViewsRequest('GET'), {
+      params: Promise.resolve({ playbackId: 'playback-1' }),
+    });
+
+    expect(response.status).toBe(402);
+    expect(mockFetchAllViews).not.toHaveBeenCalled();
+  });
+
+  it('GET is rate-limited via rateLimiters.standard', async () => {
+    mocks.rateLimit.mockResolvedValue(
+      NextResponse.json({ error: 'Too many requests' }, { status: 429 }),
     );
+
+    const response = await GET(syncViewsRequest('GET'), {
+      params: Promise.resolve({ playbackId: 'playback-1' }),
+    });
+
+    expect(response.status).toBe(429);
+    expect(mockFetchAllViews).not.toHaveBeenCalled();
+  });
+
+  it('GET syncs views when all guards pass', async () => {
+    const response = await GET(syncViewsRequest('GET'), {
+      params: Promise.resolve({ playbackId: 'playback-1' }),
+    });
+    const json = await response.json();
+
+    expect(response.status).toBe(200);
+    expect(json).toEqual({
+      success: true,
+      playbackId: 'playback-1',
+      viewCount: 17,
+      livepeerSynced: true,
+    });
+    expect(mocks.checkBotIdDeep).toHaveBeenCalled();
+    expect(mocks.requirePlatformApiAccess).toHaveBeenCalledWith(
+      expect.any(NextRequest),
+      { resource: 'views.metrics' },
+    );
+    expect(mocks.rateLimit).toHaveBeenCalled();
   });
 
   it('returns stored view count when Livepeer auth fails', async () => {
@@ -93,12 +168,7 @@ describe('sync-views POST security', () => {
     });
     mockGetStoredViewsCount.mockResolvedValue(42);
 
-    const request = new NextRequest(
-      'http://localhost/api/video-assets/sync-views/playback-1',
-      { method: 'GET' },
-    );
-
-    const response = await GET(request, {
+    const response = await GET(syncViewsRequest('GET'), {
       params: Promise.resolve({ playbackId: 'playback-1' }),
     });
     const json = await response.json();
@@ -121,12 +191,7 @@ describe('sync-views POST security', () => {
     });
     mockGetStoredViewsCount.mockResolvedValue(42);
 
-    const request = new NextRequest(
-      'http://localhost/api/video-assets/sync-views/playback-1',
-      { method: 'GET' },
-    );
-
-    const response = await GET(request, {
+    const response = await GET(syncViewsRequest('GET'), {
       params: Promise.resolve({ playbackId: 'playback-1' }),
     });
     const json = await response.json();

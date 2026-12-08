@@ -10,9 +10,31 @@ import {
 } from '@/lib/livepeer/sync-view-count';
 import { serverLogger } from '@/lib/utils/logger';
 import { rateLimiters } from '@/lib/middleware/rateLimit';
+import { requirePlatformApiAccess } from '@/lib/middleware/platformApiAccess';
 import {
   LIVEPEER_NOT_CONFIGURED,
 } from '@/lib/sdk/livepeer/studioAuth';
+
+async function guardSyncViewsRequest(
+  request: NextRequest,
+): Promise<NextResponse | null> {
+  const verification = await checkBotIdDeep();
+  if (verification.isBot) {
+    return NextResponse.json({ error: 'Access denied' }, { status: 403 });
+  }
+
+  const access = await requirePlatformApiAccess(request, {
+    resource: 'views.metrics',
+  });
+  if (!access.allowed) {
+    return access.response;
+  }
+
+  const rl = await rateLimiters.standard(request);
+  if (rl) return rl;
+
+  return null;
+}
 
 function syncViewsErrorResponse(error: unknown) {
   serverLogger.error('Error syncing view count:', error);
@@ -119,12 +141,8 @@ export async function POST(
   request: NextRequest,
   { params }: { params: Promise<{ playbackId: string }> },
 ) {
-  const verification = await checkBotIdDeep();
-  if (verification.isBot) {
-    return NextResponse.json({ error: 'Access denied' }, { status: 403 });
-  }
-  const rl = await rateLimiters.standard(request);
-  if (rl) return rl;
+  const denied = await guardSyncViewsRequest(request);
+  if (denied) return denied;
 
   try {
     const { playbackId } = await params;
@@ -144,9 +162,12 @@ export async function POST(
 }
 
 export async function GET(
-  _request: NextRequest,
+  request: NextRequest,
   { params }: { params: Promise<{ playbackId: string }> },
 ) {
+  const denied = await guardSyncViewsRequest(request);
+  if (denied) return denied;
+
   try {
     const { playbackId } = await params;
 

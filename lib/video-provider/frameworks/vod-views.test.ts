@@ -16,20 +16,41 @@ const {
   streamsResult: vi.fn(),
 }));
 
-type LookupChainState = { limited: boolean; orders: string[] };
+type LookupChainState = { limit: number; orders: string[] };
 
-function tableLookupChain(
+function tableLookupLimitedChain(
   handler: (playbackId: string, state: LookupChainState) => Promise<unknown>,
 ) {
   const buildChain = (playbackId: string) => {
-    const state: LookupChainState = { limited: false, orders: [] };
+    const state: LookupChainState = { limit: 0, orders: [] };
     const chain = {
       order: (col: string, opts?: { ascending?: boolean }) => {
         state.orders.push(`${col}:${opts?.ascending ?? true}`);
         return chain;
       },
       limit: (n: number) => {
-        state.limited = n === 1;
+        state.limit = n;
+        return handler(playbackId, state);
+      },
+    };
+    return chain;
+  };
+
+  return {
+    select: () => ({
+      eq: (_col: string, playbackId: string) => buildChain(playbackId),
+    }),
+  };
+}
+
+function tableLookupMaybeSingleChain(
+  handler: (playbackId: string, state: LookupChainState) => Promise<unknown>,
+) {
+  const buildChain = (playbackId: string) => {
+    const state: LookupChainState = { limit: 0, orders: [] };
+    const chain = {
+      order: (col: string, opts?: { ascending?: boolean }) => {
+        state.orders.push(`${col}:${opts?.ascending ?? true}`);
         return chain;
       },
       maybeSingle: () => handler(playbackId, state),
@@ -47,17 +68,19 @@ function tableLookupChain(
   };
 }
 
-const MULTIPLE_ROWS_ERROR = {
-  message: 'JSON object requested, multiple (or no) rows returned',
-};
-
 vi.mock('@/lib/sdk/supabase/service', () => ({
   createServiceClient: () => ({
     from: (table: string) => {
-      if (table === 'video_assets') return tableLookupChain(videoAssetsResult);
-      if (table === 'frameworks_vod_access') return tableLookupChain(vodAccessResult);
-      if (table === 'frameworks_asset_imports') return tableLookupChain(importsResult);
-      if (table === 'streams') return tableLookupChain(streamsResult);
+      if (table === 'video_assets') {
+        return tableLookupLimitedChain(videoAssetsResult);
+      }
+      if (table === 'frameworks_vod_access') {
+        return tableLookupMaybeSingleChain(vodAccessResult);
+      }
+      if (table === 'frameworks_asset_imports') {
+        return tableLookupMaybeSingleChain(importsResult);
+      }
+      if (table === 'streams') return tableLookupLimitedChain(streamsResult);
       throw new Error(`Unexpected table ${table}`);
     },
   }),
@@ -83,10 +106,10 @@ describe('FrameWorks VOD and stream views fetcher', () => {
     vi.stubEnv('FRAMEWORKS_API_TOKEN', 'fw-token');
     vi.stubEnv('FRAMEWORKS_GRAPHQL_URL', 'https://bridge.frameworks.network/graphql');
     resolveAlias.mockImplementation(async (id: string) => id);
-    videoAssetsResult.mockResolvedValue({ data: null, error: null });
+    videoAssetsResult.mockResolvedValue({ data: [], error: null });
     vodAccessResult.mockResolvedValue({ data: null, error: null });
     importsResult.mockResolvedValue({ data: null, error: null });
-    streamsResult.mockResolvedValue({ data: null, error: null });
+    streamsResult.mockResolvedValue({ data: [], error: null });
   });
 
   afterEach(() => {
@@ -109,7 +132,7 @@ describe('FrameWorks VOD and stream views fetcher', () => {
   it('merges vodRetention totalSessions and sessionQoeSummary sessionCount for VOD assets', async () => {
     resolveAlias.mockResolvedValue('canonical-pb');
     videoAssetsResult.mockResolvedValue({
-      data: { asset_id: '202611241631464302d8bfdb5ddbae' },
+      data: [{ asset_id: '202611241631464302d8bfdb5ddbae' }],
       error: null,
     });
     graphqlRequest.mockResolvedValue({
@@ -198,7 +221,7 @@ describe('FrameWorks VOD and stream views fetcher', () => {
 
   it('queries streamAnalyticsSummary for live stream playback IDs', async () => {
     streamsResult.mockResolvedValue({
-      data: { stream_id: 'stream-uuid-1' },
+      data: [{ stream_id: 'stream-uuid-1' }],
       error: null,
     });
     graphqlRequest.mockResolvedValue({
@@ -229,7 +252,7 @@ describe('FrameWorks VOD and stream views fetcher', () => {
 
   it('returns upstream_error when GraphQL fails with a non-range error', async () => {
     videoAssetsResult.mockResolvedValue({
-      data: { asset_id: 'artifact-hash-err' },
+      data: [{ asset_id: 'artifact-hash-err' }],
       error: null,
     });
     graphqlRequest.mockRejectedValue(new Error('permission denied'));
@@ -250,11 +273,11 @@ describe('FrameWorks VOD and stream views fetcher', () => {
   });
 
   it('returns upstream_error (FRAMEWORKS_VIEWS_UNAVAILABLE) when streams lookup fails', async () => {
-    videoAssetsResult.mockResolvedValue({ data: null, error: null });
+    videoAssetsResult.mockResolvedValue({ data: [], error: null });
     vodAccessResult.mockResolvedValue({ data: null, error: null });
     importsResult.mockResolvedValue({ data: null, error: null });
     streamsResult.mockResolvedValue({
-      data: null,
+      data: [],
       error: { message: 'streams read failed' },
     });
 
@@ -267,12 +290,12 @@ describe('FrameWorks VOD and stream views fetcher', () => {
     resolveAlias.mockResolvedValue('canonical-pb');
     videoAssetsResult.mockImplementation(async (playbackId: string) => {
       if (playbackId === 'canonical-pb') {
-        return { data: { asset_id: 'artifact-canonical' }, error: null };
+        return { data: [{ asset_id: 'artifact-canonical' }], error: null };
       }
       if (playbackId === 'legacy-pb') {
-        return { data: { asset_id: 'artifact-legacy' }, error: null };
+        return { data: [{ asset_id: 'artifact-legacy' }], error: null };
       }
-      return { data: null, error: null };
+      return { data: [], error: null };
     });
     graphqlRequest.mockResolvedValue({
       analytics: {
@@ -291,7 +314,7 @@ describe('FrameWorks VOD and stream views fetcher', () => {
     );
     expect(videoAssetsResult).toHaveBeenCalledWith(
       'canonical-pb',
-      expect.objectContaining({ limited: true }),
+      expect.objectContaining({ limit: 2 }),
     );
     expect(videoAssetsResult).not.toHaveBeenCalledWith(
       'legacy-pb',
@@ -301,7 +324,7 @@ describe('FrameWorks VOD and stream views fetcher', () => {
 
   it('does not retry without timeRange on rate-limit errors', async () => {
     videoAssetsResult.mockResolvedValue({
-      data: { asset_id: 'artifact-hash-1' },
+      data: [{ asset_id: 'artifact-hash-1' }],
       error: null,
     });
     graphqlRequest.mockRejectedValueOnce(new Error('rate limit exceeded, try again later'));
@@ -311,13 +334,11 @@ describe('FrameWorks VOD and stream views fetcher', () => {
     expect(res).toEqual({ ok: false, reason: 'upstream_error' });
   });
 
-  it('resolves duplicate video_assets playback_id to the newest row (created_at desc, id desc)', async () => {
+  it('resolves a single video_assets row for playback_id', async () => {
     videoAssetsResult.mockImplementation(async (_playbackId, state) => {
-      if (!state.limited) {
-        return { data: null, error: MULTIPLE_ROWS_ERROR };
-      }
+      expect(state.limit).toBe(2);
       expect(state.orders).toEqual(['created_at:false', 'id:false']);
-      return { data: { asset_id: 'newest-vod-artifact' }, error: null };
+      return { data: [{ asset_id: 'only-vod-artifact' }], error: null };
     });
     graphqlRequest.mockResolvedValue({
       analytics: {
@@ -328,21 +349,68 @@ describe('FrameWorks VOD and stream views fetcher', () => {
       },
     });
 
-    const res = await fetchFrameworksViewMetrics('dup-vod-pb');
+    const res = await fetchFrameworksViewMetrics('single-vod-pb');
     expect(res.ok).toBe(true);
     expect(graphqlRequest).toHaveBeenCalledWith(
       expect.any(String),
-      expect.objectContaining({ artifactHash: 'newest-vod-artifact' }),
+      expect.objectContaining({ artifactHash: 'only-vod-artifact' }),
     );
   });
 
-  it('resolves duplicate streams playback_id to the newest row (created_at desc, id desc)', async () => {
-    streamsResult.mockImplementation(async (_playbackId, state) => {
-      if (!state.limited) {
-        return { data: null, error: MULTIPLE_ROWS_ERROR };
-      }
-      expect(state.orders).toEqual(['created_at:false', 'id:false']);
-      return { data: { stream_id: 'newest-stream-id' }, error: null };
+  it('resolves identical duplicate video_assets rows to one artifact hash', async () => {
+    videoAssetsResult.mockResolvedValue({
+      data: [
+        { asset_id: 'shared-artifact' },
+        { asset_id: 'shared-artifact' },
+      ],
+      error: null,
+    });
+    graphqlRequest.mockResolvedValue({
+      analytics: {
+        health: {
+          vodRetention: { totalSessions: 1 },
+          sessionQoeSummary: { sessionCount: 1, playedHours: 0 },
+        },
+      },
+    });
+
+    const res = await fetchFrameworksViewMetrics('dup-identical-vod');
+    expect(res.ok).toBe(true);
+    expect(graphqlRequest).toHaveBeenCalledWith(
+      expect.any(String),
+      expect.objectContaining({ artifactHash: 'shared-artifact' }),
+    );
+  });
+
+  it('skips GraphQL when duplicate video_assets rows disagree on asset_id', async () => {
+    videoAssetsResult.mockResolvedValue({
+      data: [
+        { asset_id: 'poison-artifact' },
+        { asset_id: 'victim-artifact' },
+      ],
+      error: null,
+    });
+
+    const res = await fetchFrameworksViewMetrics('conflict-vod-pb');
+    expect(res).toEqual({
+      ok: true,
+      metrics: {
+        playbackId: 'conflict-vod-pb',
+        viewCount: 0,
+        playtimeMins: 0,
+        legacyViewCount: 0,
+      },
+    });
+    expect(graphqlRequest).not.toHaveBeenCalled();
+  });
+
+  it('resolves identical duplicate streams rows to one stream id', async () => {
+    streamsResult.mockResolvedValue({
+      data: [
+        { stream_id: 'shared-stream' },
+        { stream_id: 'shared-stream' },
+      ],
+      error: null,
     });
     graphqlRequest.mockResolvedValue({
       analytics: {
@@ -358,11 +426,33 @@ describe('FrameWorks VOD and stream views fetcher', () => {
       },
     });
 
-    const res = await fetchFrameworksViewMetrics('dup-live-pb');
+    const res = await fetchFrameworksViewMetrics('dup-identical-live');
     expect(res.ok).toBe(true);
     expect(graphqlRequest).toHaveBeenCalledWith(
       expect.stringContaining('streamAnalyticsSummary'),
-      expect.objectContaining({ streamId: 'newest-stream-id' }),
+      expect.objectContaining({ streamId: 'shared-stream' }),
     );
+  });
+
+  it('skips GraphQL when duplicate streams rows disagree on stream_id', async () => {
+    streamsResult.mockResolvedValue({
+      data: [
+        { stream_id: 'stream-a' },
+        { stream_id: 'stream-b' },
+      ],
+      error: null,
+    });
+
+    const res = await fetchFrameworksViewMetrics('conflict-live-pb');
+    expect(res).toEqual({
+      ok: true,
+      metrics: {
+        playbackId: 'conflict-live-pb',
+        viewCount: 0,
+        playtimeMins: 0,
+        legacyViewCount: 0,
+      },
+    });
+    expect(graphqlRequest).not.toHaveBeenCalled();
   });
 });
