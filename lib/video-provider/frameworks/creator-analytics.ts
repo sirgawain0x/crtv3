@@ -31,26 +31,31 @@ type SessionQoeTimeSeriesItem = {
   playedHours?: number | null;
 };
 
-function isTimeRangeConstraintError(error: unknown): boolean {
-  const message = error instanceof Error ? error.message : String(error ?? '');
-  const lower = message.toLowerCase();
-  if (/\brate\s*limit\b/.test(lower)) return false;
-  if (
-    /\blimit exceeded\b/.test(lower) &&
-    !/\btimerange\b/.test(lower) &&
-    !/\btime\s*range\b/.test(lower)
-  ) {
-    return false;
+type AnalyticsTimeStep = 'hour' | 'day' | 'week' | 'month' | 'year';
+
+function normalizeBucketTimestamp(
+  tsMs: number,
+  timeStep: AnalyticsTimeStep,
+): number {
+  const date = new Date(tsMs);
+  const year = date.getUTCFullYear();
+  const month = date.getUTCMonth();
+  const day = date.getUTCDate();
+
+  switch (timeStep) {
+    case 'hour':
+      return Date.UTC(year, month, day, date.getUTCHours());
+    case 'day':
+      return Date.UTC(year, month, day);
+    case 'week': {
+      const daysSinceMonday = (date.getUTCDay() + 6) % 7;
+      return Date.UTC(year, month, day - daysSinceMonday);
+    }
+    case 'month':
+      return Date.UTC(year, month, 1);
+    case 'year':
+      return Date.UTC(year, 0, 1);
   }
-  return (
-    /\btimerange\b/.test(lower) ||
-    /\btime\s*range\b/.test(lower) ||
-    /\btime\s*window\b/.test(lower) ||
-    /\b(range|window)\s+exceeds?\b/.test(lower) ||
-    /\bexceeds?\s+(the\s+)?(maximum\s+)?(allowed\s+)?(time\s+)?(range|window)\b/.test(
-      lower,
-    )
-  );
 }
 
 function toNonNegativeInt(value: unknown): number {
@@ -62,23 +67,16 @@ function roundTwoDecimals(value: number): number {
   return Math.round(value * 100) / 100;
 }
 
-function buildChunkQuery(
-  chunkLength: number,
-  includeTimeRange: boolean,
-): string {
-  const varDefs: string[] = ['$interval: String'];
-  if (includeTimeRange) {
-    varDefs.push('$timeRange: TimeRangeInput');
-  }
+function buildChunkQuery(chunkLength: number): string {
+  const varDefs: string[] = ['$interval: String', '$timeRange: TimeRangeInput'];
   for (let i = 0; i < chunkLength; i += 1) {
     varDefs.push(`$h${i}: String!`);
   }
 
-  const timeRangeArg = includeTimeRange ? ', timeRange: $timeRange' : '';
   const selections = Array.from({ length: chunkLength }, (_, i) => [
-    `r${i}: vodRetention(artifactHash: $h${i}${timeRangeArg}) { totalSessions }`,
-    `q${i}: sessionQoeSummary(artifactHash: $h${i}${timeRangeArg}) { sessionCount playedHours }`,
-    `t${i}: sessionQoeTimeSeries(artifactHash: $h${i}${timeRangeArg}, interval: $interval) { timestamp sessionCount playedHours }`,
+    `r${i}: vodRetention(artifactHash: $h${i}, timeRange: $timeRange) { totalSessions }`,
+    `q${i}: sessionQoeSummary(artifactHash: $h${i}, timeRange: $timeRange) { sessionCount playedHours }`,
+    `t${i}: sessionQoeTimeSeries(artifactHash: $h${i}, timeRange: $timeRange, interval: $interval) { timestamp sessionCount playedHours }`,
   ]).flat();
 
   return `
@@ -130,7 +128,8 @@ export async function fetchCreatorFrameworksMetrics(params: {
     };
   }
 
-  const interval = params.timeStep === 'hour' ? '1h' : '1d';
+  const effectiveTimeStep: AnalyticsTimeStep = params.timeStep ?? 'day';
+  const interval = effectiveTimeStep === 'hour' ? '1h' : '1d';
   const timeRange = {
     start: params.from.toISOString(),
     end: params.to.toISOString(),
@@ -149,7 +148,7 @@ export async function fetchCreatorFrameworksMetrics(params: {
     let data: AnalyticsHealthChunkData;
     try {
       data = await frameworksGraphqlRequest<AnalyticsHealthChunkData>(
-        buildChunkQuery(chunk.length, true),
+        buildChunkQuery(chunk.length),
         {
           ...hashVars,
           interval,
@@ -157,33 +156,10 @@ export async function fetchCreatorFrameworksMetrics(params: {
         },
       );
     } catch (error) {
-      if (isTimeRangeConstraintError(error)) {
-        try {
-          data = await frameworksGraphqlRequest<AnalyticsHealthChunkData>(
-            buildChunkQuery(chunk.length, false),
-            {
-              ...hashVars,
-              interval,
-            },
-          );
-        } catch (fallbackError) {
-          serverLogger.warn(
-            '[frameworks creator analytics] chunk fallback query failed',
-            {
-              message:
-                fallbackError instanceof Error
-                  ? fallbackError.message
-                  : String(fallbackError),
-            },
-          );
-          continue;
-        }
-      } else {
-        serverLogger.warn('[frameworks creator analytics] chunk query failed', {
-          message: error instanceof Error ? error.message : String(error),
-        });
-        continue;
-      }
+      serverLogger.warn('[frameworks creator analytics] chunk query failed', {
+        message: error instanceof Error ? error.message : String(error),
+      });
+      continue;
     }
 
     anyChunkSucceeded = true;
@@ -214,8 +190,9 @@ export async function fetchCreatorFrameworksMetrics(params: {
       if (Array.isArray(series)) {
         for (const bucket of series) {
           if (!bucket?.timestamp) continue;
-          const ts = Date.parse(bucket.timestamp);
-          if (!Number.isFinite(ts)) continue;
+          const parsedTs = Date.parse(bucket.timestamp);
+          if (!Number.isFinite(parsedTs)) continue;
+          const ts = normalizeBucketTimestamp(parsedTs, effectiveTimeStep);
           const bucketViews = toNonNegativeInt(bucket.sessionCount);
           const bucketHours = Number(bucket.playedHours ?? 0);
           const bucketMins =

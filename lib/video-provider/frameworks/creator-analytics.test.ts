@@ -149,4 +149,93 @@ describe('FrameWorks creator analytics fetcher', () => {
     expect(res.byPlayback.size).toBe(0);
     expect(res.timeseries).toEqual([]);
   });
+
+  it('fails softly without dropping timeRange when GraphQL rejects the requested window', async () => {
+    mockGraphqlRequest.mockRejectedValue(
+      new Error('timeRange exceeds maximum allowed window'),
+    );
+
+    const res = await fetchCreatorFrameworksMetrics({
+      videos: sampleVideos.slice(0, 1),
+      from: FROM,
+      to: TO,
+      timeStep: 'day',
+    });
+
+    expect(mockGraphqlRequest).toHaveBeenCalledTimes(1);
+    expect(mockGraphqlRequest).toHaveBeenCalledWith(
+      expect.stringContaining('timeRange: $timeRange'),
+      expect.objectContaining({
+        timeRange: { start: FROM.toISOString(), end: TO.toISOString() },
+      }),
+    );
+    expect(res.available).toBe(false);
+    expect(res.byPlayback.size).toBe(0);
+    expect(res.timeseries).toEqual([]);
+  });
+
+  it('rolls up daily timeseries buckets into UTC week, month, and year buckets', async () => {
+    mockGraphqlRequest.mockResolvedValue({
+      analytics: {
+        health: {
+          r0: { totalSessions: 10 },
+          q0: { sessionCount: 10, playedHours: 1.5 },
+          t0: [
+            // 2026-12-06 is Sunday -> ISO week starting Mon 2026-11-30
+            { timestamp: '2026-12-06T00:00:00.000Z', sessionCount: 2, playedHours: 0.25 },
+            // 2026-12-07 Mon and 2026-12-09 Wed -> ISO week starting Mon 2026-12-07
+            { timestamp: '2026-12-07T00:00:00.000Z', sessionCount: 3, playedHours: 0.5 },
+            { timestamp: '2026-12-09T00:00:00.000Z', sessionCount: 5, playedHours: 0.75 },
+          ],
+        },
+      },
+    });
+
+    const weekRes = await fetchCreatorFrameworksMetrics({
+      videos: sampleVideos.slice(0, 1),
+      from: FROM,
+      to: TO,
+      timeStep: 'week',
+    });
+    expect(weekRes.timeseries).toEqual([
+      {
+        timestamp: Date.UTC(2026, 10, 30),
+        viewCount: 2,
+        playtimeMins: 15,
+      },
+      {
+        timestamp: Date.UTC(2026, 11, 7),
+        viewCount: 8,
+        playtimeMins: 75,
+      },
+    ]);
+
+    const monthRes = await fetchCreatorFrameworksMetrics({
+      videos: sampleVideos.slice(0, 1),
+      from: FROM,
+      to: TO,
+      timeStep: 'month',
+    });
+    expect(monthRes.timeseries).toEqual([
+      {
+        timestamp: Date.UTC(2026, 11, 1),
+        viewCount: 10,
+        playtimeMins: 90,
+      },
+    ]);
+
+    const yearRes = await fetchCreatorFrameworksMetrics({
+      videos: sampleVideos.slice(0, 1),
+      from: FROM,
+      to: TO,
+      timeStep: 'year',
+    });
+    expect(yearRes.timeseries).toEqual([
+      {
+        timestamp: Date.UTC(2026, 0, 1),
+        viewCount: 10,
+        playtimeMins: 90,
+      },
+    ]);
+  });
 });

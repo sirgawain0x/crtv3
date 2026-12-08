@@ -366,4 +366,93 @@ describe("VideoDetails native FrameWorks player migration", () => {
     );
     expect(container.querySelector('[data-testid="legacy-livepeer-player"]')).not.toBeNull();
   });
+
+  it("increments view count using stored asset.playbackId when aliased to canonical contentId and updates both cache keys", async () => {
+    mockUseUser.mockReturnValue(null);
+    mockFetchFrameworksSession.mockResolvedValueOnce({
+      contentId: "fw-canonical-123",
+      viewerJwt: "es256-alias-jwt",
+    });
+    mockFetch.mockResolvedValueOnce(
+      new Response(
+        JSON.stringify({ success: true, playbackId: "legacy-lp-456", viewCount: 7 }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      ),
+    );
+
+    await renderVideoDetails({
+      asset: {
+        ...baseAsset,
+        playbackId: "legacy-lp-456",
+      } as Asset,
+      requiresMeToken: false,
+    });
+
+    await clickButton("Trigger Play");
+
+    expect(mockFetch).toHaveBeenCalledTimes(1);
+    expect(mockFetch).toHaveBeenCalledWith(
+      "/api/video-assets/views/increment/legacy-lp-456",
+      { method: "POST" },
+    );
+    expect(
+      queryClient.getQueryData(livepeerViewMetricsQueryKey("legacy-lp-456")),
+    ).toMatchObject({ viewCount: 7, totalViews: 7 });
+    expect(
+      queryClient.getQueryData(livepeerViewMetricsQueryKey("fw-canonical-123")),
+    ).toMatchObject({ viewCount: 7, totalViews: 7 });
+  });
+
+  it("does not restart public ungated playback when wallet hydrates, connects, or disconnects", async () => {
+    mockUseUser.mockReturnValue(null);
+
+    await renderVideoDetails({ requiresMeToken: false });
+    expect(mockFetchFrameworksSession).toHaveBeenCalledTimes(1);
+    expect(
+      container
+        .querySelector('[data-testid="discover-frameworks-player"]')
+        ?.getAttribute("data-viewer-jwt"),
+    ).toBe("es256-viewer-jwt");
+
+    mockUseUser.mockReturnValue({
+      address: "0x1111111111111111111111111111111111111111",
+    });
+    await renderVideoDetails({ requiresMeToken: false });
+    expect(mockFetchFrameworksSession).toHaveBeenCalledTimes(1);
+    expect(
+      container
+        .querySelector('[data-testid="discover-frameworks-player"]')
+        ?.getAttribute("data-viewer-jwt"),
+    ).toBe("es256-viewer-jwt");
+
+    mockUseUser.mockReturnValue(null);
+    await renderVideoDetails({ requiresMeToken: false });
+    expect(mockFetchFrameworksSession).toHaveBeenCalledTimes(1);
+  });
+
+  it("retries non-token-gated playback returning 401 once the user connects a wallet", async () => {
+    mockUseUser.mockReturnValue(null);
+    mockFetchFrameworksSession
+      .mockRejectedValueOnce(new PlaybackAuthorizationError(401))
+      .mockResolvedValueOnce({
+        contentId: "Mxeb7ZTszj45ebci",
+        viewerJwt: "connected-viewer-jwt",
+      });
+
+    await renderVideoDetails({ requiresMeToken: false });
+    expect(container.textContent).toContain("Connect Your Account");
+    expect(mockFetchFrameworksSession).toHaveBeenCalledTimes(1);
+
+    mockUseUser.mockReturnValue({
+      address: "0x3333333333333333333333333333333333333333",
+    });
+    await renderVideoDetails({ requiresMeToken: false });
+
+    expect(mockFetchFrameworksSession).toHaveBeenCalledTimes(2);
+    expect(
+      container
+        .querySelector('[data-testid="discover-frameworks-player"]')
+        ?.getAttribute("data-viewer-jwt"),
+    ).toBe("connected-viewer-jwt");
+  });
 });

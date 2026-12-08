@@ -254,10 +254,24 @@ export default function VideoDetails({
   const account = useMemo(() => userToAccount(user), [user]);
   const { openAuthModal } = useAuthModal();
   const isConnected = !!user;
+  const isConnectedRef = useRef(isConnected);
+  const userAddressRef = useRef(user?.address);
+  const getAuthHeadersRef = useRef(getAuthHeaders);
+  const getCachedAuthHeadersRef = useRef(getCachedAuthHeaders);
+
+  isConnectedRef.current = isConnected;
+  userAddressRef.current = user?.address;
+  getAuthHeadersRef.current = getAuthHeaders;
+  getCachedAuthHeadersRef.current = getCachedAuthHeaders;
   const useFrameworksPlayer =
     videoProvider === "frameworks" ||
     (!videoProvider && isFrameworksPlaybackUrl(asset?.playbackUrl));
   const isTokenGated = isMeTokenGateActive(requiresMeToken, meTokenPrice);
+  const gatedWalletKey = isTokenGated
+    ? isConnected
+      ? user?.address ?? "connected"
+      : "disconnected"
+    : "public";
   const hasStoredSubtitles = Boolean(
     storedSubtitles && Object.keys(storedSubtitles).length > 0,
   );
@@ -324,13 +338,20 @@ export default function VideoDetails({
   );
 
   const incrementViewCount = useCallback(
-    async (targetPlaybackId: string) => {
+    async (targetPlaybackId: string, secondaryPlaybackId?: string) => {
       const requestedId = targetPlaybackId?.trim();
-      const fallbackId = asset?.playbackId?.trim();
+      const assetPlaybackId = asset?.playbackId?.trim();
+      const aliasId = secondaryPlaybackId?.trim();
+      const trackingIds = Array.from(
+        new Set(
+          [requestedId, assetPlaybackId, aliasId].filter((id): id is string =>
+            Boolean(id),
+          ),
+        ),
+      );
       if (
         !requestedId ||
-        incrementedPlaybackIdsRef.current.has(requestedId) ||
-        (fallbackId && incrementedPlaybackIdsRef.current.has(fallbackId)) ||
+        trackingIds.some((id) => incrementedPlaybackIdsRef.current.has(id)) ||
         incrementingRef.current
       ) {
         return;
@@ -355,17 +376,12 @@ export default function VideoDetails({
 
         // DB mutates before the response — treat any 2xx as consumed so we don't double-count
         if (response.ok) {
-          incrementedPlaybackIdsRef.current.add(requestedId);
-          if (fallbackId) {
-            incrementedPlaybackIdsRef.current.add(fallbackId);
+          for (const id of trackingIds) {
+            incrementedPlaybackIdsRef.current.add(id);
           }
           const viewCount = Number(payload?.viewCount);
           if (Number.isFinite(viewCount) && viewCount > 0) {
-            const keysToUpdate =
-              fallbackId && fallbackId !== requestedId
-                ? [requestedId, fallbackId]
-                : [requestedId];
-            for (const keyPlaybackId of keysToUpdate) {
+            for (const keyPlaybackId of trackingIds) {
               queryClient.setQueryData<LivepeerViewMetrics>(
                 livepeerViewMetricsQueryKey(keyPlaybackId),
                 (prev) => ({
@@ -473,9 +489,9 @@ export default function VideoDetails({
 
     try {
       const authHeaders = verifyWallet
-        ? await getAuthHeaders()
-        : isConnected
-          ? getCachedAuthHeaders()
+        ? await getAuthHeadersRef.current()
+        : isConnectedRef.current
+          ? getCachedAuthHeadersRef.current()
           : null;
       if (controller.signal.aborted) return;
 
@@ -483,7 +499,7 @@ export default function VideoDetails({
         const session = await fetchFrameworksPlaybackSession(asset.playbackId, {
           signal: controller.signal,
           authHeaders: authHeaders ?? undefined,
-          companionAddress: user?.address,
+          companionAddress: userAddressRef.current,
         });
         if (!controller.signal.aborted) {
           setFrameworksSession(session);
@@ -492,7 +508,7 @@ export default function VideoDetails({
         const sources = await getDetailPlaybackSource(asset.playbackId, {
           signal: controller.signal,
           authHeaders: authHeaders ?? undefined,
-          companionAddress: user?.address,
+          companionAddress: userAddressRef.current,
         });
         if (controller.signal.aborted) return;
         if (!sources?.length) {
@@ -528,17 +544,10 @@ export default function VideoDetails({
         setSourcesLoading(false);
       }
     }
-  }, [
-    asset?.playbackId,
-    useFrameworksPlayer,
-    isConnected,
-    getAuthHeaders,
-    getCachedAuthHeaders,
-    user?.address,
-  ]);
+  }, [asset?.playbackId, useFrameworksPlayer]);
 
   useEffect(() => {
-    if (!isConnected && isTokenGated) {
+    if (isTokenGated && gatedWalletKey === "disconnected") {
       playbackRequestRef.current?.abort();
       setPlaybackSources(null);
       setFrameworksSession(null);
@@ -552,7 +561,23 @@ export default function VideoDetails({
     return () => {
       playbackRequestRef.current?.abort();
     };
-  }, [isConnected, isTokenGated, loadPlaybackSources]);
+  }, [isTokenGated, gatedWalletKey, loadPlaybackSources]);
+
+  const prevConnectedForAuthRetryRef = useRef(isConnected);
+  const prevAddressForAuthRetryRef = useRef(user?.address);
+
+  useEffect(() => {
+    const walletJustConnectedOrChanged =
+      isConnected &&
+      (!prevConnectedForAuthRetryRef.current ||
+        prevAddressForAuthRetryRef.current !== user?.address);
+    prevConnectedForAuthRetryRef.current = isConnected;
+    prevAddressForAuthRetryRef.current = user?.address;
+
+    if (!isTokenGated && authRequired && walletJustConnectedOrChanged) {
+      void loadPlaybackSources();
+    }
+  }, [isConnected, user?.address, isTokenGated, authRequired, loadPlaybackSources]);
 
   useEffect(() => {
     const fetchDbStatus = async () => {
@@ -958,7 +983,12 @@ export default function VideoDetails({
               contentType="vod"
               viewerJwt={frameworksSession.viewerJwt}
               thumbnailUrl={thumbnailUrl}
-              onPlay={() => void incrementViewCount(frameworksSession.contentId)}
+              onPlay={() =>
+                void incrementViewCount(
+                  asset?.playbackId || frameworksSession.contentId,
+                  frameworksSession.contentId,
+                )
+              }
               onTimeUpdate={handleFrameworksTimeUpdate}
               onRetry={() => void loadPlaybackSources()}
               overlayChildren={
