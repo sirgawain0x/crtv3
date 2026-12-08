@@ -1,11 +1,17 @@
 /** Shared DTOs across Livepeer Studio and FrameWorks providers. */
 
+export type CreatorIdRef = {
+  type?: string;
+  value?: string;
+};
+
 export type StreamSummary = {
   id: string;
   playbackId?: string;
   streamKey?: string;
   name?: string;
   isActive?: boolean;
+  creatorId?: CreatorIdRef;
 };
 
 export type CreateStreamParams = {
@@ -46,6 +52,7 @@ export type AssetSummary = {
   source?: AssetSource;
   videoSpec?: { duration?: number };
   status?: { phase?: string; errorMessage?: string };
+  creatorId?: CreatorIdRef;
   /** Raw provider processing status before phase normalization (safe to persist when sanitized). */
   providerProcessingStatus?: string;
 };

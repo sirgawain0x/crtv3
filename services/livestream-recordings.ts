@@ -10,6 +10,7 @@ import {
 } from "@/lib/livepeer/studio-api";
 import { getClipThumbnailUrl } from "@/services/livepeer-clips";
 import { getStreamByStreamId } from "@/services/streams";
+import { verifyLivepeerRecordingForCatalog } from "@/lib/video-assets/livepeer-catalog-ownership";
 import { createLivestreamVideoAsset } from "@/lib/video-assets/server-catalog";
 import { serverLogger } from "@/lib/utils/logger";
 
@@ -54,21 +55,26 @@ export async function persistRecordingAsset(
     return null;
   }
 
-  const thumbnailUrl = await resolveThumbnail(asset.playbackId, stream.thumbnail_url);
+  const verified = await verifyLivepeerRecordingForCatalog(asset, stream.creator_id);
+
+  const thumbnailUrl = await resolveThumbnail(
+    verified.playbackId,
+    stream.thumbnail_url,
+  );
   const durationSec =
-    asset.videoSpec?.duration != null
-      ? Math.round(asset.videoSpec.duration)
+    verified.videoSpec?.duration != null
+      ? Math.round(verified.videoSpec.duration)
       : null;
 
   return createLivestreamVideoAsset({
-    assetId: asset.id,
-    playbackId: asset.playbackId,
+    assetId: verified.id,
+    playbackId: verified.playbackId,
     creatorId: stream.creator_id,
     parentPlaybackId: stream.playback_id,
-    title: asset.name ?? stream.name ?? null,
+    title: verified.name ?? stream.name ?? null,
     thumbnailUrl,
     durationSec,
-    sessionId: asset.source?.sessionId ?? null,
+    sessionId: verified.source?.sessionId ?? null,
   });
 }
 

@@ -70,6 +70,14 @@ async function studioGetStream(streamId: string): Promise<StreamSummary | null> 
   const data = (await res.json()) as Record<string, unknown>;
   const stream = (data.stream as Record<string, unknown> | undefined) ?? data;
   const id = typeof stream.id === "string" ? stream.id : safeId;
+  const creatorIdRaw = stream.creatorId;
+  const creatorId =
+    creatorIdRaw &&
+    typeof creatorIdRaw === "object" &&
+    !Array.isArray(creatorIdRaw)
+      ? (creatorIdRaw as { type?: string; value?: string })
+      : undefined;
+
   return {
     id,
     playbackId:
@@ -79,6 +87,7 @@ async function studioGetStream(streamId: string): Promise<StreamSummary | null> 
     name: typeof stream.name === "string" ? stream.name : undefined,
     isActive:
       typeof stream.isActive === "boolean" ? stream.isActive : undefined,
+    creatorId,
   };
 }
 
