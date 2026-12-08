@@ -230,6 +230,7 @@ export function useMeTokenStockVault(
     useState<boolean>(false);
   const [loading, setLoading] = useState<boolean>(true);
   const [isSubmitting, setIsSubmitting] = useState<boolean>(false);
+  const submittingRef = useRef<boolean>(false);
   const [error, setError] = useState<string | null>(null);
   const scanRequestRef = useRef<number>(0);
   const activeMeTokenRef = useRef<Address | undefined>(meTokenAddress);
@@ -902,7 +903,8 @@ export function useMeTokenStockVault(
       calls: Array<{ target: Address; data: `0x${string}`; value?: bigint }>,
       successTitle: string,
       successDesc: string,
-      requiresEligibility = false
+      requiresEligibility = false,
+      alreadyGuarded = false
     ) => {
       if (!client) {
         toast({
@@ -913,7 +915,11 @@ export function useMeTokenStockVault(
         return null;
       }
 
-      setIsSubmitting(true);
+      if (!alreadyGuarded) {
+        if (submittingRef.current) return null;
+        submittingRef.current = true;
+        setIsSubmitting(true);
+      }
       try {
         if (requiresEligibility && !(await authorizeExposure(client.account.address))) {
           throw new Error('Verify Stock Vault eligibility before starting this transaction.');
@@ -967,10 +973,13 @@ export function useMeTokenStockVault(
         });
         return null;
       } finally {
-        setIsSubmitting(false);
+        if (!alreadyGuarded) {
+          submittingRef.current = false;
+          setIsSubmitting(false);
+        }
       }
     },
-    [authorizeExposure, client, getGasContext, refetch, toast]
+    [authorizeExposure, client, getGasContext, meTokenAddress, refetch, toast]
   );
 
   const configureStrategy = useCallback(
@@ -1042,7 +1051,7 @@ export function useMeTokenStockVault(
 
   const withdrawStock = useCallback(
     async (stock: Address, rawAmount: bigint, recipient: Address = zeroAddress) => {
-      if (!meTokenAddress) return null;
+      if (!meTokenAddress || submittingRef.current) return null;
 
       // Resolve exact on-chain payout address and require a non-zero destination before preflight
       const resolvedRecipient =
@@ -1063,34 +1072,53 @@ export function useMeTokenStockVault(
         return null;
       }
 
-      // Run B20 withdrawal preflight against the exact recipient encoded in calldata (zero oracle reads)
-      if (typeof publicClient.multicall === 'function') {
-        const preflight = await runB20WithdrawalPreflight({
-          publicClient,
-          tokenAddress: stock,
-          diamondAddress: METOKEN_DIAMOND_BASE,
-          recipient: resolvedRecipient,
-        });
-        if (!preflight.ok) {
-          toast({
-            title: 'Withdrawal Blocked',
-            description: preflight.reason,
-            variant: 'destructive',
+      // Acquire submission guard BEFORE awaiting preflight so repeated clicks during
+      // slow RPC preflight calls cannot trigger overlapping preflights or duplicate UserOps.
+      submittingRef.current = true;
+      setIsSubmitting(true);
+      try {
+        // Run B20 withdrawal preflight against the exact recipient encoded in calldata (zero oracle reads)
+        if (typeof publicClient.multicall === 'function') {
+          const preflight = await runB20WithdrawalPreflight({
+            publicClient,
+            tokenAddress: stock,
+            diamondAddress: METOKEN_DIAMOND_BASE,
+            recipient: resolvedRecipient,
           });
-          return null;
+          if (!preflight.ok) {
+            toast({
+              title: 'Withdrawal Blocked',
+              description: preflight.reason,
+              variant: 'destructive',
+            });
+            return null;
+          }
         }
-      }
 
-      const data = encodeFunctionData({
-        abi: STOCK_FACET_ABI,
-        functionName: 'withdrawStock',
-        args: [meTokenAddress, stock, rawAmount, resolvedRecipient],
-      });
-      return sendDiamondCalls(
-        [{ target: METOKEN_DIAMOND_BASE, data }],
-        'Stock Withdrawn',
-        'Tokenized shares transferred to your eligible beneficiary wallet.'
-      );
+        const data = encodeFunctionData({
+          abi: STOCK_FACET_ABI,
+          functionName: 'withdrawStock',
+          args: [meTokenAddress, stock, rawAmount, resolvedRecipient],
+        });
+        return await sendDiamondCalls(
+          [{ target: METOKEN_DIAMOND_BASE, data }],
+          'Stock Withdrawn',
+          'Tokenized shares transferred to your eligible beneficiary wallet.',
+          false,
+          true
+        );
+      } catch (err) {
+        logger.error('Stock withdrawal preflight failed:', err);
+        toast({
+          title: 'Withdrawal Blocked',
+          description: err instanceof Error ? err.message : 'Unknown error',
+          variant: 'destructive',
+        });
+        return null;
+      } finally {
+        submittingRef.current = false;
+        setIsSubmitting(false);
+      }
     },
     [config?.beneficiary, meTokenAddress, meTokenOwner, sendDiamondCalls, toast]
   );

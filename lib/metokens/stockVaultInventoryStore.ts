@@ -109,9 +109,47 @@ export function createSupabaseInventoryStore(): DurableVaultInventoryStore | nul
   };
 }
 
+const fileWriteQueues = new Map<string, Promise<unknown>>();
+
+function serializeFileOperation<T>(
+  filePath: string,
+  operation: () => Promise<T>
+): Promise<T> {
+  const normalized = path.resolve(filePath);
+  const previous = fileWriteQueues.get(normalized) ?? Promise.resolve();
+  const next = previous.then(operation, operation);
+  const cleanup = next.finally(() => {
+    if (fileWriteQueues.get(normalized) === cleanup) {
+      fileWriteQueues.delete(normalized);
+    }
+  });
+  fileWriteQueues.set(normalized, cleanup);
+  return next;
+}
+
+async function writeFileAtomic(filePath: string, content: string): Promise<void> {
+  const dir = path.dirname(filePath);
+  await fs.mkdir(dir, { recursive: true });
+  const tmpPath = path.join(
+    dir,
+    `.${path.basename(filePath)}.${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2)}.tmp`
+  );
+  try {
+    await fs.writeFile(tmpPath, content, 'utf8');
+    await fs.rename(tmpPath, filePath);
+  } catch (err) {
+    await fs.unlink(tmpPath).catch(() => {});
+    throw err;
+  }
+}
+
 /**
  * Durable JSON file-backed store used when Supabase service credentials are not configured
  * (local dev, self-hosted Node, and restart-persistence integration tests).
+ *
+ * Serializes all read-modify-write operations per file path across store instances and
+ * writes atomically via temp-file rename so concurrent requests cannot lose holdings
+ * history or expose partially written JSON.
  */
 export function createFileInventoryStore(
   filePath?: string
@@ -150,24 +188,25 @@ export function createFileInventoryStore(
       incomingStocks: Address[],
       incomingLastBlock: bigint
     ): Promise<PersistedVaultInventory> {
-      const all = await readAll();
-      const key = meTokenAddress.toLowerCase();
-      const existingEntry = all[key];
-      const existing: PersistedVaultInventory | null =
-        existingEntry && Array.isArray(existingEntry.stocks)
-          ? {
-              stocks: existingEntry.stocks,
-              lastScannedBlock: BigInt(existingEntry.lastScannedBlock),
-            }
-          : null;
-      const merged = mergeRecords(existing, incomingStocks, incomingLastBlock);
-      all[key] = {
-        stocks: merged.stocks,
-        lastScannedBlock: merged.lastScannedBlock.toString(),
-      };
-      await fs.mkdir(path.dirname(resolvedPath), { recursive: true });
-      await fs.writeFile(resolvedPath, JSON.stringify(all), 'utf8');
-      return merged;
+      return serializeFileOperation(resolvedPath, async () => {
+        const all = await readAll();
+        const key = meTokenAddress.toLowerCase();
+        const existingEntry = all[key];
+        const existing: PersistedVaultInventory | null =
+          existingEntry && Array.isArray(existingEntry.stocks)
+            ? {
+                stocks: existingEntry.stocks,
+                lastScannedBlock: BigInt(existingEntry.lastScannedBlock),
+              }
+            : null;
+        const merged = mergeRecords(existing, incomingStocks, incomingLastBlock);
+        all[key] = {
+          stocks: merged.stocks,
+          lastScannedBlock: merged.lastScannedBlock.toString(),
+        };
+        await writeFileAtomic(resolvedPath, JSON.stringify(all));
+        return merged;
+      });
     },
   };
 }

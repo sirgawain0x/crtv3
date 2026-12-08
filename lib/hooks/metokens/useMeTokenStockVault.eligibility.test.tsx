@@ -702,3 +702,53 @@ it('blocks withdrawStock before wallet signature when B20 preflight detects paus
   const encodedCalldata = String(mocks.send.mock.calls[0]?.[0]?.uo?.data ?? '').toLowerCase();
   expect(encodedCalldata).toContain(mocks.wallet.slice(2).toLowerCase());
 });
+
+it('marks isSubmitting pending before awaiting preflight and ignores overlapping withdrawal clicks', async () => {
+  let resolvePreflight!: (val: unknown) => void;
+  const preflightGate = new Promise((resolve) => {
+    resolvePreflight = resolve;
+  });
+
+  mocks.send.mockClear();
+  mocks.multicall.mockClear();
+  mocks.multicall
+    .mockImplementationOnce(() => preflightGate) // slow B20Factory.isB20 call
+    .mockResolvedValueOnce([false, 0n, 0n, 0n]);
+
+  // Start first withdrawal without resolving preflight yet
+  let firstPromise!: Promise<string | null>;
+  await act(async () => {
+    firstPromise = vault.withdrawStock(token, 10n, mocks.wallet);
+    await Promise.resolve();
+  });
+
+  // Submission guard MUST already be active during slow preflight
+  expect(vault.isSubmitting).toBe(true);
+
+  // Overlapping second click MUST be ignored immediately (no second preflight or UserOp)
+  let secondResult: string | null = 'not-null' as any;
+  await act(async () => {
+    secondResult = await vault.withdrawStock(token, 10n, mocks.wallet);
+  });
+  expect(secondResult).toBeNull();
+  expect(mocks.multicall).toHaveBeenCalledTimes(1);
+
+  // Release first preflight -> submits exactly ONE UserOp and resets isSubmitting=false
+  await act(async () => {
+    resolvePreflight([true]);
+    const txHash = await firstPromise;
+    expect(txHash).toBe('0x456');
+  });
+  expect(mocks.send).toHaveBeenCalledTimes(1);
+  expect(vault.isSubmitting).toBe(false);
+
+  // Blocked preflight MUST also release isSubmitting=false
+  mocks.multicall
+    .mockResolvedValueOnce([true])
+    .mockResolvedValueOnce([true, 0n, 0n, 0n]);
+  await act(async () => {
+    const blocked = await vault.withdrawStock(token, 10n, mocks.wallet);
+    expect(blocked).toBeNull();
+  });
+  expect(vault.isSubmitting).toBe(false);
+});

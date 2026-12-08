@@ -1038,3 +1038,42 @@ describe('scanGlobalDiamondInventory', () => {
     ).toEqual([STOCK_B.toLowerCase()]);
   });
 });
+
+describe('createFileInventoryStore concurrency', () => {
+  it('serializes 10 concurrent mergeWrite calls across store instances without losing vaults', async () => {
+    const tmpDir = await fs.mkdtemp(
+      path.join(os.tmpdir(), 'crtv3-inv-concurrent-')
+    );
+    const filePath = path.join(tmpDir, 'inventory.json');
+
+    try {
+      const vaults = Array.from({ length: 10 }, (_, i) => {
+        const hex = (i + 1).toString(16).padStart(40, '0');
+        return `0x${hex}` as `0x${string}`;
+      });
+
+      // Use separate store instances pointing to the same file to verify cross-instance serialization
+      await Promise.all(
+        vaults.map((v, idx) =>
+          createFileInventoryStore(filePath).mergeWrite(
+            v,
+            [STOCK_A],
+            STOCK_FACET_DEPLOY_BLOCK + BigInt(idx + 1)
+          )
+        )
+      );
+
+      const reader = createFileInventoryStore(filePath);
+      for (let i = 0; i < vaults.length; i++) {
+        const entry = await reader.read(vaults[i]);
+        expect(entry).not.toBeNull();
+        expect(entry?.stocks).toEqual([STOCK_A]);
+        expect(entry?.lastScannedBlock).toBe(
+          STOCK_FACET_DEPLOY_BLOCK + BigInt(i + 1)
+        );
+      }
+    } finally {
+      await fs.rm(tmpDir, { recursive: true, force: true });
+    }
+  });
+});
