@@ -4,24 +4,49 @@ import type { SupabaseClient } from '@supabase/supabase-js';
 import { createServiceClient } from '@/lib/sdk/supabase/service';
 import { fetchAllViews } from '@/app/api/livepeer/views';
 import { sumLivepeerViewMetrics } from '@/lib/livepeer/view-count';
+import { ambiguousPlaybackIdResponse } from '@/lib/livepeer/ambiguous-playback-response';
 import {
-  getStoredViewsCount,
+  AmbiguousPlaybackIdError,
+  resolveStoredViewsLookup,
   syncStoredViewsCount,
 } from '@/lib/livepeer/sync-view-count';
 import { serverLogger } from '@/lib/utils/logger';
 import { rateLimiters } from '@/lib/middleware/rateLimit';
+import { requirePlatformApiAccess } from '@/lib/middleware/platformApiAccess';
 import {
   LIVEPEER_NOT_CONFIGURED,
 } from '@/lib/sdk/livepeer/studioAuth';
 
+async function guardSyncViewsRequest(
+  request: NextRequest,
+): Promise<NextResponse | null> {
+  const verification = await checkBotIdDeep();
+  if (verification.isBot) {
+    return NextResponse.json({ error: 'Access denied' }, { status: 403 });
+  }
+
+  const access = await requirePlatformApiAccess(request, {
+    resource: 'views.metrics',
+  });
+  if (!access.allowed) {
+    return access.response;
+  }
+
+  const rl = await rateLimiters.standard(request);
+  if (rl) return rl;
+
+  return null;
+}
+
 function syncViewsErrorResponse(error: unknown) {
   serverLogger.error('Error syncing view count:', error);
 
+  if (error instanceof AmbiguousPlaybackIdError) {
+    return ambiguousPlaybackIdResponse(error.playbackId);
+  }
+
   if (error instanceof Error) {
-    if (
-      error.message.includes('Livepeer') ||
-      error.message.includes('playback')
-    ) {
+    if (error.message.includes('Livepeer')) {
       return NextResponse.json(
         {
           error: 'Livepeer API error',
@@ -63,10 +88,44 @@ async function syncViewsForPlayback(
   supabase: SupabaseClient,
   playbackId: string,
 ) {
+  const storedLookup = await resolveStoredViewsLookup(supabase, playbackId);
+  if (storedLookup.status === 'ambiguous') {
+    serverLogger.warn(
+      `View sync skipped for ${playbackId}: ambiguous playback_id catalog rows (stored lookup)`,
+    );
+    return ambiguousPlaybackIdResponse(playbackId);
+  }
+  if (storedLookup.status === 'error') {
+    serverLogger.warn(
+      `View sync failed for ${playbackId}: stored views lookup error`,
+    );
+    return NextResponse.json(
+      {
+        success: false,
+        playbackId,
+        code: 'DATABASE_ERROR',
+        error: 'Unable to read stored view count',
+      },
+      { status: 503 },
+    );
+  }
+
   const viewsResult = await fetchAllViews(playbackId);
 
   if (!viewsResult.ok) {
-    const storedCount = await getStoredViewsCount(supabase, playbackId);
+    if (viewsResult.reason === 'ambiguous_playback_id') {
+      serverLogger.warn(
+        `View sync skipped for ${playbackId}: ambiguous playback_id catalog rows (metrics lookup)`,
+      );
+      const storedViewCount =
+        storedLookup.status === 'found' ? storedLookup.viewsCount : null;
+      return ambiguousPlaybackIdResponse(playbackId, {
+        viewCount: storedViewCount,
+      });
+    }
+
+    const storedCount =
+      storedLookup.status === 'found' ? storedLookup.viewsCount : 0;
 
     if (viewsResult.reason === 'not_configured') {
       return NextResponse.json(
@@ -119,12 +178,8 @@ export async function POST(
   request: NextRequest,
   { params }: { params: Promise<{ playbackId: string }> },
 ) {
-  const verification = await checkBotIdDeep();
-  if (verification.isBot) {
-    return NextResponse.json({ error: 'Access denied' }, { status: 403 });
-  }
-  const rl = await rateLimiters.standard(request);
-  if (rl) return rl;
+  const denied = await guardSyncViewsRequest(request);
+  if (denied) return denied;
 
   try {
     const { playbackId } = await params;
@@ -144,9 +199,12 @@ export async function POST(
 }
 
 export async function GET(
-  _request: NextRequest,
+  request: NextRequest,
   { params }: { params: Promise<{ playbackId: string }> },
 ) {
+  const denied = await guardSyncViewsRequest(request);
+  if (denied) return denied;
+
   try {
     const { playbackId } = await params;
 

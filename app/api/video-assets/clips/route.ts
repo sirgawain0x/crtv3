@@ -2,7 +2,7 @@ import { metric } from '@vercel/functions';
 import { NextRequest, NextResponse } from "next/server";
 import { checkBotIdDeep } from "@/lib/middleware/botIdGuard";
 import { rateLimiters } from "@/lib/middleware/rateLimit";
-import { createClipVideoAsset } from "@/services/video-assets";
+import { createClipVideoAsset } from "@/lib/video-assets/server-catalog";
 import { getClipThumbnailUrl } from "@/services/livepeer-clips";
 import { getStreamByPlaybackId } from "@/services/streams";
 import { serverLogger } from "@/lib/utils/logger";
@@ -56,20 +56,20 @@ async function handleClip(request: NextRequest) {
   }
 
   try {
-    if(resolveVideoProviderId()==='frameworks') {
-      const {address}=await requireWalletAuthFor(request,clipperAddress);
-      const db=createServiceClient();
-      const {data:authority,error:accessError}=await db.from('frameworks_vod_access')
-        .select('asset_id,playback_id,creator_id,parent_stream_id').eq('asset_id',assetId).maybeSingle();
-      if(accessError) throw new Error('Clip authority unavailable');
-      if(!authority?.parent_stream_id || authority.playback_id!==playbackId || authority.creator_id!==address)
-        return NextResponse.json({error:'Protected clip not found'},{status:404});
-      const canonicalParent=await resolveFrameworksPlaybackAlias(parentPlaybackId);
-      const {data:clip,error}=await db.from('video_assets').select('*').eq('asset_id',assetId)
-        .eq('playback_id',playbackId).eq('creator_id',address).eq('parent_playback_id',canonicalParent).eq('source_type','Clip').maybeSingle();
-      if(error) throw new Error('Clip catalog unavailable');
-      if(!clip) return NextResponse.json({error:'Protected clip not found'},{status:404});
-      return NextResponse.json({clip},{headers:{'Cache-Control':'private, no-store'}});
+    const { address } = await requireWalletAuthFor(request, clipperAddress);
+    if (resolveVideoProviderId() === 'frameworks') {
+      const db = createServiceClient();
+      const { data: authority, error: accessError } = await db.from('frameworks_vod_access')
+        .select('asset_id,playback_id,creator_id,parent_stream_id').eq('asset_id', assetId).maybeSingle();
+      if (accessError) throw new Error('Clip authority unavailable');
+      if (!authority?.parent_stream_id || authority.playback_id !== playbackId || authority.creator_id !== address)
+        return NextResponse.json({ error: 'Protected clip not found' }, { status: 404 });
+      const canonicalParent = await resolveFrameworksPlaybackAlias(parentPlaybackId);
+      const { data: clip, error } = await db.from('video_assets').select('*').eq('asset_id', assetId)
+        .eq('playback_id', playbackId).eq('creator_id', address).eq('parent_playback_id', canonicalParent).eq('source_type', 'Clip').maybeSingle();
+      if (error) throw new Error('Clip catalog unavailable');
+      if (!clip) return NextResponse.json({ error: 'Protected clip not found' }, { status: 404 });
+      return NextResponse.json({ clip }, { headers: { 'Cache-Control': 'private, no-store' } });
     }
     const [clipThumb, parentStream] = await Promise.all([
       getClipThumbnailUrl(playbackId),
@@ -87,7 +87,7 @@ async function handleClip(request: NextRequest) {
       parentStoryIpId: parentStoryIpId ?? null,
       clipStartMs: Number(clipStartMs),
       clipEndMs: Number(clipEndMs),
-      clipperAddress,
+      clipperAddress: address,
     });
     return NextResponse.json({ clip: row });
   } catch (e: any) {

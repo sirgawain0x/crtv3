@@ -1,9 +1,15 @@
 "use client";
 import { getLivepeerAsset } from "@/app/api/livepeer/assetUploadActions";
 import { Player } from "@/components/Player/Player";
+import { CreativeFrameworksPlayer } from "@/components/Player/CreativeFrameworksPlayer";
 import { Button } from "@/components/ui/button";
 import type { Src } from "@livepeer/react";
 import { getDetailPlaybackSource, PlaybackAuthorizationError } from "@/lib/hooks/livepeer/useDetailPlaybackSources";
+import {
+  fetchFrameworksPlaybackSession,
+  isFrameworksPlaybackUrl,
+  type FrameworksPlaybackSession,
+} from "@/lib/video-provider/frameworks/playback-session";
 import type { Asset } from "livepeer/models/components";
 import { useEffect, useRef, useState, useCallback } from "react";
 import { useWalletAuth } from "@/lib/auth/useWalletAuth";
@@ -41,9 +47,13 @@ type CreateThumbnailProps = {
   }) => Promise<void> | void;
 };
 
+type PreviewState =
+  | { state: "loading" | "verify" | "failed" }
+  | { state: "ready"; provider: "livepeer"; sources: Src[] }
+  | { state: "ready"; provider: "frameworks"; session: FrameworksPlaybackSession };
+
 export default function CreateThumbnail({
   livePeerAssetId,
-  thumbnailUri,
   videoAssetId,
   creatorAddress,
   metadataURI,
@@ -53,7 +63,7 @@ export default function CreateThumbnail({
   const [livepeerAssetData, setLivepeerAssetData] = useState<Asset>();
   const [lastCheckedAt, setLastCheckedAt] = useState<Date>();
   const [statusUnavailable, setStatusUnavailable] = useState(false);
-  const [preview, setPreview] = useState<{ state: "loading" | "verify" | "failed" } | { state: "ready"; sources: Src[] }>({ state: "loading" });
+  const [preview, setPreview] = useState<PreviewState>({ state: "loading" });
   const [previewAttempt, setPreviewAttempt] = useState(0);
   const walletAuth = useWalletAuth();
   const walletAuthRef = useRef(walletAuth);
@@ -81,6 +91,7 @@ export default function CreateThumbnail({
 
   const phase = livepeerAssetData?.status?.phase;
   const playbackId = phase === "ready" ? livepeerAssetData?.playbackId : undefined;
+  const isFrameworksAsset = isFrameworksPlaybackUrl(livepeerAssetData?.playbackUrl);
 
   useEffect(() => {
     if (!livePeerAssetId) return;
@@ -145,12 +156,22 @@ export default function CreateThumbnail({
         const auth = walletAuthRef.current;
         const headers = previewAttempt ? await auth.getAuthHeaders() : auth.getCachedAuthHeaders();
         if (controller.signal.aborted) return;
-        const sources = await getDetailPlaybackSource(previewPlaybackId, {
-          authHeaders: headers ?? undefined,
-          signal: controller.signal,
-        });
-        if (!sources?.length) throw new Error("Playback preview missing a source");
-        if (!controller.signal.aborted) setPreview({ state: "ready", sources });
+        if (isFrameworksAsset) {
+          const session = await fetchFrameworksPlaybackSession(previewPlaybackId, {
+            authHeaders: headers ?? undefined,
+            signal: controller.signal,
+          });
+          if (!controller.signal.aborted) {
+            setPreview({ state: "ready", provider: "frameworks", session });
+          }
+        } else {
+          const sources = await getDetailPlaybackSource(previewPlaybackId, {
+            authHeaders: headers ?? undefined,
+            signal: controller.signal,
+          });
+          if (!sources?.length) throw new Error("Playback preview missing a source");
+          if (!controller.signal.aborted) setPreview({ state: "ready", provider: "livepeer", sources });
+        }
       } catch (error) {
         if (!controller.signal.aborted) {
           setPreview({ state: error instanceof PlaybackAuthorizationError && !previewAttempt ? "verify" : "failed" });
@@ -165,7 +186,7 @@ export default function CreateThumbnail({
       clearTimeout(timeout);
       controller.abort();
     };
-  }, [playbackId, previewAttempt]);
+  }, [playbackId, isFrameworksAsset, previewAttempt]);
 
   const handlePreviewStalled = useCallback(() => setPreview({ state: "failed" }), []);
 
@@ -259,14 +280,29 @@ export default function CreateThumbnail({
             <div className="my-6">
               {preview.state === "ready" ? (
                 <>
-                  <Player
-                    title={livepeerAssetData?.name || "Video preview"}
-                    assetId={livepeerAssetData?.id}
-                    src={preview.sources}
-                    autoPlay={false}
-                    lowLatency={false}
-                    onStalled={handlePreviewStalled}
-                  />
+                  {preview.provider === "frameworks" ? (
+                    <CreativeFrameworksPlayer
+                      contentId={preview.session.contentId}
+                      contentType="vod"
+                      viewerJwt={preview.session.viewerJwt}
+                      autoplay={false}
+                      onStateChange={(state) => {
+                        if (state === "gateway_error" || state === "no_endpoint" || state === "error") {
+                          handlePreviewStalled();
+                        }
+                      }}
+                      onRetry={() => setPreviewAttempt((attempt) => attempt + 1)}
+                    />
+                  ) : (
+                    <Player
+                      title={livepeerAssetData?.name || "Video preview"}
+                      assetId={livepeerAssetData?.id}
+                      src={preview.sources}
+                      autoPlay={false}
+                      lowLatency={false}
+                      onStalled={handlePreviewStalled}
+                    />
+                  )}
                   <Button type="button" variant="ghost" size="sm" className="mt-2" onClick={() => setPreviewAttempt(attempt => attempt + 1)}>
                     Reload preview
                   </Button>

@@ -7,9 +7,15 @@ import {
   resolveViewCountSource,
   sumLivepeerViewMetrics,
 } from '@/lib/livepeer/view-count';
-import { getStoredViewsCount } from '@/lib/livepeer/sync-view-count';
+import {
+  ambiguousMetricsPlaybackIdJson,
+  ambiguousPlaybackIdJson,
+  ambiguousPlaybackNoStoreHeaders,
+} from '@/lib/livepeer/ambiguous-playback-response';
+import { resolveStoredViewsLookup } from '@/lib/livepeer/sync-view-count';
 import { serverLogger } from '@/lib/utils/logger';
 import { LIVEPEER_NOT_CONFIGURED } from '@/lib/sdk/livepeer/studioAuth';
+import { resolveVideoProviderId } from '@/lib/video-provider/config';
 import {
   platformApiOptionsResponse,
   requirePlatformApiAccess,
@@ -53,17 +59,61 @@ export async function GET(
       ), access);
     }
 
+    const isFrameworks = resolveVideoProviderId() === 'frameworks';
     const supabase = createServiceClient();
-    const dbViewCount = await getStoredViewsCount(supabase, playbackId);
+    const storedLookup = await resolveStoredViewsLookup(supabase, playbackId);
+
+    if (storedLookup.status === 'ambiguous') {
+      return withPlatformApiPaymentHeaders(
+        NextResponse.json(ambiguousPlaybackIdJson(playbackId), {
+          status: 409,
+          headers: ambiguousPlaybackNoStoreHeaders,
+        }),
+        access,
+      );
+    }
+
+    if (storedLookup.status === 'error') {
+      return withPlatformApiPaymentHeaders(
+        NextResponse.json(
+          {
+            success: false,
+            playbackId,
+            code: 'DATABASE_ERROR',
+            error: 'Unable to read stored view count',
+          },
+          { status: 503, headers: ambiguousPlaybackNoStoreHeaders },
+        ),
+        access,
+      );
+    }
+
+    const dbViewCount =
+      storedLookup.status === 'found' ? storedLookup.viewsCount : 0;
 
     const viewsResult = await fetchAllViews(playbackId);
+
+    if (!viewsResult.ok && viewsResult.reason === 'ambiguous_playback_id') {
+      const storedViewCount =
+        storedLookup.status === 'found' ? storedLookup.viewsCount : null;
+      return withPlatformApiPaymentHeaders(
+        NextResponse.json(
+          ambiguousMetricsPlaybackIdJson(playbackId, storedViewCount),
+          {
+            status: 409,
+            headers: ambiguousPlaybackNoStoreHeaders,
+          },
+        ),
+        access,
+      );
+    }
     const livepeerAvailable = viewsResult.ok;
     const livepeerTotal = viewsResult.ok
       ? sumLivepeerViewMetrics(viewsResult.metrics)
       : 0;
 
     if (!viewsResult.ok && viewsResult.reason === 'not_configured') {
-      if (dbViewCount > 0) {
+      if (isFrameworks || dbViewCount > 0) {
         return withPlatformApiPaymentHeaders(NextResponse.json(
           {
             success: true,
@@ -74,7 +124,7 @@ export async function GET(
             playtimeMins: 0,
             legacyViewCount: 0,
             livepeerAvailable: false,
-            code: LIVEPEER_NOT_CONFIGURED,
+            ...(!isFrameworks ? { code: LIVEPEER_NOT_CONFIGURED } : {}),
           },
           { headers: noStoreHeaders },
         ), access);
@@ -90,7 +140,11 @@ export async function GET(
     }
 
     const displayTotal = mergeViewCounts(dbViewCount, livepeerTotal);
-    const source = resolveViewCountSource(livepeerTotal, dbViewCount);
+    const source = resolveViewCountSource(
+      livepeerTotal,
+      dbViewCount,
+      isFrameworks ? 'frameworks' : 'livepeer',
+    );
 
     return withPlatformApiPaymentHeaders(NextResponse.json(
       {
@@ -103,7 +157,11 @@ export async function GET(
         legacyViewCount: 0,
         livepeerAvailable,
         ...(!livepeerAvailable
-          ? { code: 'LIVEPEER_VIEWS_UNAVAILABLE' as const }
+          ? {
+              code: isFrameworks
+                ? ('FRAMEWORKS_VIEWS_UNAVAILABLE' as const)
+                : ('LIVEPEER_VIEWS_UNAVAILABLE' as const),
+            }
           : {}),
       },
       { headers: noStoreHeaders },

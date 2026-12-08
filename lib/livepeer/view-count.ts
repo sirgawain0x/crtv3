@@ -13,16 +13,17 @@ export function sumLivepeerViewMetrics(metrics: {
   return (metrics.viewCount ?? 0) + (metrics.legacyViewCount ?? 0);
 }
 
-export type ViewCountSource = 'livepeer' | 'database' | 'merged';
+export type ViewCountSource = 'livepeer' | 'frameworks' | 'database' | 'merged';
 
 export function resolveViewCountSource(
-  livepeerTotal: number,
+  providerTotal: number,
   dbViewCount: number,
+  providerSource: 'livepeer' | 'frameworks' = 'livepeer',
 ): ViewCountSource {
-  if (livepeerTotal > 0 && dbViewCount > 0 && livepeerTotal !== dbViewCount) {
+  if (providerTotal > 0 && dbViewCount > 0 && providerTotal !== dbViewCount) {
     return 'merged';
   }
-  if (livepeerTotal > 0 && livepeerTotal >= dbViewCount) return 'livepeer';
+  if (providerTotal > 0 && providerTotal >= dbViewCount) return providerSource;
   if (dbViewCount > 0) return 'database';
   return 'merged';
 }
