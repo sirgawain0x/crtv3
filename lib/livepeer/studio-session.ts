@@ -1,9 +1,7 @@
 import "server-only";
 
-import {
-  livepeerStudioApiBaseUrl,
-  resolveLivepeerStudioAuthToken,
-} from "@/lib/sdk/livepeer/studioAuth";
+import { livepeerStudioApiPath } from "@/lib/livepeer/studio-api-path";
+import { resolveLivepeerStudioAuthToken } from "@/lib/sdk/livepeer/studioAuth";
 import type { StreamSession } from "@/lib/video-provider/types";
 
 function authHeaders(): HeadersInit {
@@ -18,8 +16,14 @@ function authHeaders(): HeadersInit {
 }
 
 /**
- * GET /session/{id} — Livepeer Studio OpenAPI `getSession`; Session.parentId is the parent stream.
+ * GET /api/session/{id} — Livepeer Studio OpenAPI (`getSession`); Session.parentId is the parent stream.
+ * @see https://docs.livepeer.org/api-reference/session/get
  */
+export function livepeerSessionRequestUrl(sessionId: string): string {
+  const trimmed = sessionId.trim();
+  return livepeerStudioApiPath(`/session/${encodeURIComponent(trimmed)}`);
+}
+
 export async function getLivepeerSessionOrNull(
   sessionId: string,
 ): Promise<StreamSession | null> {
@@ -28,10 +32,9 @@ export async function getLivepeerSessionOrNull(
     return null;
   }
 
-  const res = await fetch(
-    `${livepeerStudioApiBaseUrl()}/session/${encodeURIComponent(trimmed)}`,
-    { headers: authHeaders() },
-  );
+  const res = await fetch(livepeerSessionRequestUrl(trimmed), {
+    headers: authHeaders(),
+  });
 
   if (res.status === 404) {
     return null;

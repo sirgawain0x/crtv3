@@ -3,9 +3,10 @@ import "server-only";
 import {
   getLivepeerAsset,
   getLivepeerStreamOrNull,
-  getStreamSessions,
 } from "@/lib/livepeer/studio-api";
+import { getLivepeerSessionOrNull } from "@/lib/livepeer/studio-session";
 import { livepeerCreatorMatchesCaller } from "@/lib/video-assets/creator-identity";
+import { resolveVideoProviderId } from "@/lib/video-provider/config";
 import type { AssetSource, AssetSummary, CreatorIdRef } from "@/lib/video-provider/types";
 import { getStreamByPlaybackId, getStreamByStreamId } from "@/services/streams";
 import {
@@ -24,6 +25,19 @@ function readRecordingSessionId(asset: AssetSummary): string | null {
   }
   const sessionId = asset.source.sessionId;
   return typeof sessionId === "string" && sessionId.length > 0 ? sessionId : null;
+}
+
+/** FrameWorks `mapVodToSummary` recordings carry `streamId` only (no Livepeer `sessionId`). */
+function readRecordingStreamId(asset: AssetSummary): string | null {
+  if (asset.source?.type !== "recording") {
+    return null;
+  }
+  const streamId = asset.source.streamId;
+  return typeof streamId === "string" && streamId.length > 0 ? streamId : null;
+}
+
+function recordingUsesStreamIdProvenance(asset: AssetSummary): boolean {
+  return Boolean(readRecordingStreamId(asset)) && !readRecordingSessionId(asset);
 }
 
 /**
@@ -54,12 +68,17 @@ function readClipSourceFields(asset: AssetSummary): {
   };
 }
 
-async function sessionBelongsToStream(
+/**
+ * Clip/live provenance: GET /api/session/{id} and compare parentId (not the stream
+ * sessions list with record=true, which omits non-recorded sessions).
+ * @see https://docs.livepeer.org/api-reference/session/get
+ */
+async function sessionParentIsStream(
   streamId: string,
   sessionId: string,
 ): Promise<boolean> {
-  const sessions = await getStreamSessions(streamId, { record: true });
-  return sessions.some((session) => session.id === sessionId);
+  const session = await getLivepeerSessionOrNull(sessionId);
+  return session?.parentId === streamId;
 }
 
 async function referencedSourceProvesParentStream(
@@ -82,7 +101,7 @@ async function referencedSourceProvesParentStream(
   const recordingSession = readRecordingSessionId(referenced);
   if (
     recordingSession &&
-    (await sessionBelongsToStream(parentStream.stream_id, recordingSession))
+    (await sessionParentIsStream(parentStream.stream_id, recordingSession))
   ) {
     return true;
   }
@@ -93,7 +112,7 @@ async function referencedSourceProvesParentStream(
   }
   if (
     clipFields.sessionId &&
-    (await sessionBelongsToStream(parentStream.stream_id, clipFields.sessionId))
+    (await sessionParentIsStream(parentStream.stream_id, clipFields.sessionId))
   ) {
     return true;
   }
@@ -120,7 +139,7 @@ async function proveClipDerivesFromParentStream(
 
   if (
     sessionId != null &&
-    (await sessionBelongsToStream(parentStream.stream_id, sessionId))
+    (await sessionParentIsStream(parentStream.stream_id, sessionId))
   ) {
     proven = true;
   }
@@ -219,30 +238,10 @@ export async function verifyLivepeerClipForCatalog(
   };
 }
 
-export async function verifyLivepeerRecordingForCatalog(
-  asset: AssetSummary,
+async function assertRecordingStreamOwnership(
   expectedCreatorId: string,
   parentStreamId: string,
-): Promise<AssetSummary & { playbackId: string }> {
-  if (!asset.id || !asset.playbackId) {
-    throw new LivepeerCatalogForbiddenError("Recording asset identity incomplete");
-  }
-
-  if (asset.source?.type !== "recording") {
-    throw new LivepeerCatalogForbiddenError("Asset is not a stream recording");
-  }
-
-  const sessionId = readRecordingSessionId(asset);
-  if (!sessionId) {
-    throw new LivepeerCatalogForbiddenError("Recording asset missing sessionId");
-  }
-
-  if (!(await sessionBelongsToStream(parentStreamId, sessionId))) {
-    throw new LivepeerCatalogForbiddenError(
-      "Recording session does not belong to parent stream",
-    );
-  }
-
+): Promise<void> {
   const stream = await getStreamByStreamId(parentStreamId);
   if (!stream) {
     throw new LivepeerCatalogForbiddenError("No catalog stream for recording source");
@@ -256,18 +255,58 @@ export async function verifyLivepeerRecordingForCatalog(
     );
   }
 
-  const livepeerStream = await getLivepeerStreamOrNull(parentStreamId);
-  const livepeerCreator = livepeerStream
-    ? readCreatorAddress(livepeerStream as typeof livepeerStream & { creatorId?: CreatorIdRef })
-    : null;
-  if (
-    livepeerCreator &&
-    !(await livepeerCreatorMatchesCaller(expectedCreatorId, livepeerCreator))
-  ) {
-    throw new LivepeerCatalogForbiddenError(
-      "Livepeer stream creatorId does not match catalog owner",
-    );
+  if (resolveVideoProviderId() === "livepeer") {
+    const livepeerStream = await getLivepeerStreamOrNull(parentStreamId);
+    const livepeerCreator = livepeerStream
+      ? readCreatorAddress(
+          livepeerStream as typeof livepeerStream & { creatorId?: CreatorIdRef },
+        )
+      : null;
+    if (
+      livepeerCreator &&
+      !(await livepeerCreatorMatchesCaller(expectedCreatorId, livepeerCreator))
+    ) {
+      throw new LivepeerCatalogForbiddenError(
+        "Livepeer stream creatorId does not match catalog owner",
+      );
+    }
   }
+}
+
+export async function verifyLivepeerRecordingForCatalog(
+  asset: AssetSummary,
+  expectedCreatorId: string,
+  parentStreamId: string,
+): Promise<AssetSummary & { playbackId: string }> {
+  if (!asset.id || !asset.playbackId) {
+    throw new LivepeerCatalogForbiddenError("Recording asset identity incomplete");
+  }
+
+  if (asset.source?.type !== "recording") {
+    throw new LivepeerCatalogForbiddenError("Asset is not a stream recording");
+  }
+
+  if (recordingUsesStreamIdProvenance(asset)) {
+    const recordingStreamId = readRecordingStreamId(asset)!;
+    if (recordingStreamId !== parentStreamId) {
+      throw new LivepeerCatalogForbiddenError(
+        "Recording streamId does not match parent stream",
+      );
+    }
+  } else {
+    const sessionId = readRecordingSessionId(asset);
+    if (!sessionId) {
+      throw new LivepeerCatalogForbiddenError("Recording asset missing sessionId");
+    }
+
+    if (!(await sessionParentIsStream(parentStreamId, sessionId))) {
+      throw new LivepeerCatalogForbiddenError(
+        "Recording session does not belong to parent stream",
+      );
+    }
+  }
+
+  await assertRecordingStreamOwnership(expectedCreatorId, parentStreamId);
 
   return { ...asset, playbackId: asset.playbackId };
 }

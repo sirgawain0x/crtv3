@@ -33,6 +33,7 @@ vi.mock("@/services/livepeer-clips", () => ({
   getClipThumbnailUrl: mocks.thumb,
 }));
 
+import { LivepeerCatalogForbiddenError } from "@/lib/video-assets/catalog-errors";
 import { persistRecordingAsset } from "./livestream-recordings";
 
 const recording = {
@@ -79,5 +80,26 @@ describe("persistRecordingAsset", () => {
       assetId: "rec-1",
     });
     expect(mocks.create).not.toHaveBeenCalled();
+  });
+
+  it("skips permanently on catalog forbidden without throwing", async () => {
+    mocks.verify.mockRejectedValue(
+      new LivepeerCatalogForbiddenError("Recording stream creator does not match catalog owner"),
+    );
+    const result = await persistRecordingAsset(recording);
+    expect(result).toMatchObject({ outcome: "skipped", reason: "catalog_forbidden" });
+  });
+
+  it("propagates transient insert failures for webhook retry", async () => {
+    mocks.create.mockRejectedValue(new Error("database unavailable"));
+    await expect(persistRecordingAsset(recording)).rejects.toThrow(
+      "database unavailable",
+    );
+  });
+
+  it("persists when thumbnail resolution throws", async () => {
+    mocks.thumb.mockRejectedValue(new Error("playback info timeout"));
+    const result = await persistRecordingAsset(recording);
+    expect(result).toEqual({ outcome: "persisted", row: { id: 1 } });
   });
 });

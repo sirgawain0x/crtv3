@@ -38,6 +38,16 @@ describe("resolveParentStreamIdForRecording", () => {
     ).resolves.toEqual({ streamId, source: "recording_session" });
   });
 
+  it("uses streamId on recording source without session lookup", async () => {
+    await expect(
+      resolveParentStreamIdForRecording({
+        id: "fw-rec",
+        source: { type: "recording", streamId },
+      }),
+    ).resolves.toEqual({ streamId, source: "frameworks_stream_id" });
+    expect(mocks.getSession).not.toHaveBeenCalled();
+  });
+
   it("returns explicit reason when session parent is missing", async () => {
     mocks.getSession.mockResolvedValue({ id: sessionId });
     await expect(

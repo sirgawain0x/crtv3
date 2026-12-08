@@ -12,6 +12,10 @@ import { resolveParentStreamIdForRecording } from "@/lib/livepeer/recording-pare
 import { getClipThumbnailUrl } from "@/services/livepeer-clips";
 import { getStreamByStreamId } from "@/services/streams";
 import { verifyLivepeerRecordingForCatalog } from "@/lib/video-assets/livepeer-catalog-ownership";
+import {
+  LivepeerCatalogForbiddenError,
+  PlaybackIdBindingConflictError,
+} from "@/lib/video-assets/catalog-errors";
 import { createLivestreamVideoAsset } from "@/lib/video-assets/server-catalog";
 import { serverLogger } from "@/lib/utils/logger";
 
@@ -79,22 +83,47 @@ export async function persistRecordingAsset(
     return { outcome: "skipped", reason: "save_recording_disabled", assetId, streamId };
   }
 
+  let verified: LivepeerAssetSummary & { playbackId: string };
   try {
-    const verified = await verifyLivepeerRecordingForCatalog(
+    verified = await verifyLivepeerRecordingForCatalog(
       asset,
       stream.creator_id,
       streamId,
     );
+  } catch (err) {
+    if (err instanceof LivepeerCatalogForbiddenError) {
+      serverLogger.warn("Recording catalog rejected (permanent)", {
+        assetId,
+        streamId,
+        message: err.message,
+      });
+      return {
+        outcome: "skipped",
+        reason: "catalog_forbidden",
+        assetId,
+        streamId,
+      };
+    }
+    throw err;
+  }
 
-    const thumbnailUrl = await resolveThumbnail(
-      verified.playbackId,
-      stream.thumbnail_url,
-    );
-    const durationSec =
-      verified.videoSpec?.duration != null
-        ? Math.round(verified.videoSpec.duration)
-        : null;
+  let thumbnailUrl: string | null = stream.thumbnail_url ?? null;
+  try {
+    thumbnailUrl = await resolveThumbnail(verified.playbackId, stream.thumbnail_url);
+  } catch (err) {
+    serverLogger.warn("Recording thumbnail resolve failed; persisting without asset thumb", {
+      assetId,
+      streamId,
+      err,
+    });
+  }
 
+  const durationSec =
+    verified.videoSpec?.duration != null
+      ? Math.round(verified.videoSpec.duration)
+      : null;
+
+  try {
     const row = await createLivestreamVideoAsset({
       assetId: verified.id,
       playbackId: verified.playbackId,
@@ -114,17 +143,20 @@ export async function persistRecordingAsset(
 
     return { outcome: "persisted", row };
   } catch (err) {
-    serverLogger.error("Recording catalog verification or insert failed", {
-      assetId,
-      streamId,
-      err,
-    });
-    return {
-      outcome: "skipped",
-      reason: "catalog_verification_or_insert_failed",
-      assetId,
-      streamId,
-    };
+    if (err instanceof PlaybackIdBindingConflictError) {
+      serverLogger.warn("Recording catalog playback conflict (permanent)", {
+        assetId,
+        streamId,
+        message: err.message,
+      });
+      return {
+        outcome: "skipped",
+        reason: "playback_id_conflict",
+        assetId,
+        streamId,
+      };
+    }
+    throw err;
   }
 }
 
@@ -192,7 +224,7 @@ export async function finalizeStreamRecordings(streamId: string) {
         sessionId: session.id,
         err,
       });
-      skipped += 1;
+      throw err;
     }
   }
 

@@ -5,13 +5,21 @@ const mocks = vi.hoisted(() => ({
   getStreamOrNull: vi.fn(),
   getStreamByPlaybackId: vi.fn(),
   getStreamByStreamId: vi.fn(),
-  getStreamSessions: vi.fn(),
+  getSession: vi.fn(),
+  providerId: vi.fn(() => "livepeer"),
+}));
+
+vi.mock("@/lib/video-provider/config", () => ({
+  resolveVideoProviderId: () => mocks.providerId(),
 }));
 
 vi.mock("@/lib/livepeer/studio-api", () => ({
   getLivepeerAsset: mocks.getAsset,
   getLivepeerStreamOrNull: mocks.getStreamOrNull,
-  getStreamSessions: mocks.getStreamSessions,
+}));
+
+vi.mock("@/lib/livepeer/studio-session", () => ({
+  getLivepeerSessionOrNull: mocks.getSession,
 }));
 
 vi.mock("@/services/streams", () => ({
@@ -46,7 +54,7 @@ describe("verifyLivepeerClipForCatalog", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     mocks.getStreamByPlaybackId.mockResolvedValue(parentStreamRow);
-    mocks.getStreamSessions.mockResolvedValue([{ id: sessionId }]);
+    mocks.getSession.mockResolvedValue({ id: sessionId, parentId: streamUuid });
   });
 
   const specClipAsset = {
@@ -186,6 +194,7 @@ describe("verifyLivepeerClipForCatalog", () => {
 describe("verifyLivepeerRecordingForCatalog", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    mocks.providerId.mockReturnValue("livepeer");
     mocks.getStreamByStreamId.mockResolvedValue({
       creator_id: owner,
       playback_id: parentPlay,
@@ -194,7 +203,7 @@ describe("verifyLivepeerRecordingForCatalog", () => {
       id: streamUuid,
       creatorId: { type: "unverified", value: owner },
     });
-    mocks.getStreamSessions.mockResolvedValue([{ id: sessionId }]);
+    mocks.getSession.mockResolvedValue({ id: sessionId, parentId: streamUuid });
   });
 
   it("accepts OpenAPI-shaped recording sources via session on parent stream", async () => {
@@ -223,5 +232,38 @@ describe("verifyLivepeerRecordingForCatalog", () => {
         streamUuid,
       ),
     ).rejects.toBeInstanceOf(LivepeerCatalogForbiddenError);
+  });
+
+  it("accepts FrameWorks-shaped recordings with streamId and no sessionId", async () => {
+    mocks.providerId.mockReturnValue("livepeer");
+    await expect(
+      verifyLivepeerRecordingForCatalog(
+        {
+          id: "rec-fw",
+          playbackId: "rec-play",
+          source: { type: "recording", streamId: streamUuid },
+        },
+        owner,
+        streamUuid,
+      ),
+    ).resolves.toMatchObject({ playbackId: "rec-play" });
+    expect(mocks.getSession).not.toHaveBeenCalled();
+  });
+
+  it("proves clip session via GET session parentId without record filter", async () => {
+    mocks.getSession.mockResolvedValue({ id: sessionId, parentId: streamUuid });
+    mocks.getAsset.mockResolvedValue({
+      id: "clip-1",
+      playbackId: "real-play",
+      source: { type: "clip", sessionId },
+    });
+    await expect(
+      verifyLivepeerClipForCatalog({
+        assetId: "clip-1",
+        playbackIdFromClient: "real-play",
+        parentPlaybackId: parentPlay,
+        clipperAddress: owner,
+      }),
+    ).resolves.toBeDefined();
   });
 });

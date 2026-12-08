@@ -4,7 +4,7 @@ import { getLivepeerSessionOrNull } from "@/lib/livepeer/studio-session";
 import type { LivepeerAssetSummary } from "@/lib/livepeer/studio-api";
 
 export type ResolveRecordingParentStreamResult =
-  | { streamId: string; source: "webhook_hint" | "recording_session" }
+  | { streamId: string; source: "webhook_hint" | "recording_session" | "frameworks_stream_id" }
   | { streamId: null; reason: string };
 
 /**
@@ -21,6 +21,11 @@ export async function resolveParentStreamIdForRecording(
 
   if (asset.source?.type !== "recording") {
     return { streamId: null, reason: "not_a_recording_asset" };
+  }
+
+  const streamIdFromSource = asset.source.streamId;
+  if (streamIdFromSource?.trim()) {
+    return { streamId: streamIdFromSource.trim(), source: "frameworks_stream_id" };
   }
 
   const sessionId = asset.source.sessionId;
