@@ -1118,4 +1118,64 @@ describe('MeTokenStockVault', () => {
       })
     );
   });
+
+  it('shows off-hours market-closed fallback when HYBRID_INDEX valuation is unavailable while keeping stock withdrawals visible', async () => {
+    mocks.vaultOverride = {
+      isPhase3Installed: true,
+      config: {
+        ...DEFAULT_CONFIG,
+        enabled: true,
+        mode: StockStrategyMode.HYBRID_INDEX,
+        targetStockBps: 8000,
+        basketStocks: [
+          CUSTOM_STOCK,
+          '0xb20000000000000000000000000000000000aaaa',
+        ],
+        basketWeightsBps: [5000, 5000],
+      },
+      hybridIndexSnapshot: null,
+      positions: [
+        {
+          stock: CUSTOM_STOCK,
+          stockDecimals: 8,
+          inActiveBasket: true,
+          isApproved: true,
+          rawBalance: BigInt(100_000_000),
+          scaledBalance: BigInt(100_000_000),
+          currentMultiplier: BigInt('1000000000000000000'),
+          principalScaledBalance: BigInt(100_000_000),
+          costBasisAsset: '0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913',
+          costBasisSymbol: 'USDC',
+          costBasisDecimals: 6,
+          costBasis: BigInt(200_000_000),
+          multiplierDeltaRaw: BigInt(0),
+        },
+      ],
+    };
+
+    await act(async () => {
+      root.render(<MeTokenStockVault meToken={METOKEN_A} />);
+    });
+
+    expect(container.textContent).toContain('Valuation unavailable');
+    expect(container.textContent).toContain(
+      'Live USD valuation is temporarily unavailable'
+    );
+    expect(container.textContent).not.toContain('Market closed');
+
+    const withdrawBtn = Array.from(container.querySelectorAll('button')).find(
+      (b) => b.textContent?.trim() === 'Withdraw'
+    ) as HTMLButtonElement;
+    expect(withdrawBtn).toBeTruthy();
+    expect(withdrawBtn.disabled).toBe(false);
+
+    await act(async () => {
+      withdrawBtn.click();
+    });
+    expect(mocks.withdrawStock).toHaveBeenCalledWith(
+      CUSTOM_STOCK,
+      BigInt(100_000_000),
+      DEFAULT_CONFIG.beneficiary
+    );
+  });
 });

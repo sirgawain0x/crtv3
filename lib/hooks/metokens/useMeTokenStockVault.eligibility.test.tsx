@@ -9,10 +9,10 @@ import {
 } from '@/lib/contracts/metokens/stockFacet';
 import {
   clearStockVaultInventoryCache,
-  STOCK_FACET_DEPLOY_BLOCK,
-  STOCK_INVENTORY_LOG_CHUNK_SIZE,
 } from '@/lib/metokens/stockVaultInventory';
 import { useMeTokenStockVault } from './useMeTokenStockVault';
+
+const originalFetch = global.fetch;
 
 const mocks = vi.hoisted(() => ({
   wallet: '0x1111111111111111111111111111111111111111' as const,
@@ -20,8 +20,7 @@ const mocks = vi.hoisted(() => ({
   wait: vi.fn(),
   read: vi.fn(),
   multicall: vi.fn(),
-  getBlockNumber: vi.fn(),
-  getLogs: vi.fn(),
+  fetch: vi.fn(),
   toast: vi.fn(),
   authorize: vi.fn<(wallet: `0x${string}`) => Promise<boolean>>(),
 }));
@@ -40,8 +39,6 @@ vi.mock('@/lib/viem', () => ({
   publicClient: {
     readContract: mocks.read,
     multicall: mocks.multicall,
-    getBlockNumber: mocks.getBlockNumber,
-    getLogs: mocks.getLogs,
   },
 }));
 vi.mock('@/lib/hooks/wallet/useGasSponsorship', () => ({
@@ -74,13 +71,25 @@ beforeEach(async () => {
   vi.resetAllMocks();
   clearStockVaultInventoryCache();
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+  global.fetch = mocks.fetch as unknown as typeof fetch;
+  mocks.fetch.mockResolvedValue({
+    ok: true,
+    json: async () => ({ stocks: [], historyIncomplete: false }),
+  });
   mocks.read.mockImplementation(async ({ functionName }) => {
-    if (functionName === 'getMeTokenInfo') return { hubId: 0n };
+    if (functionName === 'getMeTokenInfo') return { hubId: 0n, owner: mocks.wallet };
     return zeroAddress;
   });
+  mocks.multicall.mockImplementation(async ({ contracts }) => {
+    if (contracts?.[0]?.functionName === 'isB20') {
+      return [true];
+    }
+    if (contracts?.[0]?.functionName === 'isPaused') {
+      return [false, 0n, 0n, 0n];
+    }
+    return [];
+  });
   mocks.authorize.mockResolvedValue(false);
-  mocks.getBlockNumber.mockResolvedValue(STOCK_FACET_DEPLOY_BLOCK + 500n);
-  mocks.getLogs.mockResolvedValue([]);
   mocks.send.mockResolvedValue({ hash: '0x123' });
   mocks.wait.mockResolvedValue('0x456');
   root = createRoot(document.createElement('div'));
@@ -89,6 +98,7 @@ beforeEach(async () => {
 
 afterEach(async () => {
   await act(async () => root.unmount());
+  global.fetch = originalFetch;
   vi.unstubAllGlobals();
 });
 
@@ -161,16 +171,23 @@ it('blocks configureHybridIndex when denied and still discovers arbitrary off-ba
     return zeroAddress;
   });
 
-  // Per-vault event log discovery returns the arbitrary historical stock without catalog or oracle
-  mocks.getLogs.mockImplementation(async ({ event }) => {
-    if (event?.name === 'StockConverted') {
-      return [{ args: { stockOut: arbitraryOffBasketStock } }];
-    }
-    return [];
+  // Server-side indexed inventory returns the arbitrary historical stock without catalog or oracle
+  mocks.fetch.mockResolvedValueOnce({
+    ok: true,
+    json: async () => ({
+      stocks: [arbitraryOffBasketStock],
+      historyIncomplete: false,
+    }),
   });
 
-  mocks.multicall.mockImplementation(async ({ contracts }) =>
-    contracts.map((c: { functionName: string; args?: readonly unknown[] }) => {
+  mocks.multicall.mockImplementation(async ({ contracts }) => {
+    if (contracts?.[0]?.functionName === 'isB20') {
+      return [true];
+    }
+    if (contracts?.[0]?.functionName === 'isPaused') {
+      return [false, 0n, 0n, 0n];
+    }
+    return contracts.map((c: { functionName: string; args?: readonly unknown[] }) => {
       if (c.functionName === 'getPendingStockFees') {
         return { status: 'success', result: 0n };
       }
@@ -197,8 +214,8 @@ it('blocks configureHybridIndex when denied and still discovers arbitrary off-ba
         };
       }
       return { status: 'failure' };
-    })
-  );
+    });
+  });
 
   await act(async () => {
     await vault.refetch();
@@ -223,14 +240,11 @@ it('blocks configureHybridIndex when denied and still discovers arbitrary off-ba
   expect(mocks.send).not.toHaveBeenCalled();
 
   // 2. Even with catalog = [], stale/reverting snapshot, and token outside KNOWN_BASE_B20_STOCKS,
-  //    the arbitrary off-basket holding is discovered via bounded log queries and is withdrawable!
-  expect(mocks.getLogs).toHaveBeenCalled();
-  for (const [params] of mocks.getLogs.mock.calls) {
-    expect(params.fromBlock).toBeGreaterThanOrEqual(STOCK_FACET_DEPLOY_BLOCK);
-    expect(params.toBlock - params.fromBlock).toBeLessThan(
-      STOCK_INVENTORY_LOG_CHUNK_SIZE
-    );
-  }
+  //    the arbitrary off-basket holding is discovered via server-side indexed inventory and is withdrawable!
+  expect(mocks.fetch).toHaveBeenCalledWith(
+    expect.stringContaining('/api/metokens/stock-vault/inventory?meToken='),
+    expect.any(Object)
+  );
   expect(vault.inventoryHistoryIncomplete).toBe(false);
   expect(vault.positions).toHaveLength(1);
   expect(vault.positions[0].stock.toLowerCase()).toBe(
@@ -239,10 +253,12 @@ it('blocks configureHybridIndex when denied and still discovers arbitrary off-ba
   expect(vault.positions[0].inActiveBasket).toBe(false);
   expect(vault.positions[0].rawBalance).toBe(250_000_000n);
 
-  // 3. On a subsequent refresh where the RPC rejects eth_getLogs (rate limit / range error),
+  // 3. On a subsequent refresh where the server inventory endpoint returns 502,
   //    keep the last successful inventory, flag inventoryHistoryIncomplete, and keep withdrawal working!
-  mocks.getBlockNumber.mockResolvedValue(STOCK_FACET_DEPLOY_BLOCK + 1_500n);
-  mocks.getLogs.mockRejectedValue(new Error('429 rate limit exceeded'));
+  mocks.fetch.mockResolvedValueOnce({
+    ok: false,
+    status: 502,
+  });
   await act(async () => {
     await vault.refetch();
   });
@@ -311,7 +327,7 @@ it('flags incomplete history when initial log scan fails while keeping address-b
     return zeroAddress;
   });
   mocks.multicall.mockResolvedValue([]);
-  mocks.getLogs.mockRejectedValue(new Error('block range exceeded'));
+  mocks.fetch.mockResolvedValueOnce({ ok: false, status: 502 });
 
   await act(async () => {
     await vault.refetch();
@@ -361,7 +377,7 @@ it('finishes vault loading and exposes beneficiary while background history scan
     return zeroAddress;
   });
   mocks.multicall.mockResolvedValue([]);
-  mocks.getLogs.mockReturnValue(pendingLogs);
+  mocks.fetch.mockReturnValueOnce(pendingLogs);
 
   await act(async () => {
     await vault.refetch();
@@ -418,11 +434,12 @@ it('preserves background-discovered off-basket holdings when foreground reads fi
     return zeroAddress;
   });
 
-  mocks.getLogs.mockImplementation(async ({ event }) => {
-    if (event?.name === 'StockConverted') {
-      return [{ args: { stockOut: offBasketStock } }];
-    }
-    return [];
+  mocks.fetch.mockResolvedValueOnce({
+    ok: true,
+    json: async () => ({
+      stocks: [offBasketStock],
+      historyIncomplete: false,
+    }),
   });
 
   mocks.multicall.mockImplementation(async ({ contracts }) => {
@@ -636,4 +653,52 @@ it('ignores a stale refetch callback from vault A after switching to vault B wit
   });
   expect(vault.loading).toBe(false);
   expect(vault.config?.beneficiary).toBe(beneficiaryB);
+});
+
+it('blocks withdrawStock before wallet signature when B20 preflight detects paused transfers or unauthorized recipient, and encodes explicit resolved recipient', async () => {
+  // 1. Paused B20 token
+  mocks.multicall
+    .mockResolvedValueOnce([true])
+    .mockResolvedValueOnce([true, 0n, 0n, 0n]);
+  await act(async () => {
+    const res = await vault.withdrawStock(token, 10n, mocks.wallet);
+    expect(res).toBeNull();
+  });
+  expect(mocks.send).not.toHaveBeenCalled();
+  expect(mocks.toast).toHaveBeenCalledWith(
+    expect.objectContaining({
+      title: 'Withdrawal Blocked',
+      variant: 'destructive',
+    })
+  );
+
+  // 2. Unpaused, but receiver policy denies the payout wallet
+  mocks.toast.mockClear();
+  mocks.multicall
+    .mockResolvedValueOnce([true])
+    .mockResolvedValueOnce([false, 0n, 0n, 99n])
+    .mockResolvedValueOnce([true, false]);
+  await act(async () => {
+    const res = await vault.withdrawStock(token, 10n, mocks.wallet);
+    expect(res).toBeNull();
+  });
+  expect(mocks.send).not.toHaveBeenCalled();
+  expect(mocks.toast).toHaveBeenCalledWith(
+    expect.objectContaining({
+      title: 'Withdrawal Blocked',
+      variant: 'destructive',
+    })
+  );
+
+  // 3. Passing withdrawal encodes the exact resolved recipient (never zeroAddress) in calldata
+  mocks.send.mockClear();
+  mocks.multicall
+    .mockResolvedValueOnce([true])
+    .mockResolvedValueOnce([false, 0n, 0n, 0n]);
+  await act(async () => {
+    const res = await vault.withdrawStock(token, 10n); // default zeroAddress arg resolves to mocks.wallet (meTokenOwner)
+    expect(res).toBe('0x456');
+  });
+  const encodedCalldata = String(mocks.send.mock.calls[0]?.[0]?.uo?.data ?? '').toLowerCase();
+  expect(encodedCalldata).toContain(mocks.wallet.slice(2).toLowerCase());
 });

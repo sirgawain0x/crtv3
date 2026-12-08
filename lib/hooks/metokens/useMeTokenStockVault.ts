@@ -25,9 +25,10 @@ import {
   StockStrategyMode,
 } from '@/lib/contracts/metokens/stockFacet';
 import {
+  fetchVaultStockInventory,
   getCachedVaultStockInventory,
-  scanVaultStockInventory,
 } from '@/lib/metokens/stockVaultInventory';
+import { runB20WithdrawalPreflight } from '@/lib/metokens/b20Preflight';
 
 const ERC20_METADATA_ABI = [
   {
@@ -607,7 +608,7 @@ export function useMeTokenStockVault(
       };
 
       setInventoryHistoryLoading(true);
-      void scanVaultStockInventory(publicClient, meTokenAddress)
+      void fetchVaultStockInventory(meTokenAddress)
         .then(async (inventoryScan) => {
           if (isStale()) return;
           setInventoryHistoryIncomplete(inventoryScan.historyIncomplete);
@@ -1042,10 +1043,48 @@ export function useMeTokenStockVault(
   const withdrawStock = useCallback(
     async (stock: Address, rawAmount: bigint, recipient: Address = zeroAddress) => {
       if (!meTokenAddress) return null;
+
+      // Resolve exact on-chain payout address and require a non-zero destination before preflight
+      const resolvedRecipient =
+        recipient && recipient.toLowerCase() !== zeroAddress
+          ? recipient
+          : config?.beneficiary &&
+              config.beneficiary.toLowerCase() !== zeroAddress
+            ? config.beneficiary
+            : meTokenOwner ?? null;
+
+      if (!resolvedRecipient || resolvedRecipient.toLowerCase() === zeroAddress) {
+        toast({
+          title: 'Withdrawal Blocked',
+          description:
+            'Payout wallet destination is still loading or unavailable. Refresh and try again.',
+          variant: 'destructive',
+        });
+        return null;
+      }
+
+      // Run B20 withdrawal preflight against the exact recipient encoded in calldata (zero oracle reads)
+      if (typeof publicClient.multicall === 'function') {
+        const preflight = await runB20WithdrawalPreflight({
+          publicClient,
+          tokenAddress: stock,
+          diamondAddress: METOKEN_DIAMOND_BASE,
+          recipient: resolvedRecipient,
+        });
+        if (!preflight.ok) {
+          toast({
+            title: 'Withdrawal Blocked',
+            description: preflight.reason,
+            variant: 'destructive',
+          });
+          return null;
+        }
+      }
+
       const data = encodeFunctionData({
         abi: STOCK_FACET_ABI,
         functionName: 'withdrawStock',
-        args: [meTokenAddress, stock, rawAmount, recipient],
+        args: [meTokenAddress, stock, rawAmount, resolvedRecipient],
       });
       return sendDiamondCalls(
         [{ target: METOKEN_DIAMOND_BASE, data }],
@@ -1053,7 +1092,7 @@ export function useMeTokenStockVault(
         'Tokenized shares transferred to your eligible beneficiary wallet.'
       );
     },
-    [meTokenAddress, sendDiamondCalls]
+    [config?.beneficiary, meTokenAddress, meTokenOwner, sendDiamondCalls, toast]
   );
 
   const withdrawPendingFees = useCallback(

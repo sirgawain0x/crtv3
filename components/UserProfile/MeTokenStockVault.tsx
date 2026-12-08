@@ -818,6 +818,31 @@ export function MeTokenStockVault({
           </CardContent>
         </Card>
 
+        {/* Unavailable valuation fallback for Hybrid Index */}
+        {isPhase3Installed &&
+          config?.enabled &&
+          config?.mode === StockStrategyMode.HYBRID_INDEX &&
+          !hybridIndexSnapshot && (
+            <Card>
+              <CardHeader className="pb-2">
+                <div className="flex items-center justify-between gap-2 flex-wrap">
+                  <CardTitle className="text-base flex items-center gap-2">
+                    <TrendingUp className="h-4 w-4" />
+                    <span>Index Allocation</span>
+                  </CardTitle>
+                  <Badge variant="secondary" className="text-xs">
+                    Valuation unavailable
+                  </Badge>
+                </div>
+                <CardDescription className="text-xs">
+                  Live USD valuation is temporarily unavailable (price feeds may
+                  be paused outside market hours or the RPC request failed).
+                  Direct stock withdrawals and recovery remain available below.
+                </CardDescription>
+              </CardHeader>
+            </Card>
+          )}
+
         {/* Live Hybrid Index Allocation (Target vs. Actual) */}
         {isPhase3Installed &&
           config?.mode === StockStrategyMode.HYBRID_INDEX &&
@@ -1056,8 +1081,19 @@ export function MeTokenStockVault({
                       <Button
                         variant="outline"
                         size="sm"
-                        disabled={isSubmitting || pos.rawBalance === BigInt(0)}
-                        onClick={() => withdrawStock(pos.stock, pos.rawBalance)}
+                        disabled={
+                          isSubmitting ||
+                          pos.rawBalance === BigInt(0) ||
+                          !defaultRecoveryDestination
+                        }
+                        onClick={() => {
+                          if (!defaultRecoveryDestination) return;
+                          withdrawStock(
+                            pos.stock,
+                            pos.rawBalance,
+                            defaultRecoveryDestination
+                          );
+                        }}
                       >
                         Withdraw
                       </Button>
