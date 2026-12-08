@@ -1,5 +1,7 @@
 'use client';
 import * as Player from '@livepeer/react/player';
+import type { MediaContextValue, MediaScopedProps } from '@livepeer/react/player';
+import type { Scope } from '@radix-ui/react-context';
 import { Src } from '@livepeer/react';
 import { PlayIcon, PauseIcon, MuteIcon, UnmuteIcon } from '@livepeer/react/assets';
 import { useEffect, useState, useRef, useCallback, useMemo } from 'react';
@@ -8,6 +10,111 @@ import './Player.css';
 import { safelyPauseVideo } from '@/lib/utils/video-controls';
 import { CreativeBrandOverlay } from './CreativeBrandOverlay';
 import { frameworksHlsDiagnostics } from '@/lib/video-provider/frameworks/hls-diagnostics';
+
+const { useMediaContext, useStore } = Player;
+
+function HeroPlayerChrome({
+  __scopeMedia,
+  controlsVisible,
+  handleControlInteraction,
+  handleRefresh,
+}: MediaScopedProps<{
+  controlsVisible: boolean;
+  handleControlInteraction: () => void;
+  handleRefresh: () => void;
+}>) {
+  const context = useMediaContext(
+    'HeroPlayerChrome',
+    __scopeMedia as Scope<MediaContextValue | undefined>,
+  );
+  const error = useStore(context.store, (state) => state.error);
+  const playbackErrored = Boolean(error);
+
+  return (
+    <>
+      <Player.LoadingIndicator
+        className={`hero-player-loading${playbackErrored ? ' hidden' : ''}`}
+        style={{
+          height: '100%',
+          width: '100%',
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'center',
+          backgroundColor: 'black',
+          position: 'absolute',
+          top: 0,
+          left: 0,
+          zIndex: 20,
+        }}
+      >
+        <div className="flex flex-col items-center space-y-4">
+          <div className="h-12 w-12 animate-spin rounded-full border-4 border-primary border-t-transparent"></div>
+          <div className="text-lg font-semibold text-white">Loading...</div>
+        </div>
+      </Player.LoadingIndicator>
+
+      <Player.ErrorIndicator
+        matcher="all"
+        className="hero-error-indicator absolute inset-0 z-40 flex select-none flex-col items-center justify-center gap-3 bg-black/80 px-6 text-center"
+      >
+        <div className="text-base font-semibold text-white sm:text-lg">
+          Unable to load hero video
+        </div>
+        <div className="text-xs text-gray-300 sm:text-sm">
+          Please refresh the page to try again.
+        </div>
+        <button
+          type="button"
+          className="rounded-md bg-primary px-4 py-2 text-sm font-semibold text-white hover:bg-primary/90"
+          onClick={handleRefresh}
+        >
+          Refresh
+        </button>
+      </Player.ErrorIndicator>
+
+      <div
+        className={`absolute inset-0 bg-gradient-to-t from-black/60 via-transparent to-black/60 
+            pointer-events-none transition-opacity duration-300 
+            ${controlsVisible ? 'opacity-100' : 'opacity-0'}`}
+      />
+
+      <div
+        className={`hero-player-controls absolute inset-0 z-30 touch-none transition-opacity duration-300 
+            ${controlsVisible ? 'opacity-100' : 'opacity-0'}${playbackErrored ? ' pointer-events-none' : ''}`}
+      >
+        <div className="absolute inset-0 flex items-center justify-center">
+          <div className="flex items-center gap-6">
+            <Player.PlayPauseTrigger
+              className={`group relative flex h-16 w-16 touch-none cursor-pointer items-center 
+                  justify-center rounded-full bg-black/50 hover:bg-black/70`}
+              onClick={handleControlInteraction}
+            >
+              <Player.PlayingIndicator asChild matcher={false}>
+                <PlayIcon className="h-10 w-10 text-white" />
+              </Player.PlayingIndicator>
+              <Player.PlayingIndicator asChild>
+                <PauseIcon className="h-10 w-10 text-white" />
+              </Player.PlayingIndicator>
+            </Player.PlayPauseTrigger>
+
+            <Player.MuteTrigger
+              className={`group relative flex h-14 w-14 touch-none cursor-pointer items-center 
+                  justify-center rounded-full bg-black/50 hover:bg-black/70`}
+              onClick={handleControlInteraction}
+            >
+              <Player.VolumeIndicator asChild matcher={false}>
+                <MuteIcon className="h-8 w-8 text-white" />
+              </Player.VolumeIndicator>
+              <Player.VolumeIndicator asChild matcher={true}>
+                <UnmuteIcon className="h-8 w-8 text-white" />
+              </Player.VolumeIndicator>
+            </Player.MuteTrigger>
+          </div>
+        </div>
+      </div>
+    </>
+  );
+}
 
 export const HeroPlayer: React.FC<{
   src: Src[] | null;
@@ -62,6 +169,9 @@ export const HeroPlayer: React.FC<{
     }
   }, [currentPlayingId, playerId, safelyPauseCurrentVideo]);
 
+  const handleRefresh = useCallback(() => {
+    window.location.reload();
+  }, []);
 
   if (!src || src.length === 0) {
     return <div>No video source available.</div>;
@@ -111,79 +221,12 @@ export const HeroPlayer: React.FC<{
         />
 
         <CreativeBrandOverlay />
-        
-        <Player.LoadingIndicator
-          style={{
-            height: "100%",
-            width: "100%",
-            display: "flex",
-            alignItems: "center",
-            justifyContent: "center",
-            backgroundColor: "black",
-            position: "absolute",
-            top: 0,
-            left: 0,
-            zIndex: 20
-          }}
-        >
-          <div className="flex flex-col items-center space-y-4">
-            <div className="h-12 w-12 animate-spin rounded-full border-4 border-primary border-t-transparent"></div>
-            <div className="text-lg font-semibold text-white">Loading...</div>
-          </div>
-        </Player.LoadingIndicator>
 
-        <Player.ErrorIndicator
-          matcher="all"
-          className="absolute inset-0 z-25 flex select-none flex-col items-center justify-center gap-2 bg-black/80 px-6 text-center"
-        >
-          <div className="text-base font-semibold text-white sm:text-lg">
-            Unable to load hero video
-          </div>
-          <div className="text-xs text-gray-300 sm:text-sm">
-            Please refresh the page to try again.
-          </div>
-        </Player.ErrorIndicator>
-
-        <div 
-          className={`absolute inset-0 bg-gradient-to-t from-black/60 via-transparent to-black/60 
-            pointer-events-none transition-opacity duration-300 
-            ${controlsVisible ? 'opacity-100' : 'opacity-0'}`}
+        <HeroPlayerChrome
+          controlsVisible={controlsVisible}
+          handleControlInteraction={handleControlInteraction}
+          handleRefresh={handleRefresh}
         />
-        
-        <div 
-          className={`absolute inset-0 z-30 touch-none transition-opacity duration-300 
-            ${controlsVisible ? 'opacity-100' : 'opacity-0'}`}
-        >
-          <div className="absolute inset-0 flex items-center justify-center">
-            <div className="flex items-center gap-6">
-              <Player.PlayPauseTrigger 
-                className={`group relative flex h-16 w-16 touch-none cursor-pointer items-center 
-                  justify-center rounded-full bg-black/50 hover:bg-black/70`}
-                onClick={handleControlInteraction}
-              >
-                <Player.PlayingIndicator asChild matcher={false}>
-                  <PlayIcon className="h-10 w-10 text-white" />
-                </Player.PlayingIndicator>
-                <Player.PlayingIndicator asChild>
-                  <PauseIcon className="h-10 w-10 text-white" />
-                </Player.PlayingIndicator>
-              </Player.PlayPauseTrigger>
-
-              <Player.MuteTrigger 
-                className={`group relative flex h-14 w-14 touch-none cursor-pointer items-center 
-                  justify-center rounded-full bg-black/50 hover:bg-black/70`}
-                onClick={handleControlInteraction}
-              >
-                <Player.VolumeIndicator asChild matcher={false}>
-                  <MuteIcon className="h-8 w-8 text-white" />
-                </Player.VolumeIndicator>
-                <Player.VolumeIndicator asChild matcher={true}>
-                  <UnmuteIcon className="h-8 w-8 text-white" />
-                </Player.VolumeIndicator>
-              </Player.MuteTrigger>
-            </div>
-          </div>
-        </div>
       </Player.Container>
     </Player.Root>
   );
