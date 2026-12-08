@@ -185,6 +185,30 @@ describe("Comment tips", () => {
     expect(button("Send 0.01 USDC").disabled).toBe(false);
   });
 
+  it("releases the reservation when the wallet fails before recording an operation", async () => {
+    let released = false;
+    wallet.sendUserOperation.mockRejectedValueOnce(new Error("Gas estimation failed"));
+    vi.stubGlobal("fetch", vi.fn(async (_url: string, options?: RequestInit) => {
+      const body = JSON.parse(String(options?.body));
+      if (body.action === "release") released = true;
+      const json = (payload: unknown) => ({ ok: true, json: async () => payload });
+      if (body.action === "reserve") {
+        record = {
+          comment_id: body.commentId, payer, recipient: author, cents: body.cents,
+          reservation_id: "reservation-id", operation_id: null, tx_hash: null,
+        };
+        return json({ tip: record, reserved: true });
+      }
+      if (body.action === "release") return json({ tip: null });
+      return json({ tip: record });
+    }));
+    await render();
+    await submitTwice();
+    expect(released).toBe(true);
+    expect(wallet.sendUserOperation).toHaveBeenCalledTimes(1);
+    expect(document.body.textContent).toContain("The wallet didn’t confirm submission");
+  });
+
   it("restores an uncertain tip after closing and reopening the dialog", async () => {
     wallet.waitForUserOperationTransaction.mockRejectedValueOnce(new Error("Timeout"));
     await act(async () => root.render(<VideoComments videoAssetId={1} />));

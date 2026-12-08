@@ -30,9 +30,10 @@ vi.mock("@/lib/viem", () => ({
 const payer = "0x1111111111111111111111111111111111111111";
 const recipient = "0x2222222222222222222222222222222222222222";
 const hash = `0x${"ab".repeat(32)}` as const;
+const operationId = `0x${"cc".repeat(32)}` as const;
 const record: CommentTipRecord = {
   payer, recipient, comment_id: 1, cents: 1, tx_hash: null,
-  operation_id: "batch-id", reservation_id: "4eb3e226-f5a1-4eb1-bcf2-039960fd8c54",
+  operation_id: operationId, reservation_id: "4eb3e226-f5a1-4eb1-bcf2-039960fd8c54",
 };
 const url = "https://tv.creativeplatform.xyz/api/video-comments/tips";
 const confirm = () => POST(new NextRequest(url, {
@@ -110,4 +111,50 @@ it("keeps the reservation when a settled transaction lacks the expected tip tran
   expect(mocks.getFallbackReceipt).not.toHaveBeenCalled();
   expect(update).not.toHaveBeenCalled();
   expect(remove).not.toHaveBeenCalled();
+});
+
+it("releases the reservation when the bundled user operation reverted", async () => {
+  const userOpEventAbi = [{
+    type: "event" as const,
+    name: "UserOperationEvent",
+    inputs: [
+      { indexed: true, name: "userOpHash", type: "bytes32" },
+      { indexed: true, name: "sender", type: "address" },
+      { indexed: true, name: "paymaster", type: "address" },
+      { indexed: false, name: "nonce", type: "uint256" },
+      { indexed: false, name: "success", type: "bool" },
+      { indexed: false, name: "actualGasCost", type: "uint256" },
+      { indexed: false, name: "actualGasUsed", type: "uint256" },
+    ],
+  }];
+  mocks.getReceipt.mockResolvedValue({
+    status: "success",
+    logs: [{
+      address: "0x0000000071727De22E5E9d8BAf0edAc6f37da032",
+      topics: encodeEventTopics({
+        abi: userOpEventAbi,
+        eventName: "UserOperationEvent",
+        args: { userOpHash: operationId, sender: payer, paymaster: "0x0000000000000000000000000000000000000000" },
+      }),
+      data: encodeAbiParameters(
+        [{ type: "uint256" }, { type: "bool" }, { type: "uint256" }, { type: "uint256" }],
+        [0n, false, 0n, 0n],
+      ),
+    }],
+  });
+  const select = {
+    eq: vi.fn().mockReturnThis(),
+    maybeSingle: vi.fn()
+      .mockResolvedValueOnce({ data: record })
+      .mockResolvedValueOnce({ data: null }),
+  };
+  const mutation = { eq: vi.fn().mockReturnThis(), is: vi.fn().mockResolvedValue({}) };
+  const remove = vi.fn(() => mutation);
+  mocks.from.mockReturnValue({ select: () => select, delete: remove });
+
+  const response = await confirm();
+
+  expect(response.status).toBe(200);
+  expect(remove).toHaveBeenCalled();
+  expect(await response.json()).toMatchObject({ tip: null });
 });

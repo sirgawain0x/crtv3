@@ -6,7 +6,15 @@ import { requireWalletAuth, WalletAuthError } from "@/lib/auth/require-wallet";
 import { rateLimiters } from "@/lib/middleware/rateLimit";
 import { supabaseService } from "@/lib/sdk/supabase/service";
 import { fallbackPublicClient, publicClient } from "@/lib/viem";
-import { getCommentTipAmount, getCommentTipRecipient, hasCommentTipTransfer, type CommentTipRecord } from "@/lib/video/comment-tip";
+import {
+  createCommentTipReservationId,
+  getCommentTipAmount,
+  getCommentTipRecipient,
+  getUserOperationSuccess,
+  hasCommentTipTransfer,
+  isCommentTipPendingExpired,
+  type CommentTipRecord,
+} from "@/lib/video/comment-tip";
 import { serverLogger } from "@/lib/utils/logger";
 
 const commentId = z.number().int().positive().max(2_147_483_647);
@@ -83,6 +91,18 @@ export async function POST(request: NextRequest) {
       if (error) throw error;
       return data;
     };
+    const findPendingForRecipient = async (recipientAddress: string) => {
+      const { data, error } = await db.from("comment_tip_receipts").select(fields)
+        .eq("owner_id", owner).eq("payer", payer).eq("recipient", recipientAddress)
+        .is("tx_hash", null).maybeSingle<CommentTipRecord>();
+      if (error) throw error;
+      return data;
+    };
+    const deletePendingTip = async (reservationId: string) => {
+      const { error } = await db.from("comment_tip_receipts").delete()
+        .eq("payer", payer).eq("owner_id", owner).eq("reservation_id", reservationId).is("tx_hash", null);
+      if (error) throw error;
+    };
 
     if (input.action === "reserve") {
       const { data: comment, error: commentError } = await db.from("video_comments")
@@ -91,14 +111,57 @@ export async function POST(request: NextRequest) {
       if (!comment) return fail("This comment is unavailable.", 404);
       const recipient = getCommentTipRecipient(comment.commenter_address, payer);
       if (!recipient) return fail("This wallet can’t tip this comment.", 400);
-      const { data, error } = await db.from("comment_tip_receipts").insert({
-        owner_id: owner, payer, recipient: recipient.toLowerCase(), comment_id: input.commentId,
+      const recipientLower = recipient.toLowerCase();
+
+      const reclaimExpiredPending = async (tip: CommentTipRecord) => {
+        if (!isCommentTipPendingExpired(tip)) return false;
+        await deletePendingTip(tip.reservation_id);
+        return true;
+      };
+
+      const insertReservation = async () => db.from("comment_tip_receipts").insert({
+        owner_id: owner, payer, recipient: recipientLower, comment_id: input.commentId,
         video_asset_id: comment.video_asset_id, cents: input.cents,
+        reservation_id: createCommentTipReservationId(),
       }).select(fields).single<CommentTipRecord>();
+
+      const currentTip = await findTip();
+      if (currentTip?.tx_hash) return tipResponse(currentTip, { reserved: false });
+      if (currentTip && await reclaimExpiredPending(currentTip)) {
+        const retry = await insertReservation();
+        if (!retry.error) return tipResponse(retry.data, { reserved: true });
+        if (retry.error.code !== "23505") throw retry.error;
+      } else if (currentTip) {
+        return tipResponse(currentTip, { reserved: false });
+      }
+
+      const blocker = await findPendingForRecipient(recipientLower);
+      if (blocker && blocker.comment_id !== input.commentId) {
+        if (!await reclaimExpiredPending(blocker)) {
+          return fail("A tip to this comment or author is already recorded for this wallet.", 409);
+        }
+      }
+
+      const { data, error } = await insertReservation();
       if (!error) return tipResponse(data, { reserved: true });
       if (error.code !== "23505") throw error;
+
       const existingTip = await findTip();
-      if (existingTip) return tipResponse(existingTip, { reserved: false });
+      if (existingTip && !existingTip.tx_hash) {
+        if (await reclaimExpiredPending(existingTip)) {
+          const retry = await insertReservation();
+          if (!retry.error) return tipResponse(retry.data, { reserved: true });
+          if (retry.error.code !== "23505") throw retry.error;
+        }
+        return tipResponse(existingTip, { reserved: false });
+      }
+
+      const recipientBlocker = await findPendingForRecipient(recipientLower);
+      if (recipientBlocker && await reclaimExpiredPending(recipientBlocker)) {
+        const retry = await insertReservation();
+        if (!retry.error) return tipResponse(retry.data, { reserved: true });
+        if (retry.error.code !== "23505") throw retry.error;
+      }
       return fail("A tip to this comment or author is already recorded for this wallet.", 409);
     }
 
@@ -123,7 +186,11 @@ export async function POST(request: NextRequest) {
       const hash = input.txHash.toLowerCase() as Hash;
       const receipt = await getBaseReceipt(hash);
       if (!hasCommentTipTransfer(receipt, tip.payer, tip.recipient, getCommentTipAmount(tip.cents))) {
-        // A receipt that lacks the expected transfer is inconclusive for this wallet operation.
+        const opSuccess = getUserOperationSuccess(receipt, tip.operation_id);
+        if (opSuccess === false) {
+          await deletePendingTip(tip.reservation_id);
+          return tipResponse(await findTip());
+        }
         return fail("This receipt is missing the expected tip transfer. Check your wallet activity.", 409);
       }
       const { error } = await db.from("comment_tip_receipts").update({ tx_hash: hash })

@@ -87,6 +87,7 @@ export function CommentTipDialog({
 
     const result = await requestTip(headers, "confirm", { reservationId: submitted.reservation_id, txHash: hash });
     onTipChange(result.tip);
+    if (!result.tip) setMessage("The transaction was reverted. No tip was sent.");
   }
 
   async function send(event: FormEvent<HTMLFormElement>) {
@@ -118,10 +119,8 @@ export function CommentTipDialog({
       } catch (error) {
         const userRejected = error instanceof UserRejectedRequestError ||
           (error instanceof BaseError && error.walk((cause) => cause instanceof UserRejectedRequestError) instanceof UserRejectedRequestError);
-        if (userRejected) {
-          const result = await requestTip(headers, "release", { reservationId: reservation.reservation_id });
-          onTipChange(result.tip);
-        }
+        const result = await requestTip(headers, "release", { reservationId: reservation.reservation_id });
+        onTipChange(result.tip);
         setMessage(userRejected ? "The wallet declined the tip." : "The wallet didn’t confirm submission. Check wallet activity before trying again.");
         return;
       }
