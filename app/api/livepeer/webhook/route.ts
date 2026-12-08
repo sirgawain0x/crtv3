@@ -102,7 +102,9 @@ async function handleFrameworksWebhook(
 
   try {
     const result = await handleFrameworksWebhookEvent(event);
-    await finalizeFrameworksWebhookEvent(event);
+    if (result !== "ignored") {
+      await finalizeFrameworksWebhookEvent(event);
+    }
     if (result === "duplicate") {
       return new NextResponse(null, { status: 204 });
     }

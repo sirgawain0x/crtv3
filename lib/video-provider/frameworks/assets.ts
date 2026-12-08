@@ -3,6 +3,7 @@ import { FrameworksGraphqlUnionError } from "../errors";
 import { frameworksGraphqlRequest } from "../frameworks-graphql";
 import { serverLogger } from "@/lib/utils/logger";
 import { frameworksPlayHlsUrl } from "./constants";
+import { frameworksStorageArtifactCanonicalId } from "./storage-artifact-id";
 import { requireVodSigningKeyId, secureFrameworksVod } from "./vod-policy";
 
 type GraphqlUnionMember = {
@@ -272,20 +273,13 @@ function mapVodToSummary(node: VodAssetNode, kind = "vod"): AssetSummary {
   };
 }
 
-function storageArtifactCanonicalId(
-  node: StorageArtifactsQuery["storageArtifactsConnection"]["nodes"][number],
-): string {
-  const hash = node.artifactHash?.trim();
-  return hash && hash.length > 0 ? hash : node.id;
-}
-
 function mapArtifactToSummary(
   node: StorageArtifactsQuery["storageArtifactsConnection"]["nodes"][number],
 ): AssetSummary {
   const kind = (node.kind ?? "VOD").toLowerCase();
   const summary = mapVodToSummary(
     {
-      id: storageArtifactCanonicalId(node),
+      id: frameworksStorageArtifactCanonicalId(node),
       playbackId: node.playbackId,
       title: node.title,
       status: node.status,

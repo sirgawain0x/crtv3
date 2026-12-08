@@ -10,6 +10,7 @@ import type {
 import { VideoProviderNotConfiguredError } from "../errors";
 import { frameworksGraphqlRequest } from "../frameworks-graphql";
 import { frameworksPlayHlsUrl } from "./constants";
+import { frameworksStorageArtifactCanonicalId } from "./storage-artifact-id";
 
 type CreateStreamMutation = {
   createStream: {
@@ -62,6 +63,8 @@ type StorageArtifactsQuery = {
   storageArtifactsConnection: {
     nodes: Array<{
       id: string;
+      artifactHash?: string;
+      streamId?: string;
       playbackId?: string;
       kind?: string;
       status?: string;
@@ -187,6 +190,8 @@ const LIST_RECORDING_ARTIFACTS = `
     storageArtifactsConnection(input: $input) {
       nodes {
         id
+        artifactHash: hash
+        streamId
         playbackId
         kind
         status
@@ -351,7 +356,8 @@ function mapArtifactToSession(node: StorageArtifactsQuery["storageArtifactsConne
   const createdAt =
     node.createdAt != null ? Math.floor(Date.parse(String(node.createdAt)) / 1000) : undefined;
   return {
-    id: node.id,
+    id: frameworksStorageArtifactCanonicalId(node),
+    parentId: node.streamId,
     recordingStatus: ready ? "ready" : node.status,
     recordingUrl: node.playbackId ? frameworksPlayHlsUrl(node.playbackId) : undefined,
     mp4Url: node.playbackId

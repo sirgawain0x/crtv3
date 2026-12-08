@@ -43,6 +43,10 @@ vi.mock("@/services/livepeer-clips", () => ({
   getClipThumbnailUrl: mocks.thumb,
 }));
 
+vi.mock("@/lib/video-provider/frameworks/recording-catalog-gate", () => ({
+  syncFrameworksRecordingCatalogGate: vi.fn().mockResolvedValue(undefined),
+}));
+
 import { finalizeStreamRecordings } from "./livestream-recordings";
 
 const streamId = "stream-parent";
@@ -56,6 +60,7 @@ const recording = (sessionId: string) => ({
 describe("finalizeStreamRecordings", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    mocks.providerId.mockReturnValue("livepeer");
     mocks.getStream.mockResolvedValue({
       creator_id: "0x" + "a".repeat(40),
       playback_id: "parent-play",
@@ -77,10 +82,14 @@ describe("finalizeStreamRecordings", () => {
     mocks.create.mockResolvedValue({ id: 1 });
   });
 
-  it("catalogs FrameWorks recording summaries with frameworks-provider provenance", async () => {
+  it("catalogs FrameWorks session artifactHash via assets.get (not node id)", async () => {
     mocks.providerId.mockReturnValue("frameworks");
+    const artifactHash = "0xframeworksrecordinghash";
+    mocks.getSessions.mockResolvedValue([
+      { id: artifactHash, recordingStatus: "ready" },
+    ]);
     mocks.getAsset.mockResolvedValue({
-      id: "fw-rec",
+      id: artifactHash,
       playbackId: "play-fw",
       status: { phase: "ready" },
       source: { type: "recording", streamId },
@@ -92,16 +101,18 @@ describe("finalizeStreamRecordings", () => {
     mocks.verify.mockImplementation(async (_asset, _creator, _stream, provenance) => {
       expect(provenance).toBe("frameworks-provider");
       return {
-        id: "fw-rec",
+        id: artifactHash,
         playbackId: "play-fw",
         source: { type: "recording", streamId },
       };
     });
 
     const result = await finalizeStreamRecordings(streamId);
-    expect(result.created).toBeGreaterThanOrEqual(1);
+    expect(result.created).toBe(1);
+    expect(mocks.getAsset).toHaveBeenCalledWith(artifactHash);
     expect(mocks.verify).toHaveBeenCalledWith(
       expect.objectContaining({
+        id: artifactHash,
         source: { type: "recording", streamId },
       }),
       expect.any(String),
@@ -111,23 +122,27 @@ describe("finalizeStreamRecordings", () => {
     expect(mocks.create).toHaveBeenCalled();
   });
 
-  it("fails finalize when persist returns a transient skip reason", async () => {
-    mocks.getAsset.mockResolvedValue({
-      id: "rec-1",
-      playbackId: "play-1",
-      status: { phase: "processing" },
-      source: { type: "recording", sessionId: "sess-1" },
-    });
-    mocks.resolveParent.mockResolvedValue({ streamId, source: "recording_session" });
-    mocks.verify.mockResolvedValue({
-      id: "rec-1",
-      playbackId: "play-1",
-      source: { type: "recording", sessionId: "sess-1" },
-    });
+  it("does not fail finalize when a ready session is permanently unmatchable", async () => {
+    mocks.providerId.mockReturnValue("frameworks");
+    mocks.getSessions.mockResolvedValue([
+      { id: "0xmissing", recordingStatus: "ready" },
+    ]);
+    mocks.getAsset.mockResolvedValue(null);
+    mocks.listRecent.mockResolvedValue([]);
+
+    const result = await finalizeStreamRecordings(streamId);
+    expect(result).toEqual({ created: 0, skipped: 1 });
+  });
+
+  it("fails finalize when upstream asset lookup is transient", async () => {
+    mocks.getAsset.mockRejectedValueOnce(
+      new Error("Failed to fetch Livepeer asset (transient): 503"),
+    );
 
     await expect(finalizeStreamRecordings(streamId)).rejects.toThrow(
       /Finalize stream recordings failed/,
     );
+    expect(mocks.create).not.toHaveBeenCalled();
   });
 
   it("processes later sessions after a transient failure on an earlier one", async () => {

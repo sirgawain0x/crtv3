@@ -130,6 +130,16 @@ describe("FrameWorks signed webhook route (#409)", () => {
     expectNoExternalWork();
   });
 
+  it("does not finalize ignored recording.ready when replay is disabled", async () => {
+    vi.stubEnv("FRAMEWORKS_NATIVE_REPLAY_ENABLED", undefined);
+    const body = eventBody("recording.ready", {
+      artifact: { artifactHash: "hash" },
+    });
+    expect((await POST(signedRequest(body))).status).toBe(200);
+    expect(finalizeStreamRecordings).not.toHaveBeenCalled();
+    expect(commitFrameworksWebhook).not.toHaveBeenCalled();
+  });
+
   it("verifies stream.live before durable persistence without finalize", async () => {
     vi.mocked(commitFrameworksWebhook).mockResolvedValueOnce("processed").mockResolvedValueOnce("duplicate");
     const body = eventBody("stream.live", { streamId: "stream-local" });

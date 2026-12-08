@@ -21,6 +21,8 @@ import {
   PlaybackIdBindingConflictError,
 } from "@/lib/video-assets/catalog-errors";
 import { createLivestreamVideoAsset } from "@/lib/video-assets/server-catalog";
+import { syncFrameworksRecordingCatalogGate } from "@/lib/video-provider/frameworks/recording-catalog-gate";
+import { toFrameworksStreamNodeId } from "@/lib/video-provider/frameworks/stream-id";
 import { serverLogger } from "@/lib/utils/logger";
 
 function isRecordingAsset(asset: LivepeerAssetSummary): boolean {
@@ -29,7 +31,25 @@ function isRecordingAsset(asset: LivepeerAssetSummary): boolean {
 
 /** Skips that should fail finalize so upstream/webhook callers retry. */
 function isTransientPersistSkipReason(reason: string): boolean {
-  return reason === "asset_not_ready" || reason === "upstream_recording_unavailable";
+  return reason === "asset_not_ready";
+}
+
+function isTransientUpstreamError(err: unknown): boolean {
+  const message = err instanceof Error ? err.message : String(err);
+  return /\(transient\)/i.test(message);
+}
+
+function frameworksRecordingMatchesStream(
+  asset: LivepeerAssetSummary,
+  streamId: string,
+): boolean {
+  const assetStreamId = asset.source?.streamId;
+  if (!assetStreamId) {
+    return false;
+  }
+  return (
+    toFrameworksStreamNodeId(assetStreamId) === toFrameworksStreamNodeId(streamId)
+  );
 }
 
 async function resolveThumbnail(
@@ -150,6 +170,14 @@ export async function persistRecordingAsset(
       sessionId: verified.source?.sessionId ?? null,
     });
 
+    if (provenance === "frameworks-provider") {
+      await syncFrameworksRecordingCatalogGate({
+        assetId: verified.id,
+        playbackId: verified.playbackId,
+        parentStream: stream,
+      });
+    }
+
     serverLogger.info("Persisted livestream recording asset", {
       assetId,
       streamId,
@@ -175,23 +203,60 @@ export async function persistRecordingAsset(
   }
 }
 
+type RecordingLookupResult =
+  | { asset: LivepeerAssetSummary; failure: "none" }
+  | { asset: null; failure: "permanent" | "transient" };
+
 async function findRecordingAssetForSession(
   streamId: string,
-  sessionId: string
-): Promise<LivepeerAssetSummary | null> {
-  const direct = await getLivepeerAsset(sessionId);
-  if (direct && isRecordingAsset(direct) && direct.status?.phase === "ready") {
-    return direct;
+  session: { id: string },
+): Promise<RecordingLookupResult> {
+  const sessionLookupId = session.id;
+  const isFrameworks = resolveVideoProviderId() === "frameworks";
+
+  let direct: LivepeerAssetSummary | null = null;
+  try {
+    direct = await getLivepeerAsset(sessionLookupId);
+  } catch (err) {
+    if (isTransientUpstreamError(err)) {
+      return { asset: null, failure: "transient" };
+    }
+    throw err;
   }
 
-  const recent = await listRecentRecordingAssets(30);
-  return (
-    recent.find(
-      (asset) =>
-        asset.source?.sessionId === sessionId &&
-        asset.status?.phase === "ready"
-    ) ?? null
-  );
+  if (direct && isRecordingAsset(direct) && direct.status?.phase === "ready") {
+    if (!isFrameworks || frameworksRecordingMatchesStream(direct, streamId)) {
+      return { asset: direct, failure: "none" };
+    }
+  }
+
+  let recent: LivepeerAssetSummary[];
+  try {
+    recent = await listRecentRecordingAssets(30);
+  } catch (err) {
+    if (isTransientUpstreamError(err)) {
+      return { asset: null, failure: "transient" };
+    }
+    throw err;
+  }
+
+  const match = recent.find((asset) => {
+    if (!isRecordingAsset(asset) || asset.status?.phase !== "ready") {
+      return false;
+    }
+    if (isFrameworks) {
+      return (
+        asset.id === sessionLookupId &&
+        frameworksRecordingMatchesStream(asset, streamId)
+      );
+    }
+    return asset.source?.sessionId === sessionLookupId;
+  });
+
+  if (match) {
+    return { asset: match, failure: "none" };
+  }
+  return { asset: null, failure: "permanent" };
 }
 
 /**
@@ -220,19 +285,26 @@ export async function finalizeStreamRecordings(streamId: string) {
 
   for (const session of readySessions) {
     try {
-      let asset = await findRecordingAssetForSession(streamId, session.id);
+      const lookup = await findRecordingAssetForSession(streamId, session);
 
-      if (!asset && session.id) {
-        asset = await getLivepeerAsset(session.id);
-      }
-
-      if (!asset || !isRecordingAsset(asset)) {
+      if (lookup.failure === "transient") {
         transientFailures.push({
           sessionId: session.id,
           error: new Error("upstream_recording_unavailable"),
         });
         continue;
       }
+
+      if (!lookup.asset || !isRecordingAsset(lookup.asset)) {
+        serverLogger.warn("Finalize skipped session recording (unmatchable)", {
+          streamId,
+          sessionId: session.id,
+        });
+        skipped += 1;
+        continue;
+      }
+
+      const asset = lookup.asset;
 
       const provenance = recordingCatalogProvenanceForActiveProvider();
       const result = await persistRecordingAsset(asset, { provenance });

@@ -56,7 +56,9 @@ describe("frameworks streams (#404)", () => {
           storageArtifactsConnection: {
             nodes: [
               {
-                id: "artifact-1",
+                id: "artifact-node-1",
+                artifactHash: "0xcanonicalhash",
+                streamId: "stream-1",
                 playbackId: "pb-1",
                 kind: "CHAPTER",
                 status: "ready",
@@ -72,8 +74,11 @@ describe("frameworks streams (#404)", () => {
     const sessions = await getVideoProvider().streams.getSessions("stream-1", {
       record: true,
     });
+    const listBody = JSON.parse(String(fetchMock.mock.calls[0]?.[1]?.body));
+    expect(listBody.query).toContain("artifactHash: hash");
     expect(sessions).toHaveLength(1);
-    expect(sessions[0]?.id).toBe("artifact-1");
+    expect(sessions[0]?.id).toBe("0xcanonicalhash");
+    expect(sessions[0]?.parentId).toBe("stream-1");
     expect(sessions[0]?.recordingStatus).toBe("ready");
     expect(sessions[0]?.recordingUrl).toContain("pb-1");
     expect(sessions[0]?.sourceSegmentsDuration).toBe(60);
