@@ -25,9 +25,9 @@ export function commentTipUnmatchedBatchMessage(): string {
   return `This wallet batch did not pay this tip. Use Cancel tip to release the hold, or wait about ${COMMENT_TIP_PENDING_TTL_MINUTES} minutes if the reservation expires on its own. Use Check status again only if the wallet may still be processing.`;
 }
 
-/** Wallet still reports in-flight status within the reservation TTL. */
+/** Wallet still reports in-flight EIP-5792 status while a calls ID is recorded. */
 export function commentTipStillPendingMessage(): string {
-  return `This tip is still processing in the wallet. Check status again soon. After about ${COMMENT_TIP_PENDING_TTL_MINUTES} minutes from reserving, an unfinished hold can be released automatically.`;
+  return "This tip is still processing in the wallet. Check status again soon. The hold stays in place until the wallet reports a final result.";
 }
 
 /** @deprecated Use commentTipUnmatchedBatchMessage — kept for client substring checks in tests. */

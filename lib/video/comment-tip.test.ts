@@ -6,6 +6,7 @@ import { getUsdcTokenContract } from "@/lib/contracts/USDCToken";
 import {
   buildCommentTipTransfer,
   COMMENT_TIP_PENDING_TTL_MS,
+  commentTipStillPendingMessage,
   createCommentTipReservationId,
   getCommentTipAmount,
   getCommentTipCents,
@@ -102,5 +103,13 @@ describe("comment tip reservations", () => {
     expect(isLegacyV4UnsubmittedReservation({
       reservation_id: freshV7, tx_hash: null, operation_id: null,
     })).toBe(false);
+  });
+
+  it("describes in-flight wallet status without implying TTL auto-release while a calls ID is recorded", () => {
+    const message = commentTipStillPendingMessage();
+    expect(message).toBe(
+      "This tip is still processing in the wallet. Check status again soon. The hold stays in place until the wallet reports a final result.",
+    );
+    expect(message).not.toContain("released automatically");
   });
 });
