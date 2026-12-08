@@ -8,6 +8,7 @@ import {
   scanGlobalDiamondInventory,
   scanVaultStockInventory,
 } from '@/lib/metokens/stockVaultInventory';
+import { formatSanitizedRpcError } from '@/lib/metokens/rpcErrorSanitizer';
 import { getDefaultDurableInventoryStore } from '@/lib/metokens/stockVaultInventoryStore';
 
 export const dynamic = 'force-dynamic';
@@ -85,6 +86,11 @@ export async function GET(request: Request) {
       singleMeToken as Address,
       durableStore
     );
+    if (scan.lastRpcError) {
+      serverLogger.error(
+        `[StockVaultBackfill] Single-vault scan RPC error (${formatSanitizedRpcError(scan.lastRpcError)}).`
+      );
+    }
     const result = {
       meToken: singleMeToken as Address,
       stockCount: scan.stocks.length,
@@ -179,8 +185,11 @@ export async function GET(request: Request) {
   });
 
   if (globalScan.headReadFailed) {
+    const rpcContext = globalScan.lastRpcError
+      ? ` (${formatSanitizedRpcError(globalScan.lastRpcError)})`
+      : '';
     serverLogger.error(
-      `[StockVaultBackfill] Failed to read Base chain head; retaining previous backlog (${previousBacklogBlocks?.toString() ?? 'none'}).`
+      `[StockVaultBackfill] Failed to read Base chain head${rpcContext}; retaining previous backlog (${previousBacklogBlocks?.toString() ?? 'none'}).`
     );
     return NextResponse.json(
       {
@@ -226,6 +235,12 @@ export async function GET(request: Request) {
   if (globalScan.fallingBehind) {
     serverLogger.error(
       `[StockVaultBackfill] Backfill is falling behind Base (blocksScanned=${globalScan.blocksScanned.toString()}, backlogBlocks=${globalScan.backlogBlocks?.toString() ?? 'unknown'}, previousBacklogBlocks=${previousBacklogBlocks?.toString() ?? 'none'}, rpcRangeTooSmall=${globalScan.rpcRangeTooSmall}). Configure STOCK_VAULT_HISTORY_RPC_URL with a higher log-range/throughput RPC tier.`
+    );
+  }
+
+  if (globalScan.lastRpcError) {
+    serverLogger.error(
+      `[StockVaultBackfill] Global scan RPC error (${formatSanitizedRpcError(globalScan.lastRpcError)}).`
     );
   }
 

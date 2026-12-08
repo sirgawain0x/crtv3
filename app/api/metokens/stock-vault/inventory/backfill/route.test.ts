@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { serverLogger } from '@/lib/utils/logger';
 import { GET } from './route';
 
 const mocks = vi.hoisted(() => ({
@@ -366,5 +367,97 @@ describe('GET /api/metokens/stock-vault/inventory/backfill', () => {
     expect(body.totalVaults).toBe(1);
     expect(body.completedVaults).toBe(1);
     expect(mocks.createServiceClient).not.toHaveBeenCalled();
+  });
+
+  it('logs sanitized method, HTTP status, and JSON-RPC error code on headReadFailed, global getLogs failure, and single-vault failure', async () => {
+    const errSpy = vi.spyOn(serverLogger, 'error').mockImplementation(() => {});
+    try {
+      const supa = createPaginatedSupabaseMock([VAULTS[0]]);
+      mocks.createServiceClient.mockReturnValue(supa.client);
+
+      mocks.scanGlobalDiamondInventory.mockResolvedValueOnce({
+        stocksByMeToken: {},
+        lastScannedBlock: undefined,
+        blocksScanned: 0n,
+        backlogBlocks: undefined,
+        previousBacklogBlocks: undefined,
+        backlogGrowing: false,
+        fallingBehind: false,
+        headReadFailed: true,
+        historyIncomplete: true,
+        rpcRangeTooSmall: false,
+        lastRpcError: {
+          method: 'eth_getBlockByNumber',
+          httpStatus: 403,
+          rpcCode: -32600,
+        },
+      });
+
+      const headRes = await GET(
+        new Request(
+          'https://example.test/api/metokens/stock-vault/inventory/backfill',
+          { headers: { Authorization: 'Bearer test-cron-secret' } }
+        )
+      );
+      expect(headRes.status).toBe(503);
+      expect(errSpy).toHaveBeenCalledWith(
+        expect.stringContaining(
+          'method=eth_getBlockByNumber httpStatus=403 rpcCode=-32600'
+        )
+      );
+
+      errSpy.mockClear();
+      mocks.scanGlobalDiamondInventory.mockResolvedValueOnce({
+        stocksByMeToken: {},
+        lastScannedBlock: 66_266_302n,
+        blocksScanned: 1_000n,
+        backlogBlocks: 0n,
+        previousBacklogBlocks: undefined,
+        backlogGrowing: false,
+        fallingBehind: false,
+        headReadFailed: false,
+        historyIncomplete: true,
+        rpcRangeTooSmall: false,
+        lastRpcError: {
+          method: 'eth_getLogs',
+          httpStatus: 429,
+        },
+      });
+
+      const globalLogsRes = await GET(
+        new Request(
+          'https://example.test/api/metokens/stock-vault/inventory/backfill',
+          { headers: { Authorization: 'Bearer test-cron-secret' } }
+        )
+      );
+      expect(globalLogsRes.status).toBe(200);
+      expect(errSpy).toHaveBeenCalledWith(
+        expect.stringContaining('method=eth_getLogs httpStatus=429 rpcCode=none')
+      );
+
+      errSpy.mockClear();
+      mocks.scanVaultStockInventory.mockResolvedValueOnce({
+        stocks: [],
+        lastScannedBlock: undefined,
+        historyIncomplete: true,
+        lastRpcError: {
+          method: 'eth_getLogs',
+          rpcCode: -32005,
+        },
+      });
+
+      const singleRes = await GET(
+        new Request(
+          `https://example.test/api/metokens/stock-vault/inventory/backfill?meToken=${VAULTS[0]}`,
+          { headers: { Authorization: 'Bearer test-cron-secret' } }
+        )
+      );
+      expect(singleRes.status).toBe(200);
+      expect(errSpy).toHaveBeenCalledWith(
+        expect.stringContaining('method=eth_getLogs httpStatus=none rpcCode=-32005')
+      );
+    } finally {
+      errSpy.mockRestore();
+    }
   });
 });

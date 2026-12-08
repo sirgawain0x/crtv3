@@ -3,7 +3,12 @@ import { createPublicClient, http, isAddress, type Address } from 'viem';
 import { base } from '@account-kit/infra';
 import { getBaseRpcUrl } from '@/lib/chain/base-rpc';
 import { scanVaultStockInventory } from '@/lib/metokens/stockVaultInventory';
+import {
+  extractSanitizedRpcError,
+  formatSanitizedRpcError,
+} from '@/lib/metokens/rpcErrorSanitizer';
 import { getDefaultDurableInventoryStore } from '@/lib/metokens/stockVaultInventoryStore';
+import { serverLogger } from '@/lib/utils/logger';
 
 function getHistoryRpcUrl(): string {
   return process.env.STOCK_VAULT_HISTORY_RPC_URL?.trim() || getBaseRpcUrl();
@@ -38,6 +43,11 @@ export async function GET(request: Request) {
     });
 
     const scan = await scanVaultStockInventory(client, meToken, durableStore);
+    if (scan.lastRpcError) {
+      serverLogger.error(
+        `[StockVaultInventory] Vault scan RPC error (${formatSanitizedRpcError(scan.lastRpcError)}).`
+      );
+    }
 
     return NextResponse.json(
       {
@@ -53,6 +63,9 @@ export async function GET(request: Request) {
       }
     );
   } catch (err) {
+    serverLogger.error(
+      `[StockVaultInventory] Inventory scan failed (${formatSanitizedRpcError(extractSanitizedRpcError(err))}).`
+    );
     // Even if client creation fails, still serve any durably persisted inventory
     const persisted = await durableStore.read(meToken).catch(() => null);
     if (persisted && persisted.stocks.length > 0) {
@@ -70,10 +83,7 @@ export async function GET(request: Request) {
 
     return NextResponse.json(
       {
-        error:
-          err instanceof Error
-            ? err.message
-            : 'Failed to load indexed vault holdings history.',
+        error: 'Failed to load indexed vault holdings history.',
         stocks: [],
         historyIncomplete: true,
       },
