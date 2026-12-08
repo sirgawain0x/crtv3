@@ -39,6 +39,18 @@ export interface RequestPilotInviteResult {
   created: boolean;
 }
 
+export class PilotInviteConflictError extends Error {
+  readonly currentStatus: 'rejected' | 'revoked';
+
+  constructor(currentStatus: 'rejected' | 'revoked') {
+    super(
+      `Account was previously ${currentStatus}; use an explicit restore decision to reinstate access.`
+    );
+    this.name = 'PilotInviteConflictError';
+    this.currentStatus = currentStatus;
+  }
+}
+
 export const PRIVY_USER_ID_PATTERN = /^did:privy:[a-z0-9]+$/;
 
 const INVITE_SELECT_COLUMNS =
@@ -152,6 +164,7 @@ export async function updatePilotInviteStatusAsAdmin(params: {
   status: StockVaultAdminDecisionStatus;
   note?: string | null;
   reviewedBy: string;
+  confirmRestore?: boolean;
 }): Promise<StockVaultPilotInviteRecord | null> {
   const client = requireServiceClient();
   const now = new Date().toISOString();
@@ -165,10 +178,18 @@ export async function updatePilotInviteStatusAsAdmin(params: {
     patch.note = params.note;
   }
 
-  const { data, error } = await client
+  let query = client
     .from('stock_vault_pilot_invites')
     .update(patch)
-    .eq('privy_user_id', params.privyUserId)
+    .eq('privy_user_id', params.privyUserId);
+
+  const requireNonTerminal =
+    params.status === 'approved' && !params.confirmRestore;
+  if (requireNonTerminal) {
+    query = query.in('status', ['requested', 'approved']);
+  }
+
+  const { data, error } = await query
     .select(INVITE_SELECT_COLUMNS)
     .maybeSingle();
 
@@ -177,7 +198,51 @@ export async function updatePilotInviteStatusAsAdmin(params: {
     throw new Error('Pilot invite update failed.');
   }
 
-  return (data as StockVaultPilotInviteRecord | null) ?? null;
+  if (data) {
+    return data as StockVaultPilotInviteRecord;
+  }
+
+  if (requireNonTerminal) {
+    const existing = await getPilotInvite(params.privyUserId);
+    if (
+      existing &&
+      (existing.status === 'revoked' || existing.status === 'rejected')
+    ) {
+      throw new PilotInviteConflictError(existing.status);
+    }
+  }
+
+  return null;
+}
+
+async function approveNonTerminalInvite(
+  privyUserId: string,
+  patch: Record<string, unknown>
+): Promise<StockVaultPilotInviteRecord> {
+  const client = requireServiceClient();
+  const { data, error } = await client
+    .from('stock_vault_pilot_invites')
+    .update(patch)
+    .eq('privy_user_id', privyUserId)
+    .in('status', ['requested', 'approved'])
+    .select(INVITE_SELECT_COLUMNS)
+    .maybeSingle();
+
+  if (error) {
+    serverLogger.error('[StockVaultPilotInvites] Failed to pre-invite user:', error.code ?? error.message);
+    throw new Error('Pilot pre-invite failed.');
+  }
+
+  if (data) {
+    return data as StockVaultPilotInviteRecord;
+  }
+
+  const latest = await getPilotInvite(privyUserId);
+  if (latest && (latest.status === 'revoked' || latest.status === 'rejected')) {
+    throw new PilotInviteConflictError(latest.status);
+  }
+
+  throw new Error('Pilot pre-invite failed.');
 }
 
 export async function preInvitePilotUserAsAdmin(params: {
@@ -188,27 +253,48 @@ export async function preInvitePilotUserAsAdmin(params: {
 }): Promise<StockVaultPilotInviteRecord> {
   const client = requireServiceClient();
   const now = new Date().toISOString();
-  const payload: Record<string, unknown> = {
-    privy_user_id: params.privyUserId,
+  const updatePatch: Record<string, unknown> = {
     status: 'approved',
     reviewed_by: params.reviewedBy.toLowerCase(),
     reviewed_at: now,
     updated_at: now,
   };
   if (params.walletAddress !== undefined) {
-    payload.wallet_address = params.walletAddress
+    updatePatch.wallet_address = params.walletAddress
       ? params.walletAddress.toLowerCase()
       : null;
   }
   if (params.note !== undefined) {
-    payload.note = params.note;
+    updatePatch.note = params.note;
+  }
+
+  const existing = await getPilotInvite(params.privyUserId);
+  if (existing) {
+    if (existing.status === 'revoked' || existing.status === 'rejected') {
+      throw new PilotInviteConflictError(existing.status);
+    }
+    return approveNonTerminalInvite(params.privyUserId, updatePatch);
   }
 
   const { data, error } = await client
     .from('stock_vault_pilot_invites')
-    .upsert(payload, { onConflict: 'privy_user_id' })
+    .insert({
+      ...updatePatch,
+      privy_user_id: params.privyUserId,
+      created_at: now,
+    })
     .select(INVITE_SELECT_COLUMNS)
     .single();
+
+  if (error?.code === '23505') {
+    const latest = await getPilotInvite(params.privyUserId);
+    if (latest && (latest.status === 'revoked' || latest.status === 'rejected')) {
+      throw new PilotInviteConflictError(latest.status);
+    }
+    if (latest) {
+      return approveNonTerminalInvite(params.privyUserId, updatePatch);
+    }
+  }
 
   if (error || !data) {
     serverLogger.error('[StockVaultPilotInvites] Failed to pre-invite user:', error?.code ?? error?.message);

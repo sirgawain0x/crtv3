@@ -89,7 +89,8 @@ export function StockVaultPilotInvitesAdminPanel() {
 
   const handleDecision = async (
     privyUserId: string,
-    status: "approved" | "rejected" | "revoked"
+    status: "approved" | "rejected" | "revoked",
+    options?: { confirmRestore?: boolean }
   ) => {
     if (!isReady) return;
     setSubmittingId(privyUserId);
@@ -106,6 +107,7 @@ export function StockVaultPilotInvitesAdminPanel() {
           privy_user_id: privyUserId,
           status,
           ...(note ? { note } : {}),
+          ...(options?.confirmRestore ? { confirm_restore: true } : {}),
         }),
       });
       const json = await res.json();
@@ -305,7 +307,7 @@ export function StockVaultPilotInvitesAdminPanel() {
                       }))
                     }
                   />
-                  {row.status !== "approved" && (
+                  {row.status === "requested" && (
                     <Button
                       type="button"
                       size="sm"
@@ -315,6 +317,29 @@ export function StockVaultPilotInvitesAdminPanel() {
                       }
                     >
                       Approve
+                    </Button>
+                  )}
+                  {(row.status === "revoked" || row.status === "rejected") && (
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      disabled={busy}
+                      onClick={() => {
+                        if (
+                          typeof window !== "undefined" &&
+                          !window.confirm(
+                            `Restore Stock Vault pilot access for ${row.privy_user_id}? This account was previously ${row.status}.`
+                          )
+                        ) {
+                          return;
+                        }
+                        void handleDecision(row.privy_user_id, "approved", {
+                          confirmRestore: true,
+                        });
+                      }}
+                    >
+                      Restore access
                     </Button>
                   )}
                   {row.status === "requested" && (

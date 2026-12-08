@@ -59,6 +59,10 @@ if (!botIdGlobal.__crtvBotIdInit) {
       botIdDeepAnalysisRoute('/api/metokens', 'POST'),
       botIdDeepAnalysisRoute('/api/metokens/*', 'PUT'),
       botIdDeepAnalysisRoute('/api/metokens/*/balance', 'PUT'),
+      botIdDeepAnalysisRoute('/api/metokens/stock-vault/eligibility/request', 'POST'),
+      botIdDeepAnalysisRoute('/api/metokens/stock-vault/admin/invites', 'GET'),
+      botIdDeepAnalysisRoute('/api/metokens/stock-vault/admin/invites', 'POST'),
+      botIdDeepAnalysisRoute('/api/metokens/stock-vault/admin/invites', 'PATCH'),
       // membership omitted: read-only Unlock lookup; BotID Deep Analysis caused profile 403s.
       // metokens-subgraph: read-only GraphQL proxy — excluded from BotID (see rpc-proxy note above).
       botIdDeepAnalysisRoute('/api/livepeer/sign-jwt', 'POST'),

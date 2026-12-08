@@ -3,7 +3,7 @@
 -- actions by MeToken ownership, and withdrawals/recovery remain ungated.
 
 CREATE TABLE IF NOT EXISTS public.stock_vault_pilot_invites (
-  privy_user_id TEXT PRIMARY KEY
+  privy_user_id TEXT CONSTRAINT stock_vault_pilot_invites_pkey PRIMARY KEY
     CHECK (privy_user_id ~ '^did:privy:[a-z0-9]+$'),
   status TEXT NOT NULL DEFAULT 'requested'
     CHECK (status IN ('requested', 'approved', 'rejected', 'revoked')),
@@ -71,7 +71,7 @@ BEGIN
     NOW(),
     NOW()
   )
-  ON CONFLICT (privy_user_id) DO NOTHING;
+  ON CONFLICT ON CONSTRAINT stock_vault_pilot_invites_pkey DO NOTHING;
 
   GET DIAGNOSTICS v_row_count = ROW_COUNT;
   v_created := v_row_count > 0;

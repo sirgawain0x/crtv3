@@ -11,6 +11,7 @@ import { STOCK_VAULT_PRIVATE_HEADERS } from '@/lib/metokens/stock-vault-eligibil
 import {
   isPilotInviteStoreConfigured,
   listPilotInvites,
+  PilotInviteConflictError,
   preInvitePilotUserAsAdmin,
   PRIVY_USER_ID_PATTERN,
   updatePilotInviteStatusAsAdmin,
@@ -43,6 +44,7 @@ const patchDecisionSchema = z.object({
     .regex(PRIVY_USER_ID_PATTERN, 'Invalid Privy DID format (expected did:privy:...)'),
   status: z.enum(['approved', 'rejected', 'revoked']),
   note: z.string().trim().max(500).optional(),
+  confirm_restore: z.boolean().optional(),
 });
 
 async function authorizeAdmin(
@@ -205,6 +207,16 @@ export async function POST(request: NextRequest) {
     });
     return NextResponse.json({ invite }, { headers: STOCK_VAULT_PRIVATE_HEADERS });
   } catch (err) {
+    if (err instanceof PilotInviteConflictError) {
+      return NextResponse.json(
+        {
+          error: err.message,
+          code: 'INVITE_RESTORE_REQUIRED',
+          inviteStatus: err.currentStatus,
+        },
+        { status: 409, headers: STOCK_VAULT_PRIVATE_HEADERS }
+      );
+    }
     serverLogger.error(
       '[StockVaultAdminInvites] POST failed:',
       err instanceof Error ? err.message : 'unknown'
@@ -242,7 +254,12 @@ export async function PATCH(request: NextRequest) {
     );
   }
 
-  const { privy_user_id: privyUserId, status, note } = parsed.data;
+  const {
+    privy_user_id: privyUserId,
+    status,
+    note,
+    confirm_restore: confirmRestore,
+  } = parsed.data;
 
   try {
     const invite = await updatePilotInviteStatusAsAdmin({
@@ -250,6 +267,7 @@ export async function PATCH(request: NextRequest) {
       status,
       ...(note !== undefined ? { note } : {}),
       reviewedBy: auth.address,
+      confirmRestore: confirmRestore === true,
     });
 
     if (!invite) {
@@ -261,6 +279,16 @@ export async function PATCH(request: NextRequest) {
 
     return NextResponse.json({ invite }, { headers: STOCK_VAULT_PRIVATE_HEADERS });
   } catch (err) {
+    if (err instanceof PilotInviteConflictError) {
+      return NextResponse.json(
+        {
+          error: err.message,
+          code: 'INVITE_RESTORE_REQUIRED',
+          inviteStatus: err.currentStatus,
+        },
+        { status: 409, headers: STOCK_VAULT_PRIVATE_HEADERS }
+      );
+    }
     serverLogger.error(
       '[StockVaultAdminInvites] PATCH failed:',
       err instanceof Error ? err.message : 'unknown'

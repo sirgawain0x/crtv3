@@ -120,8 +120,12 @@ describe('/api/metokens/stock-vault/admin/invites', () => {
     });
   });
 
-  it('POST verifies the Privy DID exists in this app before pre-inviting', async () => {
-    const singleMock = vi.fn().mockResolvedValue({
+  it('POST verifies the Privy DID exists in this app before inserting a new pre-invite', async () => {
+    const readMaybeSingleMock = vi.fn().mockResolvedValue({ data: null, error: null });
+    const readEqMock = vi.fn(() => ({ maybeSingle: readMaybeSingleMock }));
+    const readSelectMock = vi.fn(() => ({ eq: readEqMock }));
+
+    const insertSingleMock = vi.fn().mockResolvedValue({
       data: {
         privy_user_id: VALID_DID,
         status: 'approved',
@@ -130,9 +134,15 @@ describe('/api/metokens/stock-vault/admin/invites', () => {
       },
       error: null,
     });
-    const selectMock = vi.fn(() => ({ single: singleMock }));
-    const upsertMock = vi.fn(() => ({ select: selectMock }));
-    supabaseServiceRef.value = { from: vi.fn(() => ({ upsert: upsertMock })) };
+    const insertSelectMock = vi.fn(() => ({ single: insertSingleMock }));
+    const insertMock = vi.fn(() => ({ select: insertSelectMock }));
+
+    supabaseServiceRef.value = {
+      from: vi.fn(() => ({
+        select: readSelectMock,
+        insert: insertMock,
+      })),
+    };
 
     // Unknown Privy user -> 404
     getPrivyUserMock.mockRejectedValueOnce(Object.assign(new Error('Not found'), { status: 404 }));
@@ -143,9 +153,9 @@ describe('/api/metokens/stock-vault/admin/invites', () => {
       })
     );
     expect(notFoundRes.status).toBe(404);
-    expect(upsertMock).not.toHaveBeenCalled();
+    expect(insertMock).not.toHaveBeenCalled();
 
-    // Verified Privy user -> 200 and records reviewed_by
+    // Verified Privy user -> 200 and inserts with reviewed_by
     const okRes = await POST(
       new NextRequest('https://example.test/api/metokens/stock-vault/admin/invites', {
         method: 'POST',
@@ -153,17 +163,92 @@ describe('/api/metokens/stock-vault/admin/invites', () => {
       })
     );
     expect(okRes.status).toBe(200);
-    expect(upsertMock).toHaveBeenCalledWith(
+    expect(insertMock).toHaveBeenCalledWith(
       expect.objectContaining({
         privy_user_id: VALID_DID,
         status: 'approved',
         wallet_address: EMBEDDED_WALLET.toLowerCase(),
         note: 'Creator pilot',
         reviewed_by: ADMIN_ADDR.toLowerCase(),
-      }),
-      { onConflict: 'privy_user_id' }
+      })
     );
   });
+
+  it('POST updates an existing requested account to approved without touching revoked/rejected', async () => {
+    const readMaybeSingleMock = vi.fn().mockResolvedValue({
+      data: { privy_user_id: VALID_DID, status: 'requested' },
+      error: null,
+    });
+    const readEqMock = vi.fn(() => ({ maybeSingle: readMaybeSingleMock }));
+    const readSelectMock = vi.fn(() => ({ eq: readEqMock }));
+
+    const updateMaybeSingleMock = vi.fn().mockResolvedValue({
+      data: {
+        privy_user_id: VALID_DID,
+        status: 'approved',
+        wallet_address: EMBEDDED_WALLET.toLowerCase(),
+        reviewed_by: ADMIN_ADDR.toLowerCase(),
+      },
+      error: null,
+    });
+    const updateSelectMock = vi.fn(() => ({ maybeSingle: updateMaybeSingleMock }));
+    const updateInMock = vi.fn(() => ({ select: updateSelectMock }));
+    const updateEqMock = vi.fn(() => ({ in: updateInMock }));
+    const updateMock = vi.fn(() => ({ eq: updateEqMock }));
+
+    supabaseServiceRef.value = {
+      from: vi.fn(() => ({
+        select: readSelectMock,
+        update: updateMock,
+      })),
+    };
+
+    const res = await POST(
+      new NextRequest('https://example.test/api/metokens/stock-vault/admin/invites', {
+        method: 'POST',
+        body: JSON.stringify({ privy_user_id: VALID_DID, note: 'Promoted request' }),
+      })
+    );
+    expect(res.status).toBe(200);
+    expect(updateInMock).toHaveBeenCalledWith('status', ['requested', 'approved']);
+  });
+
+  it.each(['revoked', 'rejected'] as const)(
+    'POST refuses to reinstate a %s account and returns 409',
+    async (terminalStatus) => {
+      const readMaybeSingleMock = vi.fn().mockResolvedValue({
+        data: { privy_user_id: VALID_DID, status: terminalStatus },
+        error: null,
+      });
+      const readEqMock = vi.fn(() => ({ maybeSingle: readMaybeSingleMock }));
+      const readSelectMock = vi.fn(() => ({ eq: readEqMock }));
+      const insertMock = vi.fn();
+      const updateMock = vi.fn();
+
+      supabaseServiceRef.value = {
+        from: vi.fn(() => ({
+          select: readSelectMock,
+          insert: insertMock,
+          update: updateMock,
+        })),
+      };
+
+      const res = await POST(
+        new NextRequest('https://example.test/api/metokens/stock-vault/admin/invites', {
+          method: 'POST',
+          body: JSON.stringify({ privy_user_id: VALID_DID }),
+        })
+      );
+      expect(res.status).toBe(409);
+      expect(await res.json()).toEqual({
+        error: `Account was previously ${terminalStatus}; use an explicit restore decision to reinstate access.`,
+        code: 'INVITE_RESTORE_REQUIRED',
+        inviteStatus: terminalStatus,
+      });
+      expect(insertMock).not.toHaveBeenCalled();
+      expect(updateMock).not.toHaveBeenCalled();
+    }
+  );
 
   it('PATCH updates decision status (approved/rejected/revoked) with reviewer audit fields', async () => {
     const maybeSingleMock = vi.fn().mockResolvedValue({
@@ -198,5 +283,81 @@ describe('/api/metokens/stock-vault/admin/invites', () => {
       })
     );
     expect(eqMock).toHaveBeenCalledWith('privy_user_id', VALID_DID);
+  });
+
+  it('PATCH returns 409 when approving a revoked account without confirm_restore, and restores when confirmed', async () => {
+    // 1) Without confirm_restore -> conditional .in(['requested', 'approved']) yields null, lookup sees revoked -> 409
+    const updateMaybeSingleMock = vi.fn().mockResolvedValue({ data: null, error: null });
+    const updateSelectMock = vi.fn(() => ({ maybeSingle: updateMaybeSingleMock }));
+    const updateInMock = vi.fn(() => ({ select: updateSelectMock }));
+    const updateEqMock = vi.fn(() => ({ in: updateInMock }));
+    const updateMock = vi.fn(() => ({ eq: updateEqMock }));
+
+    const readMaybeSingleMock = vi.fn().mockResolvedValue({
+      data: { privy_user_id: VALID_DID, status: 'revoked' },
+      error: null,
+    });
+    const readEqMock = vi.fn(() => ({ maybeSingle: readMaybeSingleMock }));
+    const readSelectMock = vi.fn(() => ({ eq: readEqMock }));
+
+    supabaseServiceRef.value = {
+      from: vi.fn(() => ({
+        update: updateMock,
+        select: readSelectMock,
+      })),
+    };
+
+    const blockedRes = await PATCH(
+      new NextRequest('https://example.test/api/metokens/stock-vault/admin/invites', {
+        method: 'PATCH',
+        body: JSON.stringify({
+          privy_user_id: VALID_DID,
+          status: 'approved',
+        }),
+      })
+    );
+    expect(blockedRes.status).toBe(409);
+    expect(updateInMock).toHaveBeenCalledWith('status', ['requested', 'approved']);
+    expect(await blockedRes.json()).toMatchObject({
+      code: 'INVITE_RESTORE_REQUIRED',
+      inviteStatus: 'revoked',
+    });
+
+    // 2) With confirm_restore: true -> updates directly without .in(...) restriction -> 200
+    const restoreMaybeSingleMock = vi.fn().mockResolvedValue({
+      data: {
+        privy_user_id: VALID_DID,
+        status: 'approved',
+        reviewed_by: ADMIN_ADDR.toLowerCase(),
+        note: 'Restored after check',
+      },
+      error: null,
+    });
+    const restoreSelectMock = vi.fn(() => ({ maybeSingle: restoreMaybeSingleMock }));
+    const restoreEqMock = vi.fn(() => ({ select: restoreSelectMock }));
+    const restoreUpdateMock = vi.fn(() => ({ eq: restoreEqMock }));
+    supabaseServiceRef.value = {
+      from: vi.fn(() => ({ update: restoreUpdateMock })),
+    };
+
+    const restoredRes = await PATCH(
+      new NextRequest('https://example.test/api/metokens/stock-vault/admin/invites', {
+        method: 'PATCH',
+        body: JSON.stringify({
+          privy_user_id: VALID_DID,
+          status: 'approved',
+          note: 'Restored after check',
+          confirm_restore: true,
+        }),
+      })
+    );
+    expect(restoredRes.status).toBe(200);
+    expect(restoreUpdateMock).toHaveBeenCalledWith(
+      expect.objectContaining({
+        status: 'approved',
+        note: 'Restored after check',
+        reviewed_by: ADMIN_ADDR.toLowerCase(),
+      })
+    );
   });
 });
