@@ -246,6 +246,50 @@ describe('MeTokenStockVault', () => {
     expect(container.textContent).not.toContain('Check eligibility');
   });
 
+  it('shows Request pilot access only when canRequestAccess is true and shows waitlist status when requested', async () => {
+    const requestAccess = vi.fn().mockResolvedValue(true);
+    mocks.eligibility.mockReturnValue({
+      authHeaders: null,
+      isChecking: false,
+      isRequesting: false,
+      canCheck: true,
+      canRequestAccess: true,
+      inviteStatus: null,
+      error: 'This account has not been invited to the Stock Vault pilot.',
+      checkEligibility: vi.fn(),
+      requestAccess,
+      authorizeExposure: vi.fn(),
+    });
+    await act(async () => {
+      root.render(<MeTokenStockVault meToken={METOKEN_A} />);
+    });
+
+    const reqBtn = Array.from(container.querySelectorAll('button')).find(
+      (b) => b.textContent?.trim() === 'Request pilot access'
+    );
+    expect(reqBtn).toBeDefined();
+    await act(async () => reqBtn?.click());
+    expect(requestAccess).toHaveBeenCalledWith(METOKEN_A.address);
+
+    mocks.eligibility.mockReturnValue({
+      authHeaders: null,
+      isChecking: false,
+      isRequesting: false,
+      canCheck: true,
+      canRequestAccess: false,
+      inviteStatus: 'requested',
+      error: null,
+      checkEligibility: vi.fn(),
+      requestAccess,
+      authorizeExposure: vi.fn(),
+    });
+    await act(async () => {
+      root.render(<MeTokenStockVault meToken={METOKEN_A} />);
+    });
+    expect(container.textContent).toContain('waitlist for review');
+    expect(container.textContent).not.toContain('Request pilot access');
+  });
+
   it('discards in-flight recovery results when meToken changes', async () => {
     let resolveStockLookup!: (value: any) => void;
     let resolveFeeLookup!: (value: any) => void;

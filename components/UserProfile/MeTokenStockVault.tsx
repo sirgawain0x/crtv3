@@ -678,24 +678,53 @@ export function MeTokenStockVault({
                 <AlertDescription className="space-y-2">
                   <p>
                     New stock activity is available to invited accounts in
-                    supported locations. Sign in to check access.
+                    supported locations. Sign in to check access. Withdrawals and
+                    recovery of any existing holdings remain available.
                   </p>
+                  {eligibility.inviteStatus === 'requested' && !eligibility.error && (
+                    <p role="status" className="text-xs font-medium text-foreground">
+                      Your pilot access request is on the waitlist for review.
+                      Re-check eligibility once approved.
+                    </p>
+                  )}
                   {eligibility.error && <p role="alert">{eligibility.error}</p>}
-                  <Button
-                    type="button"
-                    variant="outline"
-                    size="sm"
-                    disabled={
-                      !eligibility.canCheck ||
-                      eligibility.isChecking ||
-                      isSubmitting
-                    }
-                    onClick={() => void eligibility.checkEligibility()}
-                  >
-                    {eligibility.isChecking
-                      ? 'Checking eligibility…'
-                      : 'Check eligibility'}
-                  </Button>
+                  <div className="flex flex-wrap gap-2">
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      disabled={
+                        !eligibility.canCheck ||
+                        eligibility.isChecking ||
+                        eligibility.isRequesting ||
+                        isSubmitting
+                      }
+                      onClick={() => void eligibility.checkEligibility()}
+                    >
+                      {eligibility.isChecking
+                        ? 'Checking eligibility…'
+                        : 'Check eligibility'}
+                    </Button>
+                    {eligibility.canRequestAccess && (
+                      <Button
+                        type="button"
+                        size="sm"
+                        disabled={
+                          !eligibility.canCheck ||
+                          eligibility.isRequesting ||
+                          eligibility.isChecking ||
+                          isSubmitting
+                        }
+                        onClick={() =>
+                          void eligibility.requestAccess(meTokenAddress)
+                        }
+                      >
+                        {eligibility.isRequesting
+                          ? 'Requesting access…'
+                          : 'Request pilot access'}
+                      </Button>
+                    )}
+                  </div>
                 </AlertDescription>
               </Alert>
             )}

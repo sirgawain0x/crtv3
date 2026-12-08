@@ -9,6 +9,7 @@ vi.mock('@/lib/predictions/reality-localstorage-security', () => ({
 
 afterEach(() => {
   delete (globalThis as typeof globalThis & { __crtvBotIdInit?: boolean }).__crtvBotIdInit;
+  vi.resetModules();
   vi.clearAllMocks();
 });
 
@@ -21,4 +22,25 @@ it('attaches matching BotID proof to the clip catalog confirmation request', asy
     path: '/api/video-assets/clips', method: 'POST',
     ...BOTID_DEEP_ANALYSIS_OPTIONS,
   }]);
+});
+
+it('registers Stock Vault waitlist and admin routes with BotID deep analysis', async () => {
+  await import('./instrumentation-client');
+  const routes = initBotId.mock.calls[0][0].protect;
+
+  const expectedStockVaultRoutes = [
+    { path: '/api/metokens/stock-vault/eligibility/request', method: 'POST' },
+    { path: '/api/metokens/stock-vault/admin/invites', method: 'GET' },
+    { path: '/api/metokens/stock-vault/admin/invites', method: 'POST' },
+    { path: '/api/metokens/stock-vault/admin/invites', method: 'PATCH' },
+  ];
+
+  for (const expected of expectedStockVaultRoutes) {
+    expect(
+      routes.filter(
+        (route: { path: string; method: string }) =>
+          route.path === expected.path && route.method === expected.method,
+      ),
+    ).toEqual([{ ...expected, ...BOTID_DEEP_ANALYSIS_OPTIONS }]);
+  }
 });

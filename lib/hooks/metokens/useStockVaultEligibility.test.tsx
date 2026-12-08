@@ -71,3 +71,48 @@ it('discards pending approval when the signed-in Privy account changes', async (
   });
   expect(eligibility.authHeaders).toBeNull();
 });
+
+it('exposes canRequestAccess on NOT_INVITED and submits waitlist request to POST /eligibility/request', async () => {
+  mocks.fetch
+    .mockResolvedValueOnce(
+      new Response(
+        JSON.stringify({
+          error: 'This account has not been invited to the Stock Vault pilot.',
+          code: 'NOT_INVITED',
+          canRequestAccess: true,
+        }),
+        { status: 403 }
+      )
+    )
+    .mockResolvedValueOnce(
+      new Response(
+        JSON.stringify({
+          inviteStatus: 'requested',
+          requestedCountry: 'DE',
+          created: true,
+        }),
+        { status: 201 }
+      )
+    );
+
+  await act(async () => {
+    expect(await eligibility.checkEligibility()).toBe(false);
+  });
+  expect(eligibility.canRequestAccess).toBe(true);
+
+  await act(async () => {
+    expect(await eligibility.requestAccess('0x2222222222222222222222222222222222222222')).toBe(true);
+  });
+  expect(mocks.fetch).toHaveBeenLastCalledWith('/api/metokens/stock-vault/eligibility/request', {
+    method: 'POST',
+    cache: 'no-store',
+    headers: {
+      Authorization: 'Bearer privy-token',
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({ meTokenAddress: '0x2222222222222222222222222222222222222222' }),
+  });
+  expect(eligibility.inviteStatus).toBe('requested');
+  expect(eligibility.canRequestAccess).toBe(false);
+  expect(eligibility.authHeaders).toBeNull();
+});
