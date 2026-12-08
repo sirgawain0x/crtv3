@@ -37,10 +37,10 @@ async function resolvePlaybackBindingConflict(
   supabase: SupabaseClient,
   playbackId: string,
   assetId: string,
-): Promise<void> {
+) {
   const { data, error } = await supabase
     .from("video_assets")
-    .select("asset_id")
+    .select("*")
     .eq("playback_id", playbackId)
     .limit(2);
 
@@ -48,8 +48,12 @@ async function resolvePlaybackBindingConflict(
     throw new Error("Could not verify playback binding");
   }
 
+  if (data && data.length > 1) {
+    throw new PlaybackIdBindingConflictError();
+  }
+
   if (data?.length === 1 && data[0].asset_id === assetId) {
-    return;
+    return data[0];
   }
 
   throw new PlaybackIdBindingConflictError();
@@ -87,7 +91,14 @@ async function insertVideoAssetRow(
       return byAsset;
     }
 
-    await resolvePlaybackBindingConflict(supabase, playbackId, assetId);
+    const recovered = await resolvePlaybackBindingConflict(
+      supabase,
+      playbackId,
+      assetId,
+    );
+    if (recovered) {
+      return recovered;
+    }
   }
 
   throw new Error(`Failed to create video asset: ${error.message}`);

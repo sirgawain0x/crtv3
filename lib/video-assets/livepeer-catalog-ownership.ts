@@ -1,6 +1,11 @@
 import "server-only";
 
-import { getLivepeerAsset, getLivepeerStreamOrNull } from "@/lib/livepeer/studio-api";
+import {
+  getLivepeerAsset,
+  getLivepeerStreamOrNull,
+  getStreamSessions,
+} from "@/lib/livepeer/studio-api";
+import { livepeerCreatorMatchesCaller } from "@/lib/video-assets/creator-identity";
 import type { AssetSummary, CreatorIdRef } from "@/lib/video-provider/types";
 import { getStreamByPlaybackId, getStreamByStreamId } from "@/services/streams";
 import {
@@ -13,9 +18,64 @@ function readCreatorAddress(asset: AssetSummary & { creatorId?: CreatorIdRef }):
   return typeof value === "string" && value.length > 0 ? value.toLowerCase() : null;
 }
 
-function readSourceStreamId(asset: AssetSummary): string | null {
-  const streamId = asset.source?.streamId;
-  return typeof streamId === "string" && streamId.length > 0 ? streamId : null;
+function readRecordingSessionId(asset: AssetSummary): string | null {
+  if (asset.source?.type !== "recording") {
+    return null;
+  }
+  const sessionId = asset.source.sessionId;
+  return typeof sessionId === "string" && sessionId.length > 0 ? sessionId : null;
+}
+
+/**
+ * Livepeer Studio OpenAPI (api/studio.yaml): recording asset source is
+ * `{ type: "recording", sessionId }` (no streamId on the asset).
+ */
+function readClipSourceFields(asset: AssetSummary): {
+  sessionId: string | null;
+  sourcePlaybackId: string | null;
+} {
+  if (asset.source?.type !== "clip") {
+    return { sessionId: null, sourcePlaybackId: null };
+  }
+  // Clip source shape: AssetSchemasSource3 — type "clip", optional sessionId / playbackId
+  const sessionId = asset.source.sessionId;
+  const sourcePlaybackId = (asset.source as { playbackId?: string }).playbackId;
+  return {
+    sessionId: typeof sessionId === "string" && sessionId.length > 0 ? sessionId : null,
+    sourcePlaybackId:
+      typeof sourcePlaybackId === "string" && sourcePlaybackId.length > 0
+        ? sourcePlaybackId
+        : null,
+  };
+}
+
+async function sessionBelongsToStream(
+  streamId: string,
+  sessionId: string,
+): Promise<boolean> {
+  const sessions = await getStreamSessions(streamId, { record: true });
+  return sessions.some((session) => session.id === sessionId);
+}
+
+async function proveClipDerivesFromParentStream(
+  asset: AssetSummary,
+  parentStream: { stream_id: string; playback_id: string },
+): Promise<void> {
+  const { sessionId, sourcePlaybackId } = readClipSourceFields(asset);
+  if (asset.source?.type !== "clip") {
+    throw new LivepeerCatalogForbiddenError("Livepeer asset is not a clip");
+  }
+
+  const matchesPlayback = sourcePlaybackId === parentStream.playback_id;
+  const matchesSession =
+    sessionId != null &&
+    (await sessionBelongsToStream(parentStream.stream_id, sessionId));
+
+  if (!matchesPlayback && !matchesSession) {
+    throw new LivepeerCatalogForbiddenError(
+      "Clip provenance does not match parent stream",
+    );
+  }
 }
 
 export async function fetchVerifiedLivepeerAsset(assetId: string): Promise<AssetSummary> {
@@ -39,6 +99,7 @@ export type VerifyClipCatalogParams = {
 export type VerifiedClipCatalog = {
   asset: AssetSummary & { playbackId: string };
   parentPlaybackId: string;
+  parentStoryIpId: string | null;
 };
 
 /**
@@ -62,12 +123,10 @@ export async function verifyLivepeerClipForCatalog(
     throw new LivepeerCatalogForbiddenError("Parent stream not found for clip");
   }
 
-  const sourceStreamId = readSourceStreamId(asset);
-  if (sourceStreamId && sourceStreamId !== parentStream.stream_id) {
-    throw new LivepeerCatalogForbiddenError(
-      "Clip asset source stream does not match parent playback",
-    );
-  }
+  await proveClipDerivesFromParentStream(asset, {
+    stream_id: parentStream.stream_id,
+    playback_id: parentStream.playback_id,
+  });
 
   if (parentStream.allow_clipping === false) {
     throw new LivepeerCatalogForbiddenError(
@@ -79,33 +138,24 @@ export async function verifyLivepeerClipForCatalog(
   const clipper = params.clipperAddress.toLowerCase();
 
   if (creatorOnAsset) {
-    if (creatorOnAsset !== clipper) {
+    if (!(await livepeerCreatorMatchesCaller(clipper, creatorOnAsset))) {
       throw new LivepeerCatalogForbiddenError(
         "Livepeer asset creatorId does not match authenticated clipper",
       );
     }
-  } else if (asset.source?.type === "clip") {
-    // Viewer clips often lack creatorId on the asset; require a source stream binding to our parent.
-    if (!sourceStreamId) {
-      throw new LivepeerCatalogForbiddenError(
-        "Clip asset is missing source stream linkage",
-      );
-    }
-  } else {
-    throw new LivepeerCatalogForbiddenError(
-      "Unsupported Livepeer asset type for clip catalog",
-    );
   }
 
   return {
     asset: { ...asset, playbackId: canonicalPlaybackId },
     parentPlaybackId: parentStream.playback_id,
+    parentStoryIpId: parentStream.story_ip_id ?? null,
   };
 }
 
 export async function verifyLivepeerRecordingForCatalog(
   asset: AssetSummary,
   expectedCreatorId: string,
+  parentStreamId: string,
 ): Promise<AssetSummary & { playbackId: string }> {
   if (!asset.id || !asset.playbackId) {
     throw new LivepeerCatalogForbiddenError("Recording asset identity incomplete");
@@ -115,29 +165,37 @@ export async function verifyLivepeerRecordingForCatalog(
     throw new LivepeerCatalogForbiddenError("Asset is not a stream recording");
   }
 
-  const streamId = readSourceStreamId(asset);
-  if (!streamId) {
-    throw new LivepeerCatalogForbiddenError("Recording asset missing source stream");
+  const sessionId = readRecordingSessionId(asset);
+  if (!sessionId) {
+    throw new LivepeerCatalogForbiddenError("Recording asset missing sessionId");
   }
 
-  const stream = await getStreamByStreamId(streamId);
+  if (!(await sessionBelongsToStream(parentStreamId, sessionId))) {
+    throw new LivepeerCatalogForbiddenError(
+      "Recording session does not belong to parent stream",
+    );
+  }
+
+  const stream = await getStreamByStreamId(parentStreamId);
   if (!stream) {
     throw new LivepeerCatalogForbiddenError("No catalog stream for recording source");
   }
 
-  if (stream.creator_id.toLowerCase() !== expectedCreatorId.toLowerCase()) {
+  if (
+    !(await livepeerCreatorMatchesCaller(expectedCreatorId, stream.creator_id))
+  ) {
     throw new LivepeerCatalogForbiddenError(
       "Recording stream creator does not match catalog owner",
     );
   }
 
-  const livepeerStream = await getLivepeerStreamOrNull(streamId);
+  const livepeerStream = await getLivepeerStreamOrNull(parentStreamId);
   const livepeerCreator = livepeerStream
     ? readCreatorAddress(livepeerStream as typeof livepeerStream & { creatorId?: CreatorIdRef })
     : null;
   if (
     livepeerCreator &&
-    livepeerCreator !== expectedCreatorId.toLowerCase()
+    !(await livepeerCreatorMatchesCaller(expectedCreatorId, livepeerCreator))
   ) {
     throw new LivepeerCatalogForbiddenError(
       "Livepeer stream creatorId does not match catalog owner",

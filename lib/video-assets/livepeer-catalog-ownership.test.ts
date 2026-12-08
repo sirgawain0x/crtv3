@@ -5,11 +5,13 @@ const mocks = vi.hoisted(() => ({
   getStreamOrNull: vi.fn(),
   getStreamByPlaybackId: vi.fn(),
   getStreamByStreamId: vi.fn(),
+  getStreamSessions: vi.fn(),
 }));
 
 vi.mock("@/lib/livepeer/studio-api", () => ({
   getLivepeerAsset: mocks.getAsset,
   getLivepeerStreamOrNull: mocks.getStreamOrNull,
+  getStreamSessions: mocks.getStreamSessions,
 }));
 
 vi.mock("@/services/streams", () => ({
@@ -30,16 +32,28 @@ const owner = `0x${"a".repeat(40)}`;
 const stranger = `0x${"b".repeat(40)}`;
 const parentPlay = "parent-play";
 const streamUuid = "stream-live-id";
+const sessionId = "session-abc";
+
+const parentStreamRow = {
+  stream_id: streamUuid,
+  playback_id: parentPlay,
+  allow_clipping: true,
+  story_ip_id: "verified-parent-ip",
+  creator_id: owner,
+};
 
 describe("verifyLivepeerClipForCatalog", () => {
   beforeEach(() => {
     vi.clearAllMocks();
-    mocks.getStreamByPlaybackId.mockResolvedValue({
-      stream_id: streamUuid,
-      playback_id: parentPlay,
-      allow_clipping: true,
-    });
+    mocks.getStreamByPlaybackId.mockResolvedValue(parentStreamRow);
+    mocks.getStreamSessions.mockResolvedValue([{ id: sessionId }]);
   });
+
+  const specClipAsset = {
+    id: "clip-1",
+    playbackId: "real-play",
+    source: { type: "clip" as const, sessionId, playbackId: parentPlay },
+  };
 
   it("returns 404 path when Livepeer does not know the asset", async () => {
     mocks.getAsset.mockResolvedValue(null);
@@ -54,11 +68,7 @@ describe("verifyLivepeerClipForCatalog", () => {
   });
 
   it("rejects playback id tampering (403)", async () => {
-    mocks.getAsset.mockResolvedValue({
-      id: "clip-1",
-      playbackId: "real-play",
-      source: { type: "clip", streamId: streamUuid },
-    });
+    mocks.getAsset.mockResolvedValue(specClipAsset);
     await expect(
       verifyLivepeerClipForCatalog({
         assetId: "clip-1",
@@ -69,12 +79,47 @@ describe("verifyLivepeerClipForCatalog", () => {
     ).rejects.toBeInstanceOf(LivepeerCatalogForbiddenError);
   });
 
-  it("rejects stranger claiming victim playback (403, no write)", async () => {
+  it("rejects own upload asset with another creator's parent (no clip provenance)", async () => {
+    mocks.getStreamByPlaybackId.mockResolvedValue({
+      ...parentStreamRow,
+      creator_id: stranger,
+    });
+    mocks.getAsset.mockResolvedValue({
+      id: "upload-1",
+      playbackId: "real-play",
+      source: { type: "directUpload" },
+      creatorId: { type: "unverified", value: owner },
+    });
+    await expect(
+      verifyLivepeerClipForCatalog({
+        assetId: "upload-1",
+        playbackIdFromClient: "real-play",
+        parentPlaybackId: parentPlay,
+        clipperAddress: owner,
+      }),
+    ).rejects.toBeInstanceOf(LivepeerCatalogForbiddenError);
+  });
+
+  it("rejects clip missing source linkage when parent is required", async () => {
     mocks.getAsset.mockResolvedValue({
       id: "clip-1",
       playbackId: "real-play",
+      source: { type: "clip" },
+    });
+    await expect(
+      verifyLivepeerClipForCatalog({
+        assetId: "clip-1",
+        playbackIdFromClient: "real-play",
+        parentPlaybackId: parentPlay,
+        clipperAddress: owner,
+      }),
+    ).rejects.toBeInstanceOf(LivepeerCatalogForbiddenError);
+  });
+
+  it("rejects stranger when Livepeer creatorId does not match", async () => {
+    mocks.getAsset.mockResolvedValue({
+      ...specClipAsset,
       creatorId: { type: "unverified", value: owner },
-      source: { type: "clip", streamId: streamUuid },
     });
     await expect(
       verifyLivepeerClipForCatalog({
@@ -86,12 +131,10 @@ describe("verifyLivepeerClipForCatalog", () => {
     ).rejects.toBeInstanceOf(LivepeerCatalogForbiddenError);
   });
 
-  it("allows owner when Livepeer identity matches", async () => {
+  it("allows owner and returns server-derived parent Story id", async () => {
     mocks.getAsset.mockResolvedValue({
-      id: "clip-1",
-      playbackId: "real-play",
+      ...specClipAsset,
       creatorId: { type: "unverified", value: owner },
-      source: { type: "clip", streamId: streamUuid },
     });
     await expect(
       verifyLivepeerClipForCatalog({
@@ -103,14 +146,15 @@ describe("verifyLivepeerClipForCatalog", () => {
     ).resolves.toMatchObject({
       asset: { playbackId: "real-play" },
       parentPlaybackId: parentPlay,
+      parentStoryIpId: "verified-parent-ip",
     });
   });
 
-  it("allows viewer clips without creatorId when source stream matches parent", async () => {
+  it("allows viewer clips without creatorId when session ties to parent stream", async () => {
     mocks.getAsset.mockResolvedValue({
       id: "clip-1",
       playbackId: "real-play",
-      source: { type: "clip", streamId: streamUuid },
+      source: { type: "clip", sessionId },
     });
     await expect(
       verifyLivepeerClipForCatalog({
@@ -134,21 +178,33 @@ describe("verifyLivepeerRecordingForCatalog", () => {
       id: streamUuid,
       creatorId: { type: "unverified", value: owner },
     });
+    mocks.getStreamSessions.mockResolvedValue([{ id: sessionId }]);
   });
 
-  it("rejects recordings whose stream owner mismatches", async () => {
-    mocks.getStreamByStreamId.mockResolvedValue({
-      creator_id: owner,
-      playback_id: parentPlay,
-    });
+  it("accepts OpenAPI-shaped recording sources via session on parent stream", async () => {
     await expect(
       verifyLivepeerRecordingForCatalog(
         {
           id: "rec-1",
           playbackId: "rec-play",
-          source: { type: "recording", streamId: streamUuid },
+          source: { type: "recording", sessionId },
+        },
+        owner,
+        streamUuid,
+      ),
+    ).resolves.toMatchObject({ playbackId: "rec-play" });
+  });
+
+  it("rejects recordings whose stream owner mismatches", async () => {
+    await expect(
+      verifyLivepeerRecordingForCatalog(
+        {
+          id: "rec-1",
+          playbackId: "rec-play",
+          source: { type: "recording", sessionId },
         },
         stranger,
+        streamUuid,
       ),
     ).rejects.toBeInstanceOf(LivepeerCatalogForbiddenError);
   });

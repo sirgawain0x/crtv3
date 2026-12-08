@@ -72,6 +72,7 @@ beforeEach(() => {
   m.verify.mockResolvedValue({
     asset: { id: "clip-asset", playbackId: "clip-play" },
     parentPlaybackId: "parent-play",
+    parentStoryIpId: "server-story-ip",
   });
   m.thumb.mockResolvedValue(null);
   m.stream.mockResolvedValue({ thumbnail_url: "thumb" });
@@ -102,6 +103,7 @@ describe("livepeer clip catalog route", () => {
         assetId: "clip-asset",
         playbackId: "clip-play",
         clipperAddress: owner,
+        parentStoryIpId: "server-story-ip",
       }),
     );
   });

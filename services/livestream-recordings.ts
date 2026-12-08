@@ -35,9 +35,11 @@ export async function persistRecordingAsset(
   if (!asset.id || !asset.playbackId) return null;
   if (asset.status?.phase && asset.status.phase !== "ready") return null;
 
-  const streamId = options?.streamId ?? asset.source?.streamId;
+  const streamId = options?.streamId;
   if (!streamId) {
-    serverLogger.warn("Recording asset missing streamId", { assetId: asset.id });
+    serverLogger.warn("Recording persist requires resolved parent streamId", {
+      assetId: asset.id,
+    });
     return null;
   }
 
@@ -55,7 +57,11 @@ export async function persistRecordingAsset(
     return null;
   }
 
-  const verified = await verifyLivepeerRecordingForCatalog(asset, stream.creator_id);
+  const verified = await verifyLivepeerRecordingForCatalog(
+    asset,
+    stream.creator_id,
+    streamId,
+  );
 
   const thumbnailUrl = await resolveThumbnail(
     verified.playbackId,
@@ -92,7 +98,6 @@ async function findRecordingAssetForSession(
     recent.find(
       (asset) =>
         asset.source?.sessionId === sessionId &&
-        asset.source?.streamId === streamId &&
         asset.status?.phase === "ready"
     ) ?? null
   );

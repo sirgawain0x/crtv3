@@ -26,15 +26,13 @@ vi.mock('@/lib/sdk/supabase/service', () => ({
         select: (columns: string) => ({
           eq: (col: string) => {
             if (columns === '*') {
-              return {
-                maybeSingle:
-                  col === 'asset_id'
-                    ? mockConflictSelectMaybeSingle
-                    : mockExistingMaybeSingle,
-              };
-            }
-            if (columns === 'asset_id') {
-              return { limit: mockConflictLimit };
+              if (col === 'asset_id') {
+                return { maybeSingle: mockConflictSelectMaybeSingle };
+              }
+              if (col === 'playback_id') {
+                return { limit: mockConflictLimit };
+              }
+              return { maybeSingle: mockExistingMaybeSingle };
             }
             throw new Error(`Unexpected select columns ${columns}`);
           },
@@ -109,7 +107,7 @@ describe('server-only video asset catalog writers', () => {
     });
     mockConflictSelectMaybeSingle.mockResolvedValue({ data: null, error: null });
     mockConflictLimit.mockResolvedValue({
-      data: [{ asset_id: 'other-asset-id' }],
+      data: [{ id: 99, asset_id: 'other-asset-id', playback_id: 'clip-pb-1' }],
       error: null,
     });
 
@@ -117,6 +115,24 @@ describe('server-only video asset catalog writers', () => {
       PlaybackIdBindingConflictError,
     );
     expect(mockInsert).toHaveBeenCalledTimes(1);
+  });
+
+  it('returns existing row on same-asset playback_id 23505 after conflict lookup', async () => {
+    mockInsertSingle.mockResolvedValue({
+      data: null,
+      error: { code: '23505', message: 'duplicate key' },
+    });
+    mockConflictSelectMaybeSingle.mockResolvedValue({ data: null, error: null });
+    mockConflictLimit.mockResolvedValue({
+      data: [{ id: 3, asset_id: 'clip-asset-1', playback_id: 'clip-pb-1' }],
+      error: null,
+    });
+
+    await expect(createClipVideoAsset(clipParams)).resolves.toEqual({
+      id: 3,
+      asset_id: 'clip-asset-1',
+      playback_id: 'clip-pb-1',
+    });
   });
 
   it('returns idempotently when matching asset_id already exists and inserts when unbound in livepeer mode', async () => {
@@ -161,7 +177,7 @@ describe('server-only video asset catalog writers', () => {
     });
     mockConflictSelectMaybeSingle.mockResolvedValue({ data: null, error: null });
     mockConflictLimit.mockResolvedValue({
-      data: [{ asset_id: 'other-asset-id' }],
+      data: [{ id: 99, asset_id: 'other-asset-id', playback_id: 'rec-pb-1' }],
       error: null,
     });
 
