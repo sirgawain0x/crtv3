@@ -1,7 +1,7 @@
 "use client";
 
 import { usePrivy } from "@privy-io/react-auth";
-import React, { useEffect, useRef, useState, type FormEvent } from "react";
+import React, { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
 import { BaseError, UserRejectedRequestError, formatUnits, type Address } from "viem";
 import { Button } from "@/components/ui/button";
 import {
@@ -11,13 +11,17 @@ import { useWalletAuth, type AuthHeaders } from "@/lib/auth/useWalletAuth";
 import { USDC_TOKEN_DECIMALS } from "@/lib/contracts/USDCToken";
 import { useSmartAccountClient } from "@/lib/wallet/react";
 import {
-  buildCommentTipTransfer, COMMENT_TIP_CHAIN_ID, COMMENT_TIP_STATUS_POLL_MS,
-  commentTipStillPendingMessage,
+  buildCommentTipTransfer, COMMENT_TIP_CHAIN_ID, COMMENT_TIP_STATUS_POLL_MAX_MS,
+  COMMENT_TIP_STATUS_POLL_MS, commentTipStillPendingMessage,
   commentTipUnmatchedBatchMessage, getCommentTipRecipient,
   getCommentTipAmount, type CommentTipCents, type CommentTipRecord, type CommentTipStatus,
 } from "@/lib/video/comment-tip";
 
-type TipRequestError = Error & { tip?: CommentTipRecord | null };
+type TipRequestError = Error & {
+  tip?: CommentTipRecord | null;
+  httpStatus?: number;
+  retryAfterMs?: number;
+};
 
 type TipResult = {
   tip: CommentTipRecord | null;
@@ -44,6 +48,8 @@ export function CommentTipDialog({
   const { getAuthHeaders } = useWalletAuth();
   const titleRef = useRef<HTMLHeadingElement>(null);
   const inFlight = useRef(false);
+  const pollDelayRef = useRef(COMMENT_TIP_STATUS_POLL_MS);
+  const pollTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [activity, setActivity] = useState<"send" | "check" | null>(null);
   const busy = activity !== null;
   const [message, setMessage] = useState("");
@@ -72,6 +78,12 @@ export function CommentTipDialog({
     if (!response.ok) {
       const failure = new Error(result.error ?? "Tip status is temporarily unavailable.") as TipRequestError;
       failure.tip = result.tip;
+      failure.httpStatus = response.status;
+      const retryAfter = response.headers.get("Retry-After");
+      if (retryAfter) {
+        const seconds = Number(retryAfter);
+        if (Number.isFinite(seconds) && seconds > 0) failure.retryAfterMs = seconds * 1000;
+      }
       throw failure;
     }
     return result;
@@ -81,12 +93,21 @@ export function CommentTipDialog({
     return message === commentTipUnmatchedBatchMessage() || message.includes("did not pay this tip");
   }
 
+  const bumpPollBackoff = useCallback((error: TipRequestError) => {
+    if (error.httpStatus !== 503 && error.httpStatus !== 429) return;
+    const next = error.retryAfterMs ??
+      Math.min(pollDelayRef.current * 2, COMMENT_TIP_STATUS_POLL_MAX_MS);
+    pollDelayRef.current = Math.max(next, COMMENT_TIP_STATUS_POLL_MS);
+  }, []);
+
   function applyConfirmFailure(error: unknown) {
     if (!(error instanceof Error)) {
       setMessage("Tip status is temporarily unavailable.");
       return;
     }
-    const tipUpdate = (error as TipRequestError).tip;
+    const tipError = error as TipRequestError;
+    bumpPollBackoff(tipError);
+    const tipUpdate = tipError.tip;
     if (tipUpdate !== undefined) onTipChange(tipUpdate);
     if (
       isUnmatchedBatchMessage(error.message) ||
@@ -211,7 +232,7 @@ export function CommentTipDialog({
     setMessage("");
     try {
       const headers = await getAuthHeaders();
-      const { tip: savedTip } = await requestTip(headers, "status");
+      let { tip: savedTip } = await requestTip(headers, "status");
       if (!savedTip || savedTip.tx_hash) {
         onTipChange(savedTip);
         return;
@@ -219,22 +240,33 @@ export function CommentTipDialog({
 
       const localOperationId =
         tip?.reservation_id === savedTip.reservation_id ? tip.operation_id : null;
-      const operationId = savedTip.operation_id ?? localOperationId ?? null;
-      const merged = { ...savedTip, operation_id: operationId };
+      let operationId = savedTip.operation_id;
+      if (!operationId && localOperationId) {
+        operationId = localOperationId;
+        await requestTip(headers, "submitted", {
+          reservationId: savedTip.reservation_id, operationId: localOperationId,
+        });
+        const { tip: resynced } = await requestTip(headers, "status");
+        if (resynced?.reservation_id === savedTip.reservation_id) {
+          operationId = resynced.operation_id ?? operationId;
+          savedTip = resynced;
+        }
+      }
+      const merged = { ...savedTip, operation_id: operationId ?? null };
       onTipChange(merged);
 
-      if (!operationId) {
+      if (!merged.operation_id) {
         setMessage("This tip is awaiting wallet confirmation. Check your wallet activity for this payment.");
         return;
       }
-      if (!savedTip.operation_id) {
-        await requestTip(headers, "submitted", {
-          reservationId: savedTip.reservation_id, operationId,
-        });
-      }
       await confirm(headers, merged);
     } catch (error) {
-      setMessage(error instanceof Error ? error.message : "Tip status is temporarily unavailable.");
+      if (error instanceof Error) {
+        bumpPollBackoff(error as TipRequestError);
+        if (error.message) setMessage(error.message);
+      } else {
+        setMessage("Tip status is temporarily unavailable.");
+      }
     } finally {
       inFlight.current = false;
       setActivity(null);
@@ -243,12 +275,31 @@ export function CommentTipDialog({
   checkStatusRef.current = checkStatus;
 
   useEffect(() => {
-    if (confirmed || !tip?.operation_id || !samePayer || !onBase) return;
-    const poll = () => {
-      if (!inFlight.current) void checkStatusRef.current();
+    if (confirmed || !tip?.operation_id || !samePayer || !onBase) {
+      if (pollTimerRef.current) clearTimeout(pollTimerRef.current);
+      pollTimerRef.current = null;
+      return;
+    }
+    pollDelayRef.current = COMMENT_TIP_STATUS_POLL_MS;
+    let active = true;
+    const schedulePoll = () => {
+      if (pollTimerRef.current) clearTimeout(pollTimerRef.current);
+      pollTimerRef.current = setTimeout(() => {
+        if (!active || inFlight.current) {
+          schedulePoll();
+          return;
+        }
+        void checkStatusRef.current().finally(() => {
+          if (active) schedulePoll();
+        });
+      }, pollDelayRef.current);
     };
-    const intervalId = setInterval(poll, COMMENT_TIP_STATUS_POLL_MS);
-    return () => clearInterval(intervalId);
+    schedulePoll();
+    return () => {
+      active = false;
+      if (pollTimerRef.current) clearTimeout(pollTimerRef.current);
+      pollTimerRef.current = null;
+    };
   }, [confirmed, tip?.operation_id, tip?.reservation_id, samePayer, onBase]);
 
   return (

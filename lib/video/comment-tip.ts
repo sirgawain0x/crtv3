@@ -16,8 +16,9 @@ export const COMMENT_TIP_CHAIN_ID = 8453;
 /** Pending tip reservations without a confirmed transfer are reclaimable after this window. */
 export const COMMENT_TIP_PENDING_TTL_MS = 15 * 60 * 1000;
 export const COMMENT_TIP_PENDING_TTL_MINUTES = COMMENT_TIP_PENDING_TTL_MS / 60_000;
-/** While a calls ID is recorded, re-confirm this often until status is terminal or abandoned. */
-export const COMMENT_TIP_STATUS_POLL_MS = 5_000;
+/** Minimum interval between status polls (route allows 10 POSTs/min per IP; each poll is status + confirm). */
+export const COMMENT_TIP_STATUS_POLL_MS = 15_000;
+export const COMMENT_TIP_STATUS_POLL_MAX_MS = 60_000;
 
 /** Shown after confirm cleared operation_id because this batch did not pay this tip. */
 export function commentTipUnmatchedBatchMessage(): string {

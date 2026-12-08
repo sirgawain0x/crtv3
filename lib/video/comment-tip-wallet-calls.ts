@@ -50,6 +50,14 @@ export function isWalletCallsStatusFullyReverted(status: number): boolean {
   return status === 500;
 }
 
+/** Status codes confirm maps to pending, abandon, or delete — not retry-only unknowns (e.g. 410, 701). */
+export function isWalletCallsStatusActionable(status: number): boolean {
+  return isWalletCallsStatusPending(status) ||
+    isWalletCallsStatusOffchainFailure(status) ||
+    isWalletCallsStatusFullyReverted(status) ||
+    isWalletCallsStatusVerifyReceipts(status);
+}
+
 /** 1xx, 400 offchain failure, unknown codes, or missing status — keep row pending (409). */
 export function isWalletCallsStatusKeepPending(status: number | undefined): boolean {
   if (status === undefined || Number.isNaN(status)) return true;

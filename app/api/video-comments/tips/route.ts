@@ -18,6 +18,7 @@ import {
 } from "@/lib/video/comment-tip";
 import {
   fetchWalletCallsStatus,
+  isWalletCallsStatusActionable,
   isWalletCallsStatusFullyReverted,
   isWalletCallsStatusOffchainFailure,
   isWalletCallsStatusPending,
@@ -48,12 +49,18 @@ function tipResponse(tip: CommentTipRecord | null, extra?: { reserved?: boolean 
   return NextResponse.json({ tip, ...extra }, { headers: noStore });
 }
 
+const TIP_RETRY_LATER_MESSAGE = "Tip status is temporarily unavailable. Please check again.";
+
 function fail(message: string, status: number) {
   return NextResponse.json({ error: message }, { status, headers: noStore });
 }
 
 function pendingTipResponse(message: string, tip: CommentTipRecord | null) {
   return NextResponse.json({ error: message, tip }, { status: 409, headers: noStore });
+}
+
+function retryableTipResponse(tip: CommentTipRecord) {
+  return NextResponse.json({ error: TIP_RETRY_LATER_MESSAGE, tip }, { status: 503, headers: noStore });
 }
 
 export async function GET(request: NextRequest) {
@@ -231,11 +238,14 @@ export async function POST(request: NextRequest) {
         serverLogger.warn("wallet_getCallsStatus failed for recorded calls ID", {
           errorType: error instanceof Error ? error.name : "UnknownError",
         });
-        return abandonUnmatchedBatch(tip.reservation_id, callsId);
+        return retryableTipResponse(tip);
       }
       const status = callsStatus.status;
       if (typeof status !== "number" || Number.isNaN(status)) {
-        return abandonUnmatchedBatch(tip.reservation_id, callsId);
+        return retryableTipResponse(tip);
+      }
+      if (!isWalletCallsStatusActionable(status)) {
+        return retryableTipResponse(tip);
       }
       if (isWalletCallsStatusFullyReverted(status)) {
         await deletePendingTipAfterCallsFailure(tip.reservation_id, callsId);
@@ -274,7 +284,7 @@ export async function POST(request: NextRequest) {
       if (isWalletCallsStatusPending(status)) {
         return pendingTipResponse(commentTipStillPendingMessage(), tip);
       }
-      return abandonUnmatchedBatch(tip.reservation_id, callsId);
+      return retryableTipResponse(tip);
     }
 
     if (tip.operation_id) {

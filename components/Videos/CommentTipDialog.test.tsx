@@ -4,6 +4,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { UserRejectedRequestError } from "viem";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
+  COMMENT_TIP_STATUS_POLL_MAX_MS,
   COMMENT_TIP_STATUS_POLL_MS,
   commentTipStillPendingMessage,
   commentTipUnmatchedBatchMessage,
@@ -73,7 +74,12 @@ describe("Comment tips", () => {
     record = null;
     staleList = false;
     vi.stubGlobal("fetch", vi.fn(async (_url: string, options?: RequestInit) => {
-      const json = (body: unknown) => ({ ok: true, json: async () => body });
+      const json = (body: unknown, ok = true, status = 200) => ({
+        ok,
+        status,
+        headers: { get: () => null },
+        json: async () => body,
+      });
       if (!options?.body) {
         return json({ tips: record && !staleList
           ? [{ commentId: record.comment_id, status: record.tx_hash ? "confirmed" : "pending" }]
@@ -97,7 +103,7 @@ describe("Comment tips", () => {
             record = { ...record!, tx_hash: body.txHash };
             break;
           }
-          return json({ error: commentTipStillPendingMessage(), tip: record }, false);
+          return json({ error: commentTipStillPendingMessage(), tip: record }, false, 409);
         case "release":
           record = null;
           break;
@@ -252,7 +258,9 @@ describe("Comment tips", () => {
     let submittedCalls = 0;
     vi.stubGlobal("fetch", vi.fn(async (_url: string, options?: RequestInit) => {
       const body = JSON.parse(String(options?.body));
-      const json = (payload: unknown, ok = true) => ({ ok, json: async () => payload });
+      const json = (payload: unknown, ok = true, status = 200) => ({
+        ok, status, headers: { get: () => null }, json: async () => payload,
+      });
       if (body.action === "reserve") {
         record = {
           comment_id: body.commentId, payer, recipient: author, cents: body.cents,
@@ -268,7 +276,7 @@ describe("Comment tips", () => {
         return json({ tip: { ...record!, operation_id: null } });
       }
       if (body.action === "confirm") {
-        return json({ error: "still pending" }, false);
+          return json({ error: "still pending" }, false, 409);
       }
       return json({ tip: record });
     }));
@@ -280,7 +288,7 @@ describe("Comment tips", () => {
   });
 
   it("schedules wallet status polling while a calls ID is recorded", async () => {
-    const pollSpy = vi.spyOn(globalThis, "setInterval");
+    const pollSpy = vi.spyOn(globalThis, "setTimeout");
     const pendingWithOp: CommentTipRecord = {
       comment_id: 1, payer, recipient: author, cents: 3,
       reservation_id: "reservation-id", operation_id: "batch-id", tx_hash: null,
@@ -290,7 +298,50 @@ describe("Comment tips", () => {
     pollSpy.mockRestore();
   });
 
+  it("backs off polling after a retryable 503 confirm response", async () => {
+    vi.useFakeTimers();
+    const timeoutSpy = vi.spyOn(globalThis, "setTimeout");
+    try {
+      wallet.waitForUserOperationTransaction.mockRejectedValue(new Error("Timeout"));
+      const pendingWithOp: CommentTipRecord = {
+        comment_id: 1, payer, recipient: author, cents: 3,
+        reservation_id: "reservation-id", operation_id: "batch-id", tx_hash: null,
+      };
+      record = pendingWithOp;
+      vi.stubGlobal("fetch", vi.fn(async (_url: string, options?: RequestInit) => {
+        const body = options?.body ? JSON.parse(String(options.body)) : null;
+        const json = (payload: unknown, ok = true, status = 200) => ({
+          ok,
+          status,
+          headers: { get: () => null },
+          json: async () => payload,
+        });
+        if (!body) return json({ tip: record });
+        if (body.action === "status") return json({ tip: record });
+        if (body.action === "confirm") {
+          return json({
+            error: "Tip status is temporarily unavailable. Please check again.",
+            tip: record,
+          }, false, 503);
+        }
+        return json({ tip: record });
+      }));
+      await render(false, { initialTip: pendingWithOp, initialStatus: "pending" });
+      timeoutSpy.mockClear();
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(COMMENT_TIP_STATUS_POLL_MS);
+      });
+      const delays = timeoutSpy.mock.calls.map((call) => call[1] as number);
+      expect(delays.some((delay) => delay >= COMMENT_TIP_STATUS_POLL_MS * 2)).toBe(true);
+      expect(Math.max(...delays)).toBeLessThanOrEqual(COMMENT_TIP_STATUS_POLL_MAX_MS);
+    } finally {
+      vi.useRealTimers();
+      timeoutSpy.mockRestore();
+    }
+  });
+
   it("confirms through repeated 1xx then shows Cancel when the server clears the calls ID on 400", async () => {
+    vi.useFakeTimers();
     let confirmCalls = 0;
     const stillPending = commentTipStillPendingMessage();
     const unmatched = commentTipUnmatchedBatchMessage();
@@ -303,16 +354,18 @@ describe("Comment tips", () => {
     record = pendingWithOp;
     vi.stubGlobal("fetch", vi.fn(async (_url: string, options?: RequestInit) => {
       const body = options?.body ? JSON.parse(String(options.body)) : null;
-      const json = (payload: unknown, ok = true) => ({ ok, json: async () => payload });
+      const json = (payload: unknown, ok = true, status = 200) => ({
+        ok, status, headers: { get: () => null }, json: async () => payload,
+      });
       if (!body) return json({ tip: record });
       if (body.action === "status") return json({ tip: record });
       if (body.action === "confirm") {
         confirmCalls += 1;
         if (confirmCalls <= 2) {
-          return json({ error: stillPending, tip: record }, false);
+          return json({ error: stillPending, tip: record }, false, 409);
         }
         record = { ...record!, operation_id: null };
-        return json({ error: unmatched, tip: record }, false);
+        return json({ error: unmatched, tip: record }, false, 409);
       }
       if (body.action === "release") return json({ tip: null });
       return json({ tip: record });
@@ -324,6 +377,7 @@ describe("Comment tips", () => {
     }
     expect(confirmCalls).toBe(3);
     expect(document.body.textContent).toContain("Cancel tip");
+    vi.useRealTimers();
   });
 
   it("releases a legacy v4 pending null-op reservation after reload when reservation_id is known", async () => {
@@ -376,7 +430,9 @@ describe("Comment tips", () => {
     vi.stubGlobal("fetch", vi.fn(async (_url: string, options?: RequestInit) => {
       const body = JSON.parse(String(options?.body));
       if (body.action === "confirm") confirmed = true;
-      const json = (payload: unknown, ok = true) => ({ ok, json: async () => payload });
+      const json = (payload: unknown, ok = true, status = 200) => ({
+        ok, status, headers: { get: () => null }, json: async () => payload,
+      });
       if (body.action === "reserve") {
         record = {
           comment_id: body.commentId, payer, recipient: author, cents: body.cents,
@@ -390,7 +446,7 @@ describe("Comment tips", () => {
       }
       if (body.action === "confirm") {
         record = { ...record!, operation_id: null };
-        return json({ error: ambiguous, tip: record }, false);
+        return json({ error: ambiguous, tip: record }, false, 409);
       }
       return json({ tip: record });
     }));
