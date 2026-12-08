@@ -36,11 +36,17 @@ vi.mock('@/app/api/livepeer/views', () => ({
   fetchAllViews: (...args: unknown[]) => mockFetchAllViews(...args),
 }));
 
-vi.mock('@/lib/livepeer/sync-view-count', () => ({
-  syncStoredViewsCount: (...args: unknown[]) => mockSyncStoredViewsCount(...args),
-  resolveStoredViewsLookup: (...args: unknown[]) =>
-    mockResolveStoredViewsLookup(...args),
-}));
+vi.mock('@/lib/livepeer/sync-view-count', async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import('@/lib/livepeer/sync-view-count')>();
+  return {
+    ...actual,
+    syncStoredViewsCount: (...args: unknown[]) =>
+      mockSyncStoredViewsCount(...args),
+    resolveStoredViewsLookup: (...args: unknown[]) =>
+      mockResolveStoredViewsLookup(...args),
+  };
+});
 
 vi.mock('@/lib/sdk/supabase/service', () => ({
   createServiceClient: () => mockCreateServiceClient(),
@@ -244,6 +250,10 @@ describe('sync-views route', () => {
       ok: false,
       reason: 'ambiguous_playback_id',
     });
+    mockResolveStoredViewsLookup.mockResolvedValue({
+      status: 'not_found',
+      playbackId: 'playback-1',
+    });
 
     const response = await GET(syncViewsRequest('GET'), {
       params: Promise.resolve({ playbackId: 'playback-1' }),
@@ -259,6 +269,55 @@ describe('sync-views route', () => {
       code: 'AMBIGUOUS_PLAYBACK_ID',
     });
     expect(mockSyncStoredViewsCount).not.toHaveBeenCalled();
+  });
+
+  it('returns stored view count when metrics lookup is ambiguous but stored row is unique', async () => {
+    mockFetchAllViews.mockResolvedValue({
+      ok: false,
+      reason: 'ambiguous_playback_id',
+    });
+    mockResolveStoredViewsLookup.mockResolvedValue({
+      status: 'found',
+      playbackId: 'playback-1',
+      viewsCount: 55,
+    });
+
+    const response = await GET(syncViewsRequest('GET'), {
+      params: Promise.resolve({ playbackId: 'playback-1' }),
+    });
+    const json = await response.json();
+
+    expect(response.status).toBe(409);
+    expect(json).toEqual({
+      success: false,
+      playbackId: 'playback-1',
+      viewCount: 55,
+      ambiguousPlaybackId: true,
+      code: 'AMBIGUOUS_PLAYBACK_ID',
+    });
+    expect(mockSyncStoredViewsCount).not.toHaveBeenCalled();
+  });
+
+  it('maps AmbiguousPlaybackIdError to 409, not Livepeer 503', async () => {
+    const { AmbiguousPlaybackIdError } = await import(
+      '@/lib/livepeer/sync-view-count'
+    );
+    mockFetchAllViews.mockResolvedValue({
+      ok: true,
+      metrics: { views: 10, playtimeMins: 0 },
+    });
+    mockSyncStoredViewsCount.mockRejectedValue(
+      new AmbiguousPlaybackIdError('playback-1'),
+    );
+
+    const response = await POST(syncViewsRequest('POST'), {
+      params: Promise.resolve({ playbackId: 'playback-1' }),
+    });
+    const json = await response.json();
+
+    expect(response.status).toBe(409);
+    expect(json.code).toBe('AMBIGUOUS_PLAYBACK_ID');
+    expect(json).not.toMatchObject({ code: 'LIVEPEER_SYNC_ERROR' });
   });
 
   it('returns 503 when stored views lookup errors', async () => {

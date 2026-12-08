@@ -217,11 +217,15 @@ describe('GET /api/livepeer/views/[playbackId]', () => {
     expect(mockFetchAllViews).not.toHaveBeenCalled();
   });
 
-  it('returns ambiguous when FrameWorks metrics lookup is ambiguous', async () => {
+  it('returns null view count when FrameWorks metrics lookup is ambiguous and no stored row', async () => {
     vi.stubEnv('VIDEO_PROVIDER', 'frameworks');
     mockFetchAllViews.mockResolvedValue({
       ok: false,
       reason: 'ambiguous_playback_id',
+    });
+    mockResolveStoredViewsLookup.mockResolvedValue({
+      status: 'not_found',
+      playbackId: 'pb-1',
     });
 
     const response = await GET(
@@ -231,7 +235,41 @@ describe('GET /api/livepeer/views/[playbackId]', () => {
     const json = await response.json();
 
     expect(response.status).toBe(409);
-    expect(json.code).toBe('AMBIGUOUS_PLAYBACK_ID');
-    expect(json.viewCount).toBeNull();
+    expect(json).toEqual({
+      success: false,
+      playbackId: 'pb-1',
+      viewCount: null,
+      ambiguousPlaybackId: true,
+      code: 'AMBIGUOUS_PLAYBACK_ID',
+    });
+  });
+
+  it('returns stored view count when metrics lookup is ambiguous but stored row is unique', async () => {
+    vi.stubEnv('VIDEO_PROVIDER', 'frameworks');
+    mockFetchAllViews.mockResolvedValue({
+      ok: false,
+      reason: 'ambiguous_playback_id',
+    });
+    mockResolveStoredViewsLookup.mockResolvedValue({
+      status: 'found',
+      playbackId: 'pb-1',
+      viewsCount: 88,
+    });
+
+    const response = await GET(
+      new NextRequest('http://localhost/api/livepeer/views/pb-1'),
+      { params: Promise.resolve({ playbackId: 'pb-1' }) },
+    );
+    const json = await response.json();
+
+    expect(response.status).toBe(409);
+    expect(json).toEqual({
+      success: false,
+      playbackId: 'pb-1',
+      viewCount: 88,
+      ambiguousPlaybackId: true,
+      code: 'AMBIGUOUS_PLAYBACK_ID',
+    });
+    expect(mockFetchAllViews).toHaveBeenCalled();
   });
 });

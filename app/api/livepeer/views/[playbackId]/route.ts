@@ -8,6 +8,7 @@ import {
   sumLivepeerViewMetrics,
 } from '@/lib/livepeer/view-count';
 import {
+  ambiguousMetricsPlaybackIdJson,
   ambiguousPlaybackIdJson,
   ambiguousPlaybackNoStoreHeaders,
 } from '@/lib/livepeer/ambiguous-playback-response';
@@ -93,11 +94,16 @@ export async function GET(
     const viewsResult = await fetchAllViews(playbackId);
 
     if (!viewsResult.ok && viewsResult.reason === 'ambiguous_playback_id') {
+      const storedViewCount =
+        storedLookup.status === 'found' ? storedLookup.viewsCount : null;
       return withPlatformApiPaymentHeaders(
-        NextResponse.json(ambiguousPlaybackIdJson(playbackId), {
-          status: 409,
-          headers: ambiguousPlaybackNoStoreHeaders,
-        }),
+        NextResponse.json(
+          ambiguousMetricsPlaybackIdJson(playbackId, storedViewCount),
+          {
+            status: 409,
+            headers: ambiguousPlaybackNoStoreHeaders,
+          },
+        ),
         access,
       );
     }

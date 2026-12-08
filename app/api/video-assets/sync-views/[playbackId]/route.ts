@@ -6,6 +6,7 @@ import { fetchAllViews } from '@/app/api/livepeer/views';
 import { sumLivepeerViewMetrics } from '@/lib/livepeer/view-count';
 import { ambiguousPlaybackIdResponse } from '@/lib/livepeer/ambiguous-playback-response';
 import {
+  AmbiguousPlaybackIdError,
   resolveStoredViewsLookup,
   syncStoredViewsCount,
 } from '@/lib/livepeer/sync-view-count';
@@ -40,11 +41,12 @@ async function guardSyncViewsRequest(
 function syncViewsErrorResponse(error: unknown) {
   serverLogger.error('Error syncing view count:', error);
 
+  if (error instanceof AmbiguousPlaybackIdError) {
+    return ambiguousPlaybackIdResponse(error.playbackId);
+  }
+
   if (error instanceof Error) {
-    if (
-      error.message.includes('Livepeer') ||
-      error.message.includes('playback')
-    ) {
+    if (error.message.includes('Livepeer')) {
       return NextResponse.json(
         {
           error: 'Livepeer API error',
@@ -115,7 +117,11 @@ async function syncViewsForPlayback(
       serverLogger.warn(
         `View sync skipped for ${playbackId}: ambiguous playback_id catalog rows (metrics lookup)`,
       );
-      return ambiguousPlaybackIdResponse(playbackId);
+      const storedViewCount =
+        storedLookup.status === 'found' ? storedLookup.viewsCount : null;
+      return ambiguousPlaybackIdResponse(playbackId, {
+        viewCount: storedViewCount,
+      });
     }
 
     const storedCount =

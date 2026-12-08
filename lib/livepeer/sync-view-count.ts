@@ -12,7 +12,7 @@ export type StoredViewsLookupResult =
 export class AmbiguousPlaybackIdError extends Error {
   readonly name = 'AmbiguousPlaybackIdError';
 
-  constructor(playbackId: string) {
+  constructor(readonly playbackId: string) {
     super(`Ambiguous playback_id rows for ${playbackId}`);
   }
 }
