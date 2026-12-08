@@ -355,7 +355,139 @@ describe("Comment tips", () => {
         await vi.advanceTimersByTimeAsync(COMMENT_TIP_STATUS_POLL_MS);
       });
       expect(confirmCalls).toBe(1);
-      expect(statusCalls).toBe(0);
+      expect(statusCalls).toBe(1);
+      expect(wallet.waitForUserOperationTransaction).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("retries submitted on poll when the server never recorded the calls ID", async () => {
+    vi.useFakeTimers();
+    try {
+      let submittedAttempts = 0;
+      let confirmAfterSync = false;
+      const reservationId = "reservation-id";
+      const clientBatchId = "client-batch-id";
+      const pendingClientOnly: CommentTipRecord = {
+        comment_id: 1, payer, recipient: author, cents: 3,
+        reservation_id: reservationId, operation_id: clientBatchId, tx_hash: null,
+      };
+      let serverRecord: CommentTipRecord = {
+        ...pendingClientOnly,
+        operation_id: null,
+      };
+      record = serverRecord;
+      vi.stubGlobal("fetch", vi.fn(async (_url: string, options?: RequestInit) => {
+        const body = options?.body ? JSON.parse(String(options.body)) : null;
+        const json = (payload: unknown, ok = true, status = 200) => ({
+          ok, status, headers: { get: () => null }, json: async () => payload,
+        });
+        if (!body) return json({ tip: serverRecord });
+        if (body.action === "status") {
+          return json({ tip: serverRecord });
+        }
+        if (body.action === "submitted") {
+          submittedAttempts += 1;
+          if (submittedAttempts === 1) {
+            return json({ error: "Tip status is temporarily unavailable." }, false, 400);
+          }
+          serverRecord = { ...serverRecord, operation_id: body.operationId };
+          record = serverRecord;
+          return json({ tip: serverRecord });
+        }
+        if (body.action === "confirm") {
+          if (!serverRecord.operation_id) {
+            return json({ error: "The wallet operation is not recorded yet.", tip: serverRecord }, false, 409);
+          }
+          confirmAfterSync = true;
+          serverRecord = { ...serverRecord, tx_hash: txHash };
+          record = serverRecord;
+          return json({ tip: serverRecord });
+        }
+        return json({ tip: serverRecord });
+      }));
+      await render(false, { initialTip: pendingClientOnly, initialStatus: "pending" });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(COMMENT_TIP_STATUS_POLL_MS);
+        await vi.advanceTimersByTimeAsync(COMMENT_TIP_STATUS_POLL_MS);
+      });
+      expect(submittedAttempts).toBe(2);
+      expect(confirmAfterSync).toBe(true);
+      expect(document.body.textContent).toContain("USDC sent");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("does not confirm while a send is still in flight", async () => {
+    vi.useFakeTimers();
+    try {
+      let confirmCalls = 0;
+      let releaseSubmitted: (() => void) | null = null;
+      wallet.sendUserOperation.mockResolvedValue({ hash: "batch-id" });
+      wallet.waitForUserOperationTransaction.mockImplementation(() => new Promise(() => {}));
+      vi.stubGlobal("fetch", vi.fn(async (_url: string, options?: RequestInit) => {
+        const body = options?.body ? JSON.parse(String(options.body)) : null;
+        const json = (payload: unknown, ok = true, status = 200) => ({
+          ok, status, headers: { get: () => null }, json: async () => payload,
+        });
+        if (body?.action === "reserve") {
+          record = {
+            comment_id: body.commentId, payer, recipient: author, cents: body.cents,
+            reservation_id: "reservation-id", operation_id: null, tx_hash: null,
+          };
+          return json({ tip: record, reserved: true });
+        }
+        if (body?.action === "submitted") {
+          await new Promise<void>((resolve) => {
+            releaseSubmitted = resolve;
+          });
+          record = { ...record!, operation_id: body.operationId };
+          return json({ tip: record });
+        }
+        if (body?.action === "confirm") {
+          confirmCalls += 1;
+        }
+        return json({ tip: record });
+      }));
+      await render();
+      const form = document.querySelector('[role="dialog"] form')!;
+      await act(async () => {
+        form.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+      });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(COMMENT_TIP_STATUS_POLL_MS * 2);
+      });
+      expect(confirmCalls).toBe(0);
+      await act(async () => {
+        releaseSubmitted?.();
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("shows the revert message when server confirm clears the row after status 500", async () => {
+    vi.useFakeTimers();
+    try {
+      const pendingWithOp: CommentTipRecord = {
+        comment_id: 1, payer, recipient: author, cents: 3,
+        reservation_id: "reservation-id", operation_id: "batch-id", tx_hash: null,
+      };
+      record = pendingWithOp;
+      vi.stubGlobal("fetch", vi.fn(async (_url: string, options?: RequestInit) => {
+        const body = options?.body ? JSON.parse(String(options.body)) : null;
+        const json = (payload: unknown, ok = true, status = 200) => ({
+          ok, status, headers: { get: () => null }, json: async () => payload,
+        });
+        if (body?.action === "status") return json({ tip: record });
+        if (body?.action === "confirm") return json({ tip: null });
+        return json({ tip: record });
+      }));
+      await render(false, { initialTip: pendingWithOp, initialStatus: "pending" });
+      await act(async () => button("Check status").click());
+      expect(document.body.textContent).toContain("No tip was sent");
       expect(wallet.waitForUserOperationTransaction).not.toHaveBeenCalled();
     } finally {
       vi.useRealTimers();

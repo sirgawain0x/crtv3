@@ -155,7 +155,9 @@ export function CommentTipDialog({
         ...(awaitedTxHash ? { txHash: awaitedTxHash } : {}),
       });
       onTipChange(result.tip);
-      if (!result.tip && callsFailed) setMessage("The transaction was reverted. No tip was sent.");
+      if (!result.tip && (!options?.awaitWalletTx || callsFailed)) {
+        setMessage("The transaction was reverted. No tip was sent.");
+      }
     } catch (error) {
       if (callsFailed && error instanceof Error && isUnmatchedBatchMessage(error.message)) {
         applyConfirmFailure(error);
@@ -232,7 +234,7 @@ export function CommentTipDialog({
     }
   }
 
-  async function syncPendingTip(headers: AuthHeaders) {
+  async function syncPendingTip(headers: AuthHeaders, baseTip: CommentTipRecord | null = tip) {
     let { tip: savedTip } = await requestTip(headers, "status");
     if (!savedTip || savedTip.tx_hash) {
       onTipChange(savedTip);
@@ -240,7 +242,7 @@ export function CommentTipDialog({
     }
 
     const localOperationId =
-      tip?.reservation_id === savedTip.reservation_id ? tip.operation_id : null;
+      baseTip?.reservation_id === savedTip.reservation_id ? baseTip.operation_id : null;
     let operationId = savedTip.operation_id;
     if (!operationId && localOperationId) {
       operationId = localOperationId;
@@ -260,17 +262,20 @@ export function CommentTipDialog({
 
   const pollTipStatusRef = useRef<() => Promise<void>>(async () => {});
   async function pollTipStatus() {
+    if (pollInFlight.current || sendInFlight.current || !samePayer || !onBase) return;
     const current = tipRef.current;
-    if (pollInFlight.current || !samePayer || !onBase || !current?.operation_id) return;
+    if (!current?.operation_id) return;
     pollInFlight.current = true;
     try {
       const headers = await getAuthHeaders();
-      await confirm(headers, {
-        ...current,
-        operation_id: current.operation_id,
-      });
+      const merged = await syncPendingTip(headers, current);
+      if (!merged?.operation_id) return;
+      await confirm(headers, merged);
     } catch (error) {
-      if (error instanceof Error) bumpPollBackoff(error as TipRequestError);
+      if (error instanceof Error) {
+        applyConfirmFailure(error);
+        bumpPollBackoff(error as TipRequestError);
+      }
     } finally {
       pollInFlight.current = false;
     }
@@ -316,7 +321,7 @@ export function CommentTipDialog({
     const schedulePoll = () => {
       if (pollTimerRef.current) clearTimeout(pollTimerRef.current);
       pollTimerRef.current = setTimeout(() => {
-        if (!active || pollInFlight.current) {
+        if (!active || pollInFlight.current || sendInFlight.current) {
           schedulePoll();
           return;
         }
