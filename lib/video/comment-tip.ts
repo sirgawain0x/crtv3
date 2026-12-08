@@ -52,12 +52,14 @@ export function isCommentTipPendingExpired(
   nowMs = Date.now(),
 ): boolean {
   if (tip.tx_hash) return false;
+  // Submitted UserOps must be settled via confirm (or release on-chain failure), not TTL reclaim.
+  if (tip.operation_id !== null) return false;
   const createdAt = getCommentTipReservationCreatedAt(tip.reservation_id);
   if (createdAt !== null) {
     return nowMs - createdAt > COMMENT_TIP_PENDING_TTL_MS;
   }
   // Legacy v4 reservations have no embedded time; reclaim only before an op hash is recorded.
-  return tip.operation_id === null;
+  return true;
 }
 
 export function getCommentTipRecipient(author: string, sender: string | null): Address | null {

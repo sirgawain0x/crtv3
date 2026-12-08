@@ -23,6 +23,14 @@ describe("comment tip reservations", () => {
     expect(isCommentTipPendingExpired({ ...base, reservation_id: staleId }, now)).toBe(true);
   });
 
+  it("does not TTL-expire v7 reservations after an operation hash is recorded", () => {
+    const now = Date.now();
+    const staleId = createCommentTipReservationId(now - COMMENT_TIP_PENDING_TTL_MS - 1);
+    expect(isCommentTipPendingExpired({
+      reservation_id: staleId, tx_hash: null, operation_id: `0x${"bb".repeat(32)}`,
+    }, now)).toBe(false);
+  });
+
   it("reclaims legacy v4 reservations only before an operation hash exists", () => {
     const legacyId = "4eb3e226-f5a1-4eb1-bcf2-039960fd8c54";
     expect(isCommentTipPendingExpired({
