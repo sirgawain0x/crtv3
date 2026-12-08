@@ -24,6 +24,7 @@ interface CoinbaseRawToken {
   multiplier?: number;
   isin?: string;
   total_supply?: number;
+  nav_price?: number | string | null;
 }
 
 interface CoinbaseCatalogPage {
@@ -65,6 +66,15 @@ export async function GET(request: Request) {
 
       for (const t of rawTokens) {
         if (!t.contract_address || !t.symbol || !t.name) continue;
+        // Filter out unlaunched / zero-supply B20 tokens (e.g. registered but unminted tickers)
+        if (typeof t.total_supply !== 'number' || t.total_supply <= 0) continue;
+        // When nav_price is provided by Coinbase, ignore entries with missing or non-positive NAV
+        if (
+          t.nav_price !== undefined &&
+          (t.nav_price === null || !(Number(t.nav_price) > 0))
+        ) {
+          continue;
+        }
         const key = t.contract_address.toLowerCase();
         if (!byAddress.has(key)) {
           byAddress.set(key, {
