@@ -170,6 +170,16 @@ export function HeartBitTipButton({
     inventoryLoadedAddressRef.current = null;
   }, [address]);
 
+  useEffect(() => {
+    const handleWalletFunded = () => {
+      setCachedUsdcBalance(null);
+    };
+    window.addEventListener("crtv:wallet-funded", handleWalletFunded);
+    return () => {
+      window.removeEventListener("crtv:wallet-funded", handleWalletFunded);
+    };
+  }, []);
+
   const readUsdcBalance = useCallback(async (): Promise<number> => {
     if (!address) return 0;
     try {
@@ -185,18 +195,6 @@ export function HeartBitTipButton({
       return cachedUsdcBalance ?? 0;
     }
   }, [address, cachedUsdcBalance]);
-
-  useEffect(() => {
-    if (!address) return;
-    const handleWalletFunded = () => {
-      setCachedUsdcBalance(null);
-      void readUsdcBalance();
-    };
-    window.addEventListener("crtv:wallet-funded", handleWalletFunded);
-    return () => {
-      window.removeEventListener("crtv:wallet-funded", handleWalletFunded);
-    };
-  }, [address, readUsdcBalance]);
 
   const loadInventory = useCallback(async () => {
     if (!address) {

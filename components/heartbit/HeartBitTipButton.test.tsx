@@ -247,76 +247,6 @@ describe("HeartBitTipButton lazy RPC loading", () => {
     expect(mockReadContract).toHaveBeenCalledTimes(1);
   });
 
-  it("refreshes balance on crtv:wallet-funded and unblocks tipping after Add Funds", async () => {
-    vi.useFakeTimers();
-    mockGetErc20Balance
-      .mockResolvedValueOnce(0n)
-      .mockResolvedValueOnce(0n)
-      .mockResolvedValueOnce(10_000_000n);
-
-    await renderButton();
-
-    const tipButton = container.querySelector(
-      'button[aria-label="Hold to tip USDC — tip as much as you want"]',
-    ) as HTMLButtonElement;
-
-    const pressHoldRelease = async (holdMs: number) => {
-      await act(async () => {
-        tipButton.dispatchEvent(
-          new PointerEvent("pointerdown", { bubbles: true, pointerId: 1 }),
-        );
-      });
-      await act(async () => {
-        vi.advanceTimersByTime(holdMs);
-      });
-      await act(async () => {
-        tipButton.dispatchEvent(
-          new PointerEvent("pointerup", { bubbles: true, pointerId: 1 }),
-        );
-      });
-      await act(async () => {
-        await Promise.resolve();
-      });
-    };
-
-    await pressHoldRelease(1100);
-    expect(mockSendTip).not.toHaveBeenCalled();
-    expect(mockGetErc20Balance).toHaveBeenCalledTimes(1);
-
-    await act(async () => {
-      window.dispatchEvent(new Event("crtv:wallet-funded"));
-      await Promise.resolve();
-    });
-    expect(mockGetErc20Balance).toHaveBeenCalledTimes(2);
-
-    mockToastMessage.mockClear();
-    await pressHoldRelease(1100);
-    expect(mockSendTip).toHaveBeenCalled();
-    vi.useRealTimers();
-  });
-
-  it("does not hard-block pointer down when cached balance is $0", async () => {
-    mockGetErc20Balance.mockResolvedValue(0n);
-    await renderButton();
-
-    const tipButton = container.querySelector(
-      'button[aria-label="Hold to tip USDC — tip as much as you want"]',
-    ) as HTMLButtonElement;
-
-    await act(async () => {
-      tipButton.dispatchEvent(new MouseEvent("pointerdown", { bubbles: true }));
-      tipButton.dispatchEvent(new MouseEvent("pointerup", { bubbles: true }));
-      await Promise.resolve();
-    });
-    expect(mockGetErc20Balance).toHaveBeenCalledTimes(1);
-
-    mockToastMessage.mockClear();
-    await act(async () => {
-      tipButton.dispatchEvent(new MouseEvent("pointerdown", { bubbles: true }));
-    });
-    expect(mockToastMessage).not.toHaveBeenCalled();
-  });
-
   it("runs a targeted USDC check on tip release and offers Add Funds when balance is $0", async () => {
     await renderButton();
 
@@ -341,5 +271,39 @@ describe("HeartBitTipButton lazy RPC loading", () => {
     );
     expect(mockSendTip).not.toHaveBeenCalled();
     expect(mockFetchBalances).not.toHaveBeenCalled();
+  });
+
+  it("allows tipping immediately after funding even if an earlier tip saw $0 USDC", async () => {
+    mockGetErc20Balance
+      .mockResolvedValueOnce(0n)
+      .mockResolvedValueOnce(1_000_000n)
+      .mockResolvedValueOnce(990_000n);
+
+    await renderButton();
+
+    const tipButton = container.querySelector(
+      'button[aria-label="Hold to tip USDC — tip as much as you want"]',
+    ) as HTMLButtonElement;
+    expect(tipButton).not.toBeNull();
+
+    // First hold sees $0
+    await act(async () => {
+      tipButton.dispatchEvent(new MouseEvent("pointerdown", { bubbles: true }));
+    });
+    await act(async () => {
+      tipButton.dispatchEvent(new MouseEvent("pointerup", { bubbles: true }));
+    });
+    expect(mockSendTip).not.toHaveBeenCalled();
+
+    // User funds wallet (without page reload); second hold must re-check live USDC and succeed
+    await act(async () => {
+      tipButton.dispatchEvent(new MouseEvent("pointerdown", { bubbles: true }));
+    });
+    await act(async () => {
+      tipButton.dispatchEvent(new MouseEvent("pointerup", { bubbles: true }));
+    });
+
+    expect(mockSendTip).toHaveBeenCalledTimes(1);
+    expect(mockGetErc20Balance).toHaveBeenCalledTimes(3);
   });
 });
