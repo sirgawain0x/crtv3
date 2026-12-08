@@ -3,6 +3,7 @@ import { promises as fs } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { HttpRequestError, RpcRequestError } from 'viem';
 import {
   clearStockVaultInventoryCache,
   getCachedVaultStockInventory,
@@ -1075,5 +1076,127 @@ describe('createFileInventoryStore concurrency', () => {
     } finally {
       await fs.rm(tmpDir, { recursive: true, force: true });
     }
+  });
+});
+
+describe('sanitized lastRpcError propagation', () => {
+  beforeEach(() => {
+    clearStockVaultInventoryCache();
+  });
+
+  it('populates sanitized lastRpcError on scanGlobalDiamondInventory head-read and log-read failures without raw messages or URLs', async () => {
+    const store = {
+      read: vi.fn().mockResolvedValue(null),
+      mergeWrite: vi.fn(),
+    };
+
+    const headErr = new HttpRequestError({
+      url: 'https://base-mainnet.g.alchemy.com/v2/SUPER_SECRET_KEY',
+      body: { method: 'eth_getBlockByNumber' },
+      status: 403,
+      details: JSON.stringify({
+        jsonrpc: '2.0',
+        id: 1,
+        error: { code: -32600, message: 'Unspecified origin not on whitelist.' },
+      }),
+    });
+
+    const headFailClient = {
+      getBlock: vi.fn().mockRejectedValue(headErr),
+      getLogs: vi.fn(),
+    };
+    const headRes = await scanGlobalDiamondInventory(headFailClient, store);
+    expect(headRes.headReadFailed).toBe(true);
+    expect(headRes.lastRpcError).toEqual({
+      method: 'eth_getBlockByNumber',
+      httpStatus: 403,
+      rpcCode: -32600,
+    });
+    expect(JSON.stringify(headRes.lastRpcError)).not.toContain('SUPER_SECRET_KEY');
+    expect(JSON.stringify(headRes.lastRpcError)).not.toContain('Unspecified origin');
+
+    const blockNumberFailClient = {
+      getBlockNumber: vi.fn().mockRejectedValue(
+        Object.assign(new Error('https://secret.rpc/SECRET_KEY 503'), {
+          status: 503,
+        })
+      ),
+      getLogs: vi.fn(),
+    };
+    const bnRes = await scanGlobalDiamondInventory(blockNumberFailClient, store);
+    expect(bnRes.headReadFailed).toBe(true);
+    expect(bnRes.lastRpcError).toEqual({
+      method: 'eth_blockNumber',
+      httpStatus: 503,
+    });
+
+    const logsErr = new RpcRequestError({
+      url: 'https://base-mainnet.g.alchemy.com/v2/SUPER_SECRET_KEY',
+      body: { method: 'eth_getLogs' },
+      error: { code: -32000, message: 'upstream rate limit secret message' },
+    });
+    const logsFailClient = {
+      getBlock: vi.fn().mockResolvedValue({
+        number: STOCK_FACET_DEPLOY_BLOCK + 10n,
+      }),
+      getLogs: vi.fn().mockRejectedValue(logsErr),
+    };
+    const logsRes = await scanGlobalDiamondInventory(logsFailClient, store);
+    expect(logsRes.headReadFailed).toBe(false);
+    expect(logsRes.historyIncomplete).toBe(true);
+    expect(logsRes.lastRpcError).toEqual({
+      method: 'eth_getLogs',
+      rpcCode: -32000,
+    });
+    expect(JSON.stringify(logsRes.lastRpcError)).not.toContain('SUPER_SECRET_KEY');
+    expect(JSON.stringify(logsRes.lastRpcError)).not.toContain('upstream rate limit');
+  });
+
+  it('populates sanitized lastRpcError on scanVaultStockInventory head-read and log-read failures', async () => {
+    const headFailClient = {
+      getBlock: vi.fn().mockRejectedValue(
+        new HttpRequestError({
+          url: 'https://base-mainnet.g.alchemy.com/v2/SUPER_SECRET_KEY',
+          status: 403,
+          details: JSON.stringify({
+            jsonrpc: '2.0',
+            id: 1,
+            error: { code: -32600, message: 'Forbidden secret' },
+          }),
+        })
+      ),
+      getLogs: vi.fn(),
+    };
+
+    const headRes = await scanVaultStockInventory(headFailClient, METOKEN);
+    expect(headRes.historyIncomplete).toBe(true);
+    expect(headRes.lastRpcError).toEqual({
+      method: 'eth_getBlockByNumber',
+      httpStatus: 403,
+      rpcCode: -32600,
+    });
+
+    clearStockVaultInventoryCache();
+    const logsFailClient = {
+      getBlock: vi.fn().mockResolvedValue({
+        number: STOCK_FACET_DEPLOY_BLOCK + 10n,
+      }),
+      getLogs: vi.fn().mockRejectedValue(
+        new HttpRequestError({
+          url: 'https://base-mainnet.g.alchemy.com/v2/SUPER_SECRET_KEY',
+          status: 429,
+          details: 'Rate limit exceeded for secret endpoint',
+        })
+      ),
+    };
+
+    const logsRes = await scanVaultStockInventory(logsFailClient, METOKEN);
+    expect(logsRes.historyIncomplete).toBe(true);
+    expect(logsRes.lastRpcError).toEqual({
+      method: 'eth_getLogs',
+      httpStatus: 429,
+    });
+    expect(JSON.stringify(logsRes.lastRpcError)).not.toContain('SUPER_SECRET_KEY');
+    expect(JSON.stringify(logsRes.lastRpcError)).not.toContain('Rate limit exceeded');
   });
 });

@@ -1,6 +1,13 @@
 import { keccak256, stringToHex, type Address } from 'viem';
 import { METOKEN_DIAMOND_BASE } from '@/lib/contracts/metokens/deployments';
 import { STOCK_INVENTORY_EVENTS_ABI } from '@/lib/contracts/metokens/stockFacet';
+import {
+  extractSanitizedRpcError,
+  type SanitizedRpcError,
+  type StockVaultRpcMethod,
+} from './rpcErrorSanitizer';
+
+export type { SanitizedRpcError };
 
 /** Base Mainnet block where Phase 1 StockFacet was installed via diamondCut. */
 export const STOCK_FACET_DEPLOY_BLOCK = BigInt(66_256_702);
@@ -25,6 +32,7 @@ export interface VaultInventoryScanResult {
   stocks: Address[];
   historyIncomplete: boolean;
   lastScannedBlock?: bigint;
+  lastRpcError?: SanitizedRpcError;
 }
 
 export interface GlobalDiamondScanOptions {
@@ -51,6 +59,7 @@ export interface GlobalDiamondScanResult {
   headReadFailed: boolean;
   historyIncomplete: boolean;
   rpcRangeTooSmall: boolean;
+  lastRpcError?: SanitizedRpcError;
 }
 
 const GLOBAL_CURSOR_KEY = '__global_diamond_cursor__' as Address;
@@ -182,6 +191,12 @@ async function getFinalizedScanUpperBound(
     return await client.getBlockNumber();
   }
   return null;
+}
+
+function getHeadReadMethod(client: LogClientLike): StockVaultRpcMethod {
+  return typeof client.getBlock === 'function'
+    ? 'eth_getBlockByNumber'
+    : 'eth_blockNumber';
 }
 
 const memoryCache = new Map<string, CachedVaultInventory>();
@@ -448,11 +463,12 @@ export function scanVaultStockInventory(
         };
       }
       latestBlock = upperBound;
-    } catch {
+    } catch (err) {
       return {
         stocks: Array.from(discovered.values()),
         historyIncomplete: true,
         lastScannedBlock: cached?.lastScannedBlock,
+        lastRpcError: extractSanitizedRpcError(err, getHeadReadMethod(client)),
       };
     }
 
@@ -512,6 +528,7 @@ export function scanVaultStockInventory(
     let historyIncomplete = false;
     let chunksScanned = 0;
     let chunkSize = STOCK_INVENTORY_LOG_CHUNK_SIZE;
+    let lastRpcError: SanitizedRpcError | undefined;
 
     while (cursor <= latestBlock && chunksScanned < MAX_CHUNKS_PER_REFRESH) {
       const spanEnd = cursor + chunkSize - BigInt(1);
@@ -576,6 +593,7 @@ export function scanVaultStockInventory(
           continue;
         }
         historyIncomplete = true;
+        lastRpcError = extractSanitizedRpcError(err, 'eth_getLogs');
         break;
       }
     }
@@ -610,6 +628,7 @@ export function scanVaultStockInventory(
         stocks: merged.stocks,
         historyIncomplete: historyIncomplete || persistenceFailed,
         lastScannedBlock: merged.lastScannedBlock,
+        ...(lastRpcError ? { lastRpcError } : {}),
       };
     }
 
@@ -621,6 +640,7 @@ export function scanVaultStockInventory(
       stocks: Array.from(discovered.values()),
       historyIncomplete: historyIncomplete || persistenceFailed,
       lastScannedBlock: latestCached?.lastScannedBlock,
+      ...(lastRpcError ? { lastRpcError } : {}),
     };
   })();
 
@@ -726,7 +746,7 @@ export async function scanGlobalDiamondInventory(
       };
     }
     latestBlock = upperBound;
-  } catch {
+  } catch (err) {
     return {
       stocksByMeToken: {},
       lastScannedBlock: durableCursor,
@@ -738,6 +758,7 @@ export async function scanGlobalDiamondInventory(
       headReadFailed: true,
       historyIncomplete: true,
       rpcRangeTooSmall: false,
+      lastRpcError: extractSanitizedRpcError(err, getHeadReadMethod(client)),
     };
   }
 
@@ -768,6 +789,7 @@ export async function scanGlobalDiamondInventory(
   let rpcRangeTooSmall = false;
   let chunksScanned = 0;
   let chunkSize = initialChunkSize;
+  let lastRpcError: SanitizedRpcError | undefined;
 
   const persistGlobalCursor = async (block: bigint): Promise<boolean> => {
     try {
@@ -845,6 +867,7 @@ export async function scanGlobalDiamondInventory(
         rpcRangeTooSmall = true;
       }
       historyIncomplete = true;
+      lastRpcError = extractSanitizedRpcError(err, 'eth_getLogs');
       break;
     }
 
@@ -1023,5 +1046,6 @@ export async function scanGlobalDiamondInventory(
     headReadFailed: false,
     historyIncomplete: incomplete,
     rpcRangeTooSmall,
+    ...(lastRpcError ? { lastRpcError } : {}),
   };
 }
