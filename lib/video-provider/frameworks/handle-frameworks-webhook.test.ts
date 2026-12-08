@@ -33,7 +33,9 @@ describe('durable FrameWorks event dispatch',()=>{
  });
  it('syncs recording gate only after a processed commit',async()=>{
   await handleFrameworksWebhookEvent(event('recording.ready',{artifact:{artifactHash:'hash'}}));
-  expect(commit).toHaveBeenCalled();
+  expect(commit).toHaveBeenCalledWith(expect.objectContaining({
+    artifact: expect.objectContaining({ policyConfirmed: true }),
+  }));
   expect(syncGate).toHaveBeenCalledWith(expect.objectContaining({assetId:'hash',playbackId:'play'}));
   expect(commit.mock.invocationCallOrder[0]).toBeLessThan(syncGate.mock.invocationCallOrder[0]);
  });
@@ -43,7 +45,9 @@ describe('durable FrameWorks event dispatch',()=>{
   expect(await handleFrameworksWebhookEvent(event('recording.ready',{artifact:{artifactHash:'hash'}}))).toBe('ignored');
   expect(secure).not.toHaveBeenCalled();
   expect(syncGate).not.toHaveBeenCalled();
-  expect(commit).toHaveBeenCalled();
+  expect(commit).toHaveBeenCalledWith(expect.objectContaining({
+    artifact: expect.not.objectContaining({ policyConfirmed: true }),
+  }));
  });
  it('does not write gate rows when the durable transaction returns ignored',async()=>{
   commit.mockResolvedValueOnce('ignored');

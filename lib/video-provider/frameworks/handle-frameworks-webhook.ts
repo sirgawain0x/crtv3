@@ -23,6 +23,7 @@ export async function handleFrameworksWebhookEvent(event:FrameworksWebhookEvent)
  let streamId=string(event.data,'streamId');let artifact:ReadyWebhookArtifact|undefined;
  let recordingParentStream: FrameworksRecordingParentStream | undefined;
  let recordingGateEligible=false;
+ let recordingPolicyConfirmed=false;
  if(event.type==='stream.live' || event.type==='stream.idle') {
   if(!streamId)throw new FrameworksWebhookRetryableError('Stream event has no stream ID');
  }else{
@@ -50,10 +51,11 @@ export async function handleFrameworksWebhookEvent(event:FrameworksWebhookEvent)
    if(parentStream.save_recording!==false) {
     recordingGateEligible=true;
     await secureFrameworksVod(asset.id,asset.playbackId);
+    recordingPolicyConfirmed=true;
    }
   }
   artifact={assetId:asset.id,playbackId:asset.playbackId,
-    ...(event.type==='recording.ready'?{policyConfirmed:true as const}:{}),
+    ...(event.type==='recording.ready' && recordingPolicyConfirmed?{policyConfirmed:true as const}:{}),
     ...(asset.name?{name:asset.name.slice(0,500)}:{}),
     ...(Number.isFinite(asset.videoSpec?.duration) && asset.videoSpec!.duration!>=0?{durationSeconds:asset.videoSpec!.duration!}:{})};
  }
