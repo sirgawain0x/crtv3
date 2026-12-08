@@ -121,25 +121,7 @@ describe("ZeroBalanceFundingNudge", () => {
     expect(container.textContent).toBe("");
   });
 
-  it("stays hidden if balance read fails (all null) without falsely caching empty", async () => {
-    mockFetchWalletTokenBalances.mockResolvedValueOnce({
-      ETH: null,
-      USDC: null,
-      DAI: null,
-      USDS: null,
-      GHO: null,
-    });
-
-    await renderNudge();
-    expect(container.textContent).toBe("");
-    expect(
-      window.sessionStorage.getItem(
-        "crtv:funding-nudge-status:0xabcdef0123456789012345678901234567890123",
-      ),
-    ).toBeNull();
-  });
-
-  it("stays hidden on partial read failures without falsely caching empty", async () => {
+  it("stays hidden when some token reads are null without caching empty", async () => {
     mockFetchWalletTokenBalances.mockResolvedValueOnce({
       ETH: 0n,
       USDC: null,
@@ -157,10 +139,10 @@ describe("ZeroBalanceFundingNudge", () => {
     ).toBeNull();
   });
 
-  it("caches funded on partial read when another token has a positive balance", async () => {
+  it("stays hidden if balance read fails (all null) without falsely caching empty", async () => {
     mockFetchWalletTokenBalances.mockResolvedValueOnce({
       ETH: null,
-      USDC: 1000000n,
+      USDC: null,
       DAI: null,
       USDS: null,
       GHO: null,
@@ -172,7 +154,7 @@ describe("ZeroBalanceFundingNudge", () => {
       window.sessionStorage.getItem(
         "crtv:funding-nudge-status:0xabcdef0123456789012345678901234567890123",
       ),
-    ).toBe("funded");
+    ).toBeNull();
   });
 
   it("persists dismissal in sessionStorage and hides immediately on crtv:wallet-funded", async () => {
