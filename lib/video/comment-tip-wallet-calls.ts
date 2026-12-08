@@ -1,5 +1,5 @@
 import { type Hash, type TransactionReceipt } from "viem";
-import { getServerAlchemyApiKey } from "@/lib/web3/alchemy-key";
+import { getAlchemyApiKey } from "@/lib/web3/alchemy-key";
 
 /** Example from Alchemy `wallet_getCallsStatus` docs (64-byte-style hex calls ID). */
 export const ALCHEMY_DOCUMENTED_CALLS_ID =
@@ -61,7 +61,7 @@ export function isWalletCallsStatusKeepPending(status: number | undefined): bool
 }
 
 export async function fetchWalletCallsStatus(callId: string): Promise<WalletCallsStatusResult> {
-  const apiKey = getServerAlchemyApiKey();
+  const apiKey = getAlchemyApiKey();
   if (!apiKey) throw new Error("Alchemy API key is not configured");
   const response = await fetch(`https://api.g.alchemy.com/v2/${apiKey}`, {
     method: "POST",

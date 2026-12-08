@@ -314,3 +314,80 @@ it("keeps tip markers private when a caller has no verified session", async () =
   expect(response.status).toBe(401);
   expect(mocks.from).not.toHaveBeenCalled();
 });
+
+describe("tip GET for payer-scoped pending markers", () => {
+  it("returns reservation_id for the authenticated owner's pending tips only", async () => {
+    const reservationId = "4eb3e226-f5a1-4eb1-bcf2-039960fd8c54";
+    const select = {
+      eq: vi.fn().mockReturnThis(),
+      maybeSingle: undefined,
+    };
+    const chain = {
+      eq: vi.fn().mockReturnThis(),
+      select: vi.fn().mockReturnThis(),
+    };
+    chain.eq.mockReturnValue(chain);
+    mocks.from.mockReturnValue({
+      select: vi.fn().mockReturnValue(chain),
+      ...select,
+    });
+    const queryResult = {
+      data: [{
+        comment_id: 1,
+        tx_hash: null,
+        reservation_id: reservationId,
+        operation_id: null,
+      }],
+      error: null,
+    };
+    const finalEq = vi.fn().mockResolvedValue(queryResult);
+    let eqCalls = 0;
+    chain.eq = vi.fn().mockImplementation(() => {
+      eqCalls += 1;
+      if (eqCalls >= 3) return { eq: chain.eq, ...queryResult };
+      return chain;
+    });
+    mocks.from.mockReturnValue({
+      select: () => ({
+        eq: vi.fn()
+          .mockReturnValueOnce({
+            eq: vi.fn().mockReturnValueOnce({
+              eq: vi.fn().mockResolvedValue(queryResult),
+            }),
+          }),
+      }),
+    });
+
+    const response = await GET(new NextRequest(`${url}?videoId=9&payer=${payer}`, {
+      headers: { Authorization: "Bearer session" },
+    }));
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({
+      tips: [{
+        commentId: 1,
+        status: "pending",
+        reservationId,
+        operationId: null,
+      }],
+    });
+  });
+
+  it("omits pending markers when the session owner has no matching rows", async () => {
+    mocks.getOwner.mockResolvedValue("did:privy:other");
+    mocks.from.mockReturnValue({
+      select: () => ({
+        eq: vi.fn()
+          .mockReturnValueOnce({
+            eq: vi.fn().mockReturnValueOnce({
+              eq: vi.fn().mockResolvedValue({ data: [], error: null }),
+            }),
+          }),
+      }),
+    });
+    const response = await GET(new NextRequest(`${url}?videoId=9&payer=${payer}`, {
+      headers: { Authorization: "Bearer session" },
+    }));
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({ tips: [] });
+  });
+});

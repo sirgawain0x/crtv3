@@ -217,6 +217,7 @@ export function CommentTipDialog({
         onTipChange(savedTip);
         return;
       }
+      onTipChange(savedTip);
 
       const operationId = savedTip.operation_id ??
         (tip?.reservation_id === savedTip.reservation_id ? tip.operation_id : null);

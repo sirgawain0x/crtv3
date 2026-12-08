@@ -77,6 +77,9 @@ function VideoCommentsContent({ videoAssetId, videoName, className }: VideoComme
   const [tipTarget, setTipTarget] = useState<{ commentId: number; author: Address; payer: Address; isReply: boolean; cents: CommentTipCents } | null>(null);
   const [tipStatuses, setTipStatuses] = useState(() => new Map<string, CommentTipStatus>());
   const [knownTips, setKnownTips] = useState(() => new Map<string, CommentTipRecord>());
+  const [pendingTipMarkers, setPendingTipMarkers] = useState(() =>
+    new Map<string, { reservationId: string; operationId: string | null }>(),
+  );
   const tipKey = tipTarget ? `${tipTarget.payer.toLowerCase()}:${tipTarget.commentId}` : null;
   const tipTrigger = useRef<HTMLButtonElement | null>(null);
 
@@ -99,13 +102,35 @@ function VideoCommentsContent({ videoAssetId, videoName, className }: VideoComme
           headers: { Authorization: `Bearer ${token}` },
         });
         if (!response.ok) return;
-        const { tips }: { tips: Array<{ commentId: number; status: CommentTipStatus }> } = await response.json();
+        const { tips }: {
+          tips: Array<{
+            commentId: number;
+            status: CommentTipStatus;
+            reservationId?: string;
+            operationId?: string | null;
+          }>;
+        } = await response.json();
         if (controller.signal.aborted || !Array.isArray(tips)) return;
         setTipStatuses((previous) => {
           const next = new Map(previous);
           for (const { commentId, status } of tips) {
             const key = `${payer}:${commentId}`;
             if (!next.has(key)) next.set(key, status);
+          }
+          return next;
+        });
+        setPendingTipMarkers((previous) => {
+          const next = new Map(previous);
+          for (const entry of tips) {
+            const key = `${payer}:${entry.commentId}`;
+            if (entry.status === "pending" && entry.reservationId) {
+              next.set(key, {
+                reservationId: entry.reservationId,
+                operationId: entry.operationId ?? null,
+              });
+            } else {
+              next.delete(key);
+            }
           }
           return next;
         });
@@ -582,7 +607,20 @@ function VideoCommentsContent({ videoAssetId, videoName, className }: VideoComme
           isReply={tipTarget.isReply}
           cents={tipTarget.cents}
           status={tipStatuses.get(tipKey)}
-          tip={knownTips.get(tipKey) ?? null}
+          tip={knownTips.get(tipKey) ?? (() => {
+            if (!tipTarget) return null;
+            const marker = pendingTipMarkers.get(tipKey);
+            if (!marker) return null;
+            return {
+              comment_id: tipTarget.commentId,
+              payer: tipTarget.payer,
+              recipient: tipTarget.author,
+              cents: tipTarget.cents,
+              reservation_id: marker.reservationId,
+              operation_id: marker.operationId,
+              tx_hash: null,
+            };
+          })()}
           onTipChange={(tip) => {
             setKnownTips((previous) => {
               const next = new Map(previous);
@@ -594,6 +632,12 @@ function VideoCommentsContent({ videoAssetId, videoName, className }: VideoComme
               const next = new Map(previous);
               if (tip) next.set(tipKey, tip.tx_hash ? "confirmed" : "pending");
               else next.delete(tipKey);
+              return next;
+            });
+            setPendingTipMarkers((previous) => {
+              const next = new Map(previous);
+              if (tip?.tx_hash || !tip?.reservation_id) next.delete(tipKey);
+              else next.set(tipKey, { reservationId: tip.reservation_id, operationId: tip.operation_id });
               return next;
             });
           }}

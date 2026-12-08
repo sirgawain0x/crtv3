@@ -69,7 +69,7 @@ export async function GET(request: NextRequest) {
   const owner = await getPrivyUserId(request);
   if (!owner) return fail("Sign in to view your tip history.", 401);
   const { data, error } = await supabaseService.from("comment_tip_receipts")
-    .select("comment_id,tx_hash")
+    .select("comment_id,tx_hash,reservation_id,operation_id")
     .eq("owner_id", owner)
     .eq("payer", payer.toLowerCase())
     .eq("video_asset_id", videoId.data);
@@ -78,7 +78,14 @@ export async function GET(request: NextRequest) {
     return fail("Tip status is temporarily unavailable.", 503);
   }
   return NextResponse.json({
-    tips: data.map((row) => ({ commentId: row.comment_id, status: row.tx_hash ? "confirmed" : "pending" })),
+    tips: data.map((row) => ({
+      commentId: row.comment_id,
+      status: row.tx_hash ? "confirmed" : "pending",
+      ...(row.tx_hash ? {} : {
+        reservationId: row.reservation_id,
+        operationId: row.operation_id,
+      }),
+    })),
   }, { headers: noStore });
 }
 

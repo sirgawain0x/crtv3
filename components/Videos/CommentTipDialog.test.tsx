@@ -108,8 +108,10 @@ describe("Comment tips", () => {
     vi.resetAllMocks();
   });
 
-  function DialogHarness({ isReply }: { isReply: boolean }) {
-    const [tip, setTip] = useState<CommentTipRecord | null>(null);
+  function DialogHarness({
+    isReply, initialTip = null, initialStatus,
+  }: { isReply: boolean; initialTip?: CommentTipRecord | null; initialStatus?: "pending" | "confirmed" }) {
+    const [tip, setTip] = useState<CommentTipRecord | null>(initialTip);
     return (
       <CommentTipDialog
         commentId={1}
@@ -117,6 +119,7 @@ describe("Comment tips", () => {
         initialPayer={payer}
         isReply={isReply}
         cents={3}
+        status={initialStatus}
         tip={tip}
         onTipChange={setTip}
         onClose={onClose}
@@ -125,8 +128,11 @@ describe("Comment tips", () => {
     );
   }
 
-  async function render(isReply = false) {
-    await act(async () => root.render(<DialogHarness isReply={isReply} />));
+  async function render(
+    isReply = false,
+    options: { initialTip?: CommentTipRecord | null; initialStatus?: "pending" | "confirmed" } = {},
+  ) {
+    await act(async () => root.render(<DialogHarness isReply={isReply} {...options} />));
   }
 
   async function submitTwice() {
@@ -231,6 +237,49 @@ describe("Comment tips", () => {
     await submitTwice();
     expect(released).toBe(true);
     expect(document.body.textContent).toContain("The wallet declined the tip");
+  });
+
+  it("releases a legacy v4 pending null-op reservation after reload when reservation_id is known", async () => {
+    let released = false;
+    vi.stubGlobal("fetch", vi.fn(async (_url: string, options?: RequestInit) => {
+      const body = options?.body ? JSON.parse(String(options.body)) : null;
+      const json = (payload: unknown, ok = true) => ({ ok, json: async () => payload });
+      if (body?.action === "release") {
+        released = true;
+        return json({ tip: null });
+      }
+      return json({ tip: record });
+    }));
+    const legacyV4: CommentTipRecord = {
+      comment_id: 1, payer, recipient: author, cents: 3,
+      reservation_id: "4eb3e226-f5a1-4eb1-bcf2-039960fd8c54",
+      operation_id: null, tx_hash: null,
+    };
+    await render(false, { initialTip: legacyV4, initialStatus: "pending" });
+    await act(async () => button("Cancel tip").click());
+    expect(released).toBe(true);
+  });
+
+  it("releases a pending null-op reservation after reload when reservation_id is known", async () => {
+    let released = false;
+    vi.stubGlobal("fetch", vi.fn(async (_url: string, options?: RequestInit) => {
+      const body = options?.body ? JSON.parse(String(options.body)) : null;
+      const json = (payload: unknown, ok = true) => ({ ok, json: async () => payload });
+      if (body?.action === "release") {
+        released = true;
+        return json({ tip: null });
+      }
+      return json({ tip: record });
+    }));
+    const reloadedTip: CommentTipRecord = {
+      comment_id: 1, payer, recipient: author, cents: 3,
+      reservation_id: "reservation-id", operation_id: null, tx_hash: null,
+    };
+    await render(false, { initialTip: reloadedTip, initialStatus: "pending" });
+    expect(document.body.textContent).toContain("Cancel tip");
+    await act(async () => button("Cancel tip").click());
+    expect(released).toBe(true);
+    expect(document.body.textContent).toContain("Tip cancelled");
   });
 
   it("shows an ambiguous batch message when confirm keeps the pending row", async () => {
