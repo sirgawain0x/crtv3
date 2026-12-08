@@ -2,6 +2,8 @@ import { NextRequest, NextResponse } from "next/server";
 import { rateLimiters } from "@/lib/middleware/rateLimit";
 import { createServiceClient } from "@/lib/sdk/supabase/service";
 import { serverLogger } from "@/lib/utils/logger";
+import { resolveVideoProviderId } from "@/lib/video-provider/config";
+import { resolveFrameworksPlaybackAlias } from "@/lib/video-provider/frameworks/playback-alias";
 
 export const dynamic = "force-dynamic";
 
@@ -26,12 +28,31 @@ export async function POST(
     const supabase = createServiceClient();
 
     // Atomically increment view count in database via RPC to prevent race conditions
-    const { data: newViews, error } = await supabase.rpc("increment_video_views", {
-      p_playback_id: playbackId,
+    let targetPlaybackId = playbackId;
+    let { data: newViews, error } = await supabase.rpc("increment_video_views", {
+      p_playback_id: targetPlaybackId,
     });
 
     if (error) {
       throw error;
+    }
+
+    if (newViews == null && resolveVideoProviderId() === "frameworks") {
+      try {
+        const canonical = await resolveFrameworksPlaybackAlias(playbackId);
+        if (canonical && canonical !== playbackId) {
+          targetPlaybackId = canonical;
+          const retryResult = await supabase.rpc("increment_video_views", {
+            p_playback_id: targetPlaybackId,
+          });
+          if (retryResult.error) {
+            throw retryResult.error;
+          }
+          newViews = retryResult.data;
+        }
+      } catch (aliasError) {
+        serverLogger.warn("Failed to resolve FrameWorks playback alias for view increment:", aliasError);
+      }
     }
 
     // RPC returns NULL when no video_assets row matches playback_id
@@ -47,7 +68,7 @@ export async function POST(
 
     return NextResponse.json({
       success: true,
-      playbackId,
+      playbackId: targetPlaybackId,
       viewCount: Number(newViews),
     });
   } catch (error) {

@@ -6,8 +6,17 @@ import {
 } from '@/lib/sdk/livepeer/studioAuth';
 import { getFullLivepeer } from '@/lib/sdk/livepeer/fullClient';
 
+const { mockFetchFrameworksViewMetrics } = vi.hoisted(() => ({
+  mockFetchFrameworksViewMetrics: vi.fn(),
+}));
+
 vi.mock('@/lib/sdk/livepeer/fullClient', () => ({
   getFullLivepeer: vi.fn(() => null),
+}));
+
+vi.mock('@/lib/video-provider/frameworks/vod-views', () => ({
+  fetchFrameworksViewMetrics: (...args: unknown[]) =>
+    mockFetchFrameworksViewMetrics(...args),
 }));
 
 describe('Livepeer view metrics helpers', () => {
@@ -15,10 +24,44 @@ describe('Livepeer view metrics helpers', () => {
     vi.unstubAllEnvs();
     vi.restoreAllMocks();
   });
-  it('does not use a public Livepeer fallback after the FrameWorks switch',async()=>{
-    vi.stubEnv('VIDEO_PROVIDER','frameworks');const fetcher=vi.fn();vi.stubGlobal('fetch',fetcher);
-    expect(await fetchAllViews('new-video')).toEqual({ok:false,reason:'not_configured',status:503});
-    expect(fetcher).not.toHaveBeenCalled();vi.unstubAllGlobals();
+  it('delegates to FrameWorks view metrics without calling Livepeer when VIDEO_PROVIDER=frameworks', async () => {
+    vi.stubEnv('VIDEO_PROVIDER', 'frameworks');
+    const fetcher = vi.fn();
+    vi.stubGlobal('fetch', fetcher);
+    mockFetchFrameworksViewMetrics.mockResolvedValueOnce({
+      ok: false,
+      reason: 'not_configured',
+      status: 503,
+    });
+
+    expect(await fetchAllViews('new-video')).toEqual({
+      ok: false,
+      reason: 'not_configured',
+      status: 503,
+    });
+    expect(mockFetchFrameworksViewMetrics).toHaveBeenCalledWith('new-video');
+    expect(fetcher).not.toHaveBeenCalled();
+
+    mockFetchFrameworksViewMetrics.mockResolvedValueOnce({
+      ok: true,
+      metrics: {
+        playbackId: 'new-video',
+        viewCount: 9,
+        playtimeMins: 12,
+        legacyViewCount: 0,
+      },
+    });
+    expect(await fetchAllViews('new-video')).toEqual({
+      ok: true,
+      metrics: {
+        playbackId: 'new-video',
+        viewCount: 9,
+        playtimeMins: 12,
+        legacyViewCount: 0,
+      },
+    });
+    expect(fetcher).not.toHaveBeenCalled();
+    vi.unstubAllGlobals();
   });
 
   it('prefers the full Livepeer API key', () => {

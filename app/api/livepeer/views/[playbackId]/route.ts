@@ -10,6 +10,7 @@ import {
 import { getStoredViewsCount } from '@/lib/livepeer/sync-view-count';
 import { serverLogger } from '@/lib/utils/logger';
 import { LIVEPEER_NOT_CONFIGURED } from '@/lib/sdk/livepeer/studioAuth';
+import { resolveVideoProviderId } from '@/lib/video-provider/config';
 import {
   platformApiOptionsResponse,
   requirePlatformApiAccess,
@@ -53,6 +54,7 @@ export async function GET(
       ), access);
     }
 
+    const isFrameworks = resolveVideoProviderId() === 'frameworks';
     const supabase = createServiceClient();
     const dbViewCount = await getStoredViewsCount(supabase, playbackId);
 
@@ -63,7 +65,7 @@ export async function GET(
       : 0;
 
     if (!viewsResult.ok && viewsResult.reason === 'not_configured') {
-      if (dbViewCount > 0) {
+      if (isFrameworks || dbViewCount > 0) {
         return withPlatformApiPaymentHeaders(NextResponse.json(
           {
             success: true,
@@ -74,7 +76,7 @@ export async function GET(
             playtimeMins: 0,
             legacyViewCount: 0,
             livepeerAvailable: false,
-            code: LIVEPEER_NOT_CONFIGURED,
+            ...(!isFrameworks ? { code: LIVEPEER_NOT_CONFIGURED } : {}),
           },
           { headers: noStoreHeaders },
         ), access);
@@ -90,7 +92,11 @@ export async function GET(
     }
 
     const displayTotal = mergeViewCounts(dbViewCount, livepeerTotal);
-    const source = resolveViewCountSource(livepeerTotal, dbViewCount);
+    const source = resolveViewCountSource(
+      livepeerTotal,
+      dbViewCount,
+      isFrameworks ? 'frameworks' : 'livepeer',
+    );
 
     return withPlatformApiPaymentHeaders(NextResponse.json(
       {
@@ -103,7 +109,11 @@ export async function GET(
         legacyViewCount: 0,
         livepeerAvailable,
         ...(!livepeerAvailable
-          ? { code: 'LIVEPEER_VIEWS_UNAVAILABLE' as const }
+          ? {
+              code: isFrameworks
+                ? ('FRAMEWORKS_VIEWS_UNAVAILABLE' as const)
+                : ('LIVEPEER_VIEWS_UNAVAILABLE' as const),
+            }
           : {}),
       },
       { headers: noStoreHeaders },

@@ -1,14 +1,20 @@
 "use client";
 
 import React, { useCallback, useEffect, useRef, useState } from "react";
+import { useQueryClient } from "@tanstack/react-query";
 import type { PlayerState } from "@livepeer-frameworks/player-react";
 import {
   CreativeFrameworksPlayer,
   type FrameworksContentType,
 } from "@/components/Player/CreativeFrameworksPlayer";
 import { CreativeBrandOverlay } from "@/components/Player/CreativeBrandOverlay";
+import VideoViewMetrics from "@/components/Videos/VideoViewMetrics";
 import { Button } from "@/components/ui/button";
 import { useWalletAuth } from "@/lib/auth/useWalletAuth";
+import {
+  livepeerViewMetricsQueryKey,
+  type LivepeerViewMetrics,
+} from "@/lib/hooks/livepeer/useLivepeerViewMetrics";
 import { useUser } from "@/lib/wallet/react";
 import { PlaybackAuthorizationError } from "@/lib/hooks/livepeer/useDetailPlaybackSources";
 import {
@@ -26,6 +32,7 @@ export function FrameworksPlayerPocClient({
   contentType = "vod",
 }: FrameworksPlayerPocClientProps) {
   const user = useUser();
+  const queryClient = useQueryClient();
   const { getAuthHeaders, getCachedAuthHeaders, isReady: walletAuthReady } = useWalletAuth();
   const [session, setSession] = useState<FrameworksPlaybackSession | null>(null);
   const [loading, setLoading] = useState(true);
@@ -33,6 +40,43 @@ export function FrameworksPlayerPocClient({
   const [authRequired, setAuthRequired] = useState(false);
   const [playerState, setPlayerState] = useState<PlayerState>("booting");
   const requestRef = useRef<AbortController | null>(null);
+  const incrementedPlaybackIdsRef = useRef<Set<string>>(new Set());
+  const incrementingRef = useRef(false);
+
+  const handleFirstPlay = useCallback(async () => {
+    const targetId = session?.contentId ?? playbackId;
+    if (!targetId || incrementedPlaybackIdsRef.current.has(targetId) || incrementingRef.current) {
+      return;
+    }
+    incrementingRef.current = true;
+    try {
+      const response = await fetch(
+        `/api/video-assets/views/increment/${encodeURIComponent(targetId)}`,
+        { method: "POST" },
+      );
+      if (response.ok) {
+        incrementedPlaybackIdsRef.current.add(targetId);
+        const payload = (await response.json().catch(() => null)) as { viewCount?: unknown } | null;
+        const viewCount = Number(payload?.viewCount);
+        if (Number.isFinite(viewCount) && viewCount > 0) {
+          queryClient.setQueryData<LivepeerViewMetrics>(
+            livepeerViewMetricsQueryKey(targetId),
+            (prev) => ({
+              playbackId: targetId,
+              viewCount,
+              playtimeMins: prev?.playtimeMins ?? 0,
+              legacyViewCount: prev?.legacyViewCount ?? 0,
+              totalViews: Math.max(viewCount, prev?.totalViews ?? 0),
+            }),
+          );
+        }
+      }
+    } catch {
+      // View increment failure is non-fatal for POC playback.
+    } finally {
+      incrementingRef.current = false;
+    }
+  }, [playbackId, queryClient, session?.contentId]);
 
   const loadSession = useCallback(
     async (verifyWallet = false) => {
@@ -94,6 +138,9 @@ export function FrameworksPlayerPocClient({
             Playback ID: <code>{playbackId}</code> · Canonical Content ID:{" "}
             <code>{session?.contentId ?? playbackId}</code>
           </p>
+          <div className="mt-1 min-h-5">
+            <VideoViewMetrics playbackId={session?.contentId ?? playbackId} />
+          </div>
         </div>
         <div className="flex items-center gap-2">
           <span
@@ -134,6 +181,7 @@ export function FrameworksPlayerPocClient({
           contentId={session.contentId}
           contentType={contentType}
           viewerJwt={session.viewerJwt}
+          onPlay={() => void handleFirstPlay()}
           onStateChange={setPlayerState}
           onRetry={() => void loadSession()}
           overlayChildren={<CreativeBrandOverlay />}

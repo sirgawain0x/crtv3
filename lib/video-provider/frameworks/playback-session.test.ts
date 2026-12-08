@@ -3,6 +3,7 @@ import { PlaybackAuthorizationError } from '@/lib/hooks/livepeer/useDetailPlayba
 import {
   decodeFrameworksJwtAudience,
   fetchFrameworksPlaybackSession,
+  isFrameworksPlaybackUrl,
 } from './playback-session';
 
 function makeJwtWithPayload(payload: Record<string, unknown>): string {
@@ -22,6 +23,18 @@ describe('FrameWorks playback session helper', () => {
     expect(decodeFrameworksJwtAudience(token)).toBe('soORC6JjEknpRMw1');
     expect(decodeFrameworksJwtAudience('not-a-jwt')).toBeNull();
     expect(decodeFrameworksJwtAudience(makeJwtWithPayload({ sub: 'viewer' }))).toBeNull();
+  });
+
+  it('identifies FrameWorks playback URLs and rejects invalid or third-party hosts', () => {
+    expect(
+      isFrameworksPlaybackUrl('https://foghorn.frameworks.network/play/soORC6JjEknpRMw1/hls/index.m3u8'),
+    ).toBe(true);
+    expect(isFrameworksPlaybackUrl('https://frameworks.network/play/id/hls/index.m3u8')).toBe(true);
+    expect(isFrameworksPlaybackUrl('https://livepeercdn.studio/hls/abc/index.m3u8')).toBe(false);
+    expect(isFrameworksPlaybackUrl('https://evilframeworks.network/play/id.m3u8')).toBe(false);
+    expect(isFrameworksPlaybackUrl('javascript:alert(1)')).toBe(false);
+    expect(isFrameworksPlaybackUrl(null)).toBe(false);
+    expect(isFrameworksPlaybackUrl('')).toBe(false);
   });
 
   it('requests a scoped JWT from /api/internal/sign-jwt and resolves canonical contentId', async () => {

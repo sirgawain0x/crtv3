@@ -31,6 +31,8 @@ describe("view-count helpers", () => {
 
     // Only Livepeer
     expect(resolveViewCountSource(5, 0)).toBe("livepeer");
+    expect(resolveViewCountSource(5, 0, "frameworks")).toBe("frameworks");
+    expect(resolveViewCountSource(30, 30, "frameworks")).toBe("frameworks");
 
     // Only database
     expect(resolveViewCountSource(0, 5)).toBe("database");

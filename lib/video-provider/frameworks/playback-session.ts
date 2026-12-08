@@ -11,6 +11,18 @@ export type FetchFrameworksPlaybackSessionOptions = {
   companionAddress?: string;
 };
 
+export function isFrameworksPlaybackUrl(url?: string | null): boolean {
+  if (!url || !url.trim()) return false;
+  try {
+    const parsed = new URL(url);
+    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return false;
+    const host = parsed.hostname.toLowerCase();
+    return host === 'frameworks.network' || host.endsWith('.frameworks.network');
+  } catch {
+    return false;
+  }
+}
+
 function decodeBase64UrlSegment(segment: string): string | null {
   try {
     const normalized = segment.replace(/-/g, '+').replace(/_/g, '/');
