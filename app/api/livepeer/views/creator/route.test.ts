@@ -129,6 +129,14 @@ describe('GET /api/livepeer/views/creator', () => {
       likes: 2,
     });
     expect(body.livepeerAvailable).toBe(true);
+    expect(mockFetchCreatorLivepeerMetrics).toHaveBeenCalledWith(
+      expect.objectContaining({
+        creatorId: CREATOR,
+        dbVideos: expect.arrayContaining([
+          expect.objectContaining({ playback_id: 'p1', asset_id: 'asset-1' }),
+        ]),
+      }),
+    );
     expect(mockRequireWalletAuthFor).toHaveBeenCalledWith(
       expect.anything(),
       CREATOR,

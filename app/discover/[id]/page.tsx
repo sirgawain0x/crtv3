@@ -31,6 +31,7 @@ import { VideoPredictButton } from "@/components/Videos/VideoPredictButton";
 import { ActivePredictionsStripServer } from "./ActivePredictionsStripServer";
 import { NewsletterSignupStrip } from "@/components/dear-creative/NewsletterSignupStrip";
 import { logger } from '@/lib/utils/logger';
+import { resolveVideoProviderId } from "@/lib/video-provider/config";
 import {
   getSiteOrigin,
   getVideoOgImageUrl,
@@ -150,6 +151,9 @@ export default async function VideoDetailsPage({
               asset={assetData}
               videoTitle={videoAsset?.title || assetData?.name}
               creatorAddress={creatorAddress}
+              videoProvider={resolveVideoProviderId()}
+              requiresMeToken={Boolean(videoAsset.requires_metoken)}
+              meTokenPrice={videoAsset.metoken_price ?? null}
               livepeerAttestationId={videoAsset?.livepeer_attestation_id ?? null}
               storyIpRegistered={videoAsset?.story_ip_registered ?? false}
               storyIpId={videoAsset?.story_ip_id ?? null}

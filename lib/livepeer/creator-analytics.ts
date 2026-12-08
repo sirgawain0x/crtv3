@@ -8,6 +8,8 @@ import {
   resolveLivepeerStudioAuthToken,
 } from '@/lib/sdk/livepeer/studioAuth';
 import { serverLogger } from '@/lib/utils/logger';
+import { resolveVideoProviderId } from '@/lib/video-provider/config';
+import { fetchCreatorFrameworksMetrics } from '@/lib/video-provider/frameworks/creator-analytics';
 
 const LIVEPEER_FETCH_TIMEOUT_MS = 10_000;
 
@@ -112,17 +114,27 @@ function unwrapMetricsArray(rawData: unknown): LivepeerMetricRow[] {
   return [];
 }
 
-/** Query Livepeer viewership for a creator wallet (uploads tagged with creatorId). */
+/** Query provider viewership for a creator wallet. */
 export async function fetchCreatorLivepeerMetrics(params: {
   creatorId: string;
   from: Date;
   to: Date;
   timeStep?: 'hour' | 'day' | 'week' | 'month' | 'year';
+  dbVideos?: CreatorDbVideo[];
 }): Promise<{
   byPlayback: Map<string, { viewCount: number; playtimeMins: number }>;
   timeseries: CreatorAnalyticsTimeseriesPoint[];
   available: boolean;
 }> {
+  if (resolveVideoProviderId() === 'frameworks') {
+    return fetchCreatorFrameworksMetrics({
+      videos: params.dbVideos ?? [],
+      from: params.from,
+      to: params.to,
+      timeStep: params.timeStep,
+    });
+  }
+
   const token = resolveLivepeerStudioAuthToken();
   const empty = {
     byPlayback: new Map<string, { viewCount: number; playtimeMins: number }>(),

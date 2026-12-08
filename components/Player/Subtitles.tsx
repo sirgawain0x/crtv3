@@ -202,3 +202,43 @@ export function SubtitlesDisplay({
     </>
   );
 }
+
+/** Provider-agnostic subtitle overlay driven by playback timestamp in seconds. */
+export function TimedSubtitlesDisplay({
+  currentTime,
+  style,
+}: {
+  currentTime: number;
+  style?: CSSProperties;
+}) {
+  const { subtitles, language, showSubtitles } = useSubtitles();
+
+  if (!showSubtitles) return null;
+
+  const languageSubtitles = subtitles?.[language];
+  const activeSubtitle = languageSubtitles?.find(
+    (subtitle: Chunk) =>
+      currentTime >= subtitle.timestamp[0] &&
+      currentTime < subtitle.timestamp[1],
+  );
+  const text = activeSubtitle?.text ?? "";
+
+  if (!text) return null;
+
+  return (
+    <div
+      className="pointer-events-none absolute bottom-12 left-0 right-0 z-20 text-center"
+      style={{
+        backgroundColor: "rgba(0, 0, 0, 0.5)",
+        color: "white",
+        padding: "8px",
+        fontSize: "18px",
+        fontWeight: "bold",
+        textShadow: "1px 1px 2px black",
+        ...style,
+      }}
+    >
+      {text}
+    </div>
+  );
+}
