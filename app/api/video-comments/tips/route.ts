@@ -72,6 +72,17 @@ function retryableTipResponse(tip: CommentTipRecord, retryAfterSeconds = 15) {
   );
 }
 
+/** Submitted retries must not echo a null-operation_id row — the client may still hold a calls ID only locally. */
+function retryableSubmittedGuardResponse(retryAfterSeconds = 15) {
+  return NextResponse.json(
+    { error: TIP_RETRY_LATER_MESSAGE },
+    {
+      status: 503,
+      headers: { ...noStore, "Retry-After": String(retryAfterSeconds) },
+    },
+  );
+}
+
 function clearedTipResponse(tip: CommentTipRecord | null) {
   return NextResponse.json({
     error: commentTipUnmatchedBatchMessage(),
@@ -172,10 +183,10 @@ export async function POST(request: NextRequest) {
         const callsStatus = await fetchWalletCallsStatus(callsId);
         const status = callsStatus.status;
         if (typeof status !== "number" || Number.isNaN(status)) {
-          return retryableTipResponse(row);
+          return retryableSubmittedGuardResponse();
         }
         if (isWalletCallsStatusPending(status)) return null;
-        if (!isWalletCallsStatusActionable(status)) return retryableTipResponse(row);
+        if (!isWalletCallsStatusActionable(status)) return retryableSubmittedGuardResponse();
         if (walletCallsStatusRefusesResubmit(status, tipTransferMatches(callsStatus, row))) {
           return clearedTipResponse(await findTip());
         }
@@ -184,7 +195,7 @@ export async function POST(request: NextRequest) {
         serverLogger.warn("wallet_getCallsStatus check before submitted failed", {
           errorType: error instanceof Error ? error.name : "UnknownError",
         });
-        return retryableTipResponse(row);
+        return retryableSubmittedGuardResponse();
       }
     };
     const abandonUnmatchedBatch = async (reservationId: string, callsId: string) => {

@@ -392,8 +392,10 @@ describe("tip submitted guards", () => {
       reservationId: legacyId,
       operationId: ALCHEMY_DOCUMENTED_CALLS_ID,
     });
+    const body = await response.json();
     expect(response.status).toBe(503);
     expect(response.headers.get("Retry-After")).toBe("15");
+    expect(body.tip).toBeUndefined();
     expect(update).not.toHaveBeenCalled();
   });
 

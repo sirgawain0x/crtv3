@@ -113,6 +113,31 @@ export function CommentTipDialog({
     pollDelayRef.current = Math.max(next, COMMENT_TIP_STATUS_POLL_MS);
   }, []);
 
+  function preserveLocalCallsIdOnErrorTipUpdate(
+    tipUpdate: CommentTipRecord | null,
+  ): CommentTipRecord | null {
+    const local = tipRef.current;
+    if (!local?.operation_id || clearedCallsIdsRef.current.has(local.operation_id)) {
+      return tipUpdate;
+    }
+    if (tipUpdate === null) return local;
+    if (tipUpdate.reservation_id !== local.reservation_id) return tipUpdate;
+    if (tipUpdate.operation_id) return tipUpdate;
+    return { ...tipUpdate, operation_id: local.operation_id };
+  }
+
+  function applyTipUpdateFromError(
+    tipUpdate: CommentTipRecord | null | undefined,
+    error: TipRequestError,
+  ) {
+    if (tipUpdate === undefined) return;
+    if (error.code === COMMENT_TIP_CALLS_ID_CLEARED_CODE || error.cleared) {
+      onTipChange(tipUpdate);
+      return;
+    }
+    onTipChange(preserveLocalCallsIdOnErrorTipUpdate(tipUpdate));
+  }
+
   function markCallsIdCleared(callsId: string) {
     clearedCallsIdsRef.current.add(callsId);
   }
@@ -133,8 +158,7 @@ export function CommentTipDialog({
     const tipError = error as TipRequestError;
     if (consumeCallsIdCleared(tipError, attemptedCallsId)) return;
     bumpPollBackoff(tipError);
-    const tipUpdate = tipError.tip;
-    if (tipUpdate !== undefined) onTipChange(tipUpdate);
+    applyTipUpdateFromError(tipError.tip, tipError);
     if (
       isUnmatchedBatchMessage(error.message) ||
       error.message === commentTipStillPendingMessage()
@@ -362,10 +386,7 @@ export function CommentTipDialog({
       const headers = await getAuthHeaders();
       await confirmAfterSync(headers);
     } catch (error) {
-      if (error instanceof Error) {
-        applyConfirmFailure(error);
-        bumpPollBackoff(error as TipRequestError);
-      }
+      if (error instanceof Error) applyConfirmFailure(error);
     } finally {
       pollInFlight.current = false;
     }
@@ -385,12 +406,8 @@ export function CommentTipDialog({
         setMessage("This tip is awaiting wallet confirmation. Check your wallet activity for this payment.");
       }
     } catch (error) {
-      if (error instanceof Error) {
-        bumpPollBackoff(error as TipRequestError);
-        if (error.message) setMessage(error.message);
-      } else {
-        setMessage("Tip status is temporarily unavailable.");
-      }
+      if (error instanceof Error) applyConfirmFailure(error);
+      else setMessage("Tip status is temporarily unavailable.");
     } finally {
       checkInFlight.current = false;
       setChecking(false);

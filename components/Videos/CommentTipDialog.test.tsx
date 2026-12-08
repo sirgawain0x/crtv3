@@ -529,6 +529,99 @@ describe("Comment tips", () => {
     expect(document.body.textContent).not.toContain(commentTipNotRecordedMessage());
   });
 
+  it("keeps the client calls ID on poll when submitted returns retryable 503", async () => {
+    vi.useFakeTimers();
+    const retryDelaySeconds = 20;
+    try {
+      let statusCalls = 0;
+      const reservationId = "reservation-id";
+      const localCallsId = "batch-id";
+      const serverRecord: CommentTipRecord = {
+        comment_id: 1, payer, recipient: author, cents: 3,
+        reservation_id: reservationId, operation_id: null, tx_hash: null,
+      };
+      record = serverRecord;
+      vi.stubGlobal("fetch", vi.fn(async (_url: string, options?: RequestInit) => {
+        const body = options?.body ? JSON.parse(String(options.body)) : null;
+        const json = (payload: unknown, ok = true, status = 200, headers: Record<string, string> | null = null) => ({
+          ok, status,
+          headers: { get: (name: string) => (headers && name === "Retry-After" ? headers["Retry-After"] : null) },
+          json: async () => payload,
+        });
+        if (body?.action === "status") {
+          statusCalls += 1;
+          return json({ tip: serverRecord });
+        }
+        if (body?.action === "submitted") {
+          return json(
+            { error: "Tip status is temporarily unavailable. Please check again." },
+            false,
+            503,
+            { "Retry-After": String(retryDelaySeconds) },
+          );
+        }
+        if (body?.action === "confirm") {
+          return json({ error: commentTipNotRecordedMessage(), tip: serverRecord }, false, 409);
+        }
+        return json({ tip: serverRecord });
+      }));
+      await render(false, {
+        initialTip: { ...serverRecord, operation_id: localCallsId },
+        initialStatus: "pending",
+      });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(COMMENT_TIP_STATUS_POLL_MS);
+        await vi.runOnlyPendingTimersAsync();
+      });
+      expect(document.body.textContent).not.toContain("Cancel tip");
+      expect(statusCalls).toBeGreaterThanOrEqual(1);
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(retryDelaySeconds * 1000);
+        await vi.runOnlyPendingTimersAsync();
+      });
+      expect(statusCalls).toBeGreaterThanOrEqual(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("keeps the client calls ID on manual check when submitted returns retryable 503", async () => {
+    const reservationId = "reservation-id";
+    const localCallsId = "batch-id";
+    const serverRecord: CommentTipRecord = {
+      comment_id: 1, payer, recipient: author, cents: 3,
+      reservation_id: reservationId, operation_id: null, tx_hash: null,
+    };
+    record = serverRecord;
+    vi.stubGlobal("fetch", vi.fn(async (_url: string, options?: RequestInit) => {
+      const body = options?.body ? JSON.parse(String(options.body)) : null;
+      const json = (payload: unknown, ok = true, status = 200, headers: Record<string, string> | null = null) => ({
+        ok, status,
+        headers: { get: (name: string) => (headers && name === "Retry-After" ? headers["Retry-After"] : null) },
+        json: async () => payload,
+      });
+      if (body?.action === "status") return json({ tip: serverRecord });
+      if (body?.action === "submitted") {
+        return json(
+          { error: "Tip status is temporarily unavailable. Please check again." },
+          false,
+          503,
+          { "Retry-After": "15" },
+        );
+      }
+      if (body?.action === "confirm") {
+        return json({ error: commentTipNotRecordedMessage(), tip: serverRecord }, false, 409);
+      }
+      return json({ tip: serverRecord });
+    }));
+    await render(false, {
+      initialTip: { ...serverRecord, operation_id: localCallsId },
+      initialStatus: "pending",
+    });
+    await act(async () => button("Check status").click());
+    expect(document.body.textContent).not.toContain("Cancel tip");
+  });
+
   it("never submits a calls ID from a different reservation", async () => {
     vi.useFakeTimers();
     try {
