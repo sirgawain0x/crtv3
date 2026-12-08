@@ -3,7 +3,7 @@ import { encodeAbiParameters, encodeEventTopics } from "viem";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { getUsdcTokenContract } from "@/lib/contracts/USDCToken";
 import { ALCHEMY_DOCUMENTED_CALLS_ID } from "@/lib/video/comment-tip-wallet-calls";
-import type { CommentTipRecord } from "@/lib/video/comment-tip";
+import { commentTipAmbiguousBatchMessage, type CommentTipRecord } from "@/lib/video/comment-tip";
 import { GET, POST } from "./route";
 
 const mocks = vi.hoisted(() => ({
@@ -117,15 +117,19 @@ describe("tip confirm via wallet_getCallsStatus", () => {
     expect(await response.json()).toMatchObject({ tip: { tx_hash: hash } });
   });
 
-  it("keeps pending on status 400 offchain failure without deleting", async () => {
+  it("clears the calls ID on status 400 and returns an ambiguous pending message", async () => {
     const record = pendingRecord();
+    const cleared = { ...record, operation_id: null };
     const { remove } = confirmMocks(record, { id: ALCHEMY_DOCUMENTED_CALLS_ID, status: 400 }, {
-      afterConfirm: record,
+      afterConfirm: cleared,
       withDelete: true,
     });
     const response = await post({ action: "confirm", commentId: 1, reservationId: legacyId });
     expect(response.status).toBe(409);
     expect(remove).not.toHaveBeenCalled();
+    const body = await response.json();
+    expect(body.tip?.operation_id).toBeNull();
+    expect(body.error).toBe(commentTipAmbiguousBatchMessage());
   });
 
   it("releases the reservation on status 500 full revert only", async () => {
@@ -157,6 +161,7 @@ describe("tip confirm via wallet_getCallsStatus", () => {
     }, { afterConfirm: record });
     const response = await post({ action: "confirm", commentId: 1, reservationId: legacyId });
     expect(response.status).toBe(409);
+    expect((await response.json()).error).toBe(commentTipAmbiguousBatchMessage());
   });
 
   it("keeps pending on unknown status codes", async () => {

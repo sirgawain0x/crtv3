@@ -3,6 +3,7 @@ import {
   ALCHEMY_DOCUMENTED_CALLS_ID,
   isWalletCallsStatusFullyReverted,
   isWalletCallsStatusKeepPending,
+  isWalletCallsStatusOffchainFailure,
   isWalletCallsStatusPending,
   isWalletCallsStatusVerifyReceipts,
 } from "./comment-tip-wallet-calls";
@@ -12,6 +13,7 @@ describe("wallet_getCallsStatus status codes (EIP-5792)", () => {
     expect(isWalletCallsStatusPending(100)).toBe(true);
     expect(isWalletCallsStatusVerifyReceipts(200)).toBe(true);
     expect(isWalletCallsStatusVerifyReceipts(600)).toBe(true);
+    expect(isWalletCallsStatusOffchainFailure(400)).toBe(true);
     expect(isWalletCallsStatusFullyReverted(500)).toBe(true);
     expect(isWalletCallsStatusKeepPending(100)).toBe(true);
     expect(isWalletCallsStatusKeepPending(400)).toBe(true);

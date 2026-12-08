@@ -11,9 +11,11 @@ import { useWalletAuth, type AuthHeaders } from "@/lib/auth/useWalletAuth";
 import { USDC_TOKEN_DECIMALS } from "@/lib/contracts/USDCToken";
 import { useSmartAccountClient } from "@/lib/wallet/react";
 import {
-  buildCommentTipTransfer, COMMENT_TIP_CHAIN_ID, getCommentTipRecipient, getCommentTipAmount,
-  type CommentTipCents, type CommentTipRecord, type CommentTipStatus,
+  buildCommentTipTransfer, COMMENT_TIP_CHAIN_ID, commentTipAmbiguousBatchMessage, getCommentTipRecipient,
+  getCommentTipAmount, type CommentTipCents, type CommentTipRecord, type CommentTipStatus,
 } from "@/lib/video/comment-tip";
+
+type TipRequestError = Error & { tip?: CommentTipRecord | null };
 
 type TipResult = {
   tip: CommentTipRecord | null;
@@ -65,8 +67,32 @@ export function CommentTipDialog({
       body: JSON.stringify({ action, commentId, ...fields }),
     });
     const result: TipResult = await response.json();
-    if (!response.ok) throw new Error(result.error ?? "Tip status is temporarily unavailable.");
+    if (!response.ok) {
+      const failure = new Error(result.error ?? "Tip status is temporarily unavailable.") as TipRequestError;
+      failure.tip = result.tip;
+      throw failure;
+    }
     return result;
+  }
+
+  function isAmbiguousBatchMessage(message: string) {
+    return message === commentTipAmbiguousBatchMessage() || message.includes("wasn't included onchain");
+  }
+
+  function applyConfirmFailure(error: unknown) {
+    if (!(error instanceof Error)) {
+      setMessage("Tip status is temporarily unavailable.");
+      return;
+    }
+    const tipUpdate = (error as TipRequestError).tip;
+    if (tipUpdate !== undefined) onTipChange(tipUpdate);
+    if (isAmbiguousBatchMessage(error.message)) {
+      setMessage(error.message);
+      return;
+    }
+    if (!error.message.includes("still pending")) {
+      setMessage(error.message);
+    }
   }
 
   function isUserRejection(error: unknown) {
@@ -98,9 +124,11 @@ export function CommentTipDialog({
       onTipChange(result.tip);
       if (!result.tip && callsFailed) setMessage("The transaction was reverted. No tip was sent.");
     } catch (error) {
-      if (!(error instanceof Error) || !error.message.includes("still pending")) {
-        setMessage(error instanceof Error ? error.message : "Tip status is temporarily unavailable.");
+      if (callsFailed && error instanceof Error && isAmbiguousBatchMessage(error.message)) {
+        applyConfirmFailure(error);
+        return;
       }
+      applyConfirmFailure(error);
     }
   }
 
@@ -131,6 +159,7 @@ export function CommentTipDialog({
     try {
       const headers = await getAuthHeaders();
       const { tip: reservation, reserved } = await requestTip(headers, "reserve", { cents });
+      if (reservation === undefined) return;
       onTipChange(reservation);
       if (!reserved || !reservation) return;
 

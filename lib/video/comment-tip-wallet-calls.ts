@@ -40,6 +40,11 @@ export function isWalletCallsStatusVerifyReceipts(status: number): boolean {
   return status === 200 || status === 600;
 }
 
+/** EIP-5792: 400 — batch not included onchain; wallet will not retry (offchain failure). */
+export function isWalletCallsStatusOffchainFailure(status: number): boolean {
+  return status === 400;
+}
+
 /** EIP-5792: 500 — batch reverted completely (only gas-related changes may be onchain). */
 export function isWalletCallsStatusFullyReverted(status: number): boolean {
   return status === 500;

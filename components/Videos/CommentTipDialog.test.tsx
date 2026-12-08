@@ -3,7 +3,7 @@ import React, { act, useState } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { UserRejectedRequestError } from "viem";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { CommentTipRecord } from "@/lib/video/comment-tip";
+import { commentTipAmbiguousBatchMessage, type CommentTipRecord } from "@/lib/video/comment-tip";
 import { CommentTipDialog } from "./CommentTipDialog";
 import { VideoComments } from "./VideoComments";
 
@@ -231,6 +231,38 @@ describe("Comment tips", () => {
     await submitTwice();
     expect(released).toBe(true);
     expect(document.body.textContent).toContain("The wallet declined the tip");
+  });
+
+  it("shows an ambiguous batch message when confirm keeps the pending row", async () => {
+    let confirmed = false;
+    const ambiguous = commentTipAmbiguousBatchMessage();
+    wallet.waitForUserOperationTransaction.mockRejectedValueOnce(new Error("Transaction reverted"));
+    vi.stubGlobal("fetch", vi.fn(async (_url: string, options?: RequestInit) => {
+      const body = JSON.parse(String(options?.body));
+      if (body.action === "confirm") confirmed = true;
+      const json = (payload: unknown, ok = true) => ({ ok, json: async () => payload });
+      if (body.action === "reserve") {
+        record = {
+          comment_id: body.commentId, payer, recipient: author, cents: body.cents,
+          reservation_id: "reservation-id", operation_id: null, tx_hash: null,
+        };
+        return json({ tip: record, reserved: true });
+      }
+      if (body.action === "submitted") {
+        record = { ...record!, operation_id: body.operationId };
+        return json({ tip: record });
+      }
+      if (body.action === "confirm") {
+        record = { ...record!, operation_id: null };
+        return json({ error: ambiguous, tip: record }, false);
+      }
+      return json({ tip: record });
+    }));
+    await render();
+    await submitTwice();
+    expect(confirmed).toBe(true);
+    expect(document.body.textContent).toContain("wasn't included onchain");
+    expect(document.body.textContent).not.toContain("No tip was sent");
   });
 
   it("asks the server to confirm after a calls status failure", async () => {

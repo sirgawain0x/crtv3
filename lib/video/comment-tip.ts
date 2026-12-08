@@ -15,6 +15,12 @@ import { appendBuilderCode } from "@/lib/utils/builder-code";
 export const COMMENT_TIP_CHAIN_ID = 8453;
 /** Pending tip reservations without a confirmed transfer are reclaimable after this window. */
 export const COMMENT_TIP_PENDING_TTL_MS = 15 * 60 * 1000;
+export const COMMENT_TIP_PENDING_TTL_MINUTES = COMMENT_TIP_PENDING_TTL_MS / 60_000;
+
+/** Shown when a batch may not have included the tip onchain but the row is kept for verification / TTL. */
+export function commentTipAmbiguousBatchMessage(): string {
+  return `This payment wasn't included onchain. It can clear after about ${COMMENT_TIP_PENDING_TTL_MINUTES} minutes once verified, or use Check status again. If Cancel tip is available, you can release the hold.`;
+}
 const usdc = getUsdcTokenContract("base");
 
 export function createCommentTipReservationId(msecs = Date.now()): string {
