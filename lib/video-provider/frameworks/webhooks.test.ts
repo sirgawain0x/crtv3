@@ -1,5 +1,14 @@
 import { createHmac } from "crypto";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+const logger = vi.hoisted(() => ({
+  error: vi.fn(),
+}));
+
+vi.mock("@/lib/utils/logger", () => ({
+  serverLogger: logger,
+}));
+
 import { verifyFrameworksWebhookSignature } from "./webhooks";
 
 function signedHeaders(body: string, secretB64: string) {
@@ -17,8 +26,16 @@ function signedHeaders(body: string, secretB64: string) {
 }
 
 describe("frameworks webhook verification (#406)", () => {
-  afterEach(() => {
+  beforeEach(() => {
+    logger.error.mockReset();
+  });
+
+  afterEach(async () => {
     vi.unstubAllEnvs();
+    const { resetFrameworksWebhookSecretMissingLogForTests } = await import(
+      "./frameworks-webhook-secret"
+    );
+    resetFrameworksWebhookSecretMissingLogForTests();
   });
 
   it("accepts valid Standard Webhooks signature", () => {
@@ -44,9 +61,16 @@ describe("frameworks webhook verification (#406)", () => {
     ).toBe(false);
   });
 
-  it("rejects when secret is unset (fail closed)", () => {
+  it("rejects when secret is unset (fail closed) and logs once", async () => {
     delete process.env.FRAMEWORKS_WEBHOOK_SECRET;
+    const { verifyFrameworksWebhookSignature } = await import("./webhooks");
+    const { FRAMEWORKS_WEBHOOK_SECRET_MISSING_LOG } = await import(
+      "./frameworks-webhook-secret"
+    );
     expect(verifyFrameworksWebhookSignature("{}", {})).toBe(false);
+    expect(verifyFrameworksWebhookSignature("{}", {})).toBe(false);
+    expect(logger.error).toHaveBeenCalledTimes(1);
+    expect(logger.error).toHaveBeenCalledWith(FRAMEWORKS_WEBHOOK_SECRET_MISSING_LOG);
   });
 
   it("rejects stale webhook-timestamp", () => {

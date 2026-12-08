@@ -12,7 +12,10 @@ import { resolveParentStreamIdForRecording } from "@/lib/livepeer/recording-pare
 import { getClipThumbnailUrl } from "@/services/livepeer-clips";
 import { getStreamByStreamId } from "@/services/streams";
 import { verifyLivepeerRecordingForCatalog } from "@/lib/video-assets/livepeer-catalog-ownership";
-import type { RecordingCatalogProvenance } from "@/lib/video-assets/recording-catalog-provenance";
+import {
+  recordingCatalogProvenanceForActiveProvider,
+  type RecordingCatalogProvenance,
+} from "@/lib/video-assets/recording-catalog-provenance";
 import {
   LivepeerCatalogForbiddenError,
   PlaybackIdBindingConflictError,
@@ -22,6 +25,11 @@ import { serverLogger } from "@/lib/utils/logger";
 
 function isRecordingAsset(asset: LivepeerAssetSummary): boolean {
   return asset.source?.type === "recording";
+}
+
+/** Skips that should fail finalize so upstream/webhook callers retry. */
+function isTransientPersistSkipReason(reason: string): boolean {
+  return reason === "asset_not_ready" || reason === "upstream_recording_unavailable";
 }
 
 async function resolveThumbnail(
@@ -59,7 +67,8 @@ export async function persistRecordingAsset(
     return { outcome: "skipped", reason: "asset_not_ready", assetId };
   }
 
-  const provenance = options?.provenance ?? "livepeer-studio";
+  const provenance =
+    options?.provenance ?? recordingCatalogProvenanceForActiveProvider();
   const resolved = await resolveParentStreamIdForRecording(asset, { provenance });
   if (resolved.streamId === null) {
     serverLogger.warn("Could not resolve parent stream for recording asset", {
@@ -218,15 +227,25 @@ export async function finalizeStreamRecordings(streamId: string) {
       }
 
       if (!asset || !isRecordingAsset(asset)) {
-        skipped += 1;
+        transientFailures.push({
+          sessionId: session.id,
+          error: new Error("upstream_recording_unavailable"),
+        });
         continue;
       }
 
-      const result = await persistRecordingAsset(asset, {
-        provenance: "livepeer-studio",
-      });
-      if (result.outcome === "persisted") created += 1;
-      else skipped += 1;
+      const provenance = recordingCatalogProvenanceForActiveProvider();
+      const result = await persistRecordingAsset(asset, { provenance });
+      if (result.outcome === "persisted") {
+        created += 1;
+      } else if (isTransientPersistSkipReason(result.reason)) {
+        transientFailures.push({
+          sessionId: session.id,
+          error: new Error(result.reason),
+        });
+      } else {
+        skipped += 1;
+      }
     } catch (err) {
       if (err instanceof LivepeerCatalogForbiddenError) {
         skipped += 1;

@@ -94,6 +94,34 @@ describe("POST /api/livepeer/webhook security", () => {
     expect(response.status).toBe(401);
   });
 
+  it("asset.ready returns 200 when Studio refetch is 404", async () => {
+    mocks.getAsset.mockResolvedValue(null);
+    const body = JSON.stringify({
+      event: "asset.ready",
+      asset: { id: "missing-asset" },
+    });
+    const response = await POST(signedRequest(body, "webhook-secret"));
+    expect(response.status).toBe(200);
+    expect(mocks.persist).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["503", new Error("Failed to fetch Livepeer asset (transient): 503 unavailable")],
+    ["429", new Error("Failed to fetch Livepeer asset (transient): 429 rate limited")],
+  ])(
+    "asset.ready returns 500 when Studio refetch fails with %s",
+    async (_label, error) => {
+      mocks.getAsset.mockRejectedValue(error);
+      const body = JSON.stringify({
+        event: "asset.ready",
+        asset: { id: "asset-real" },
+      });
+      const response = await POST(signedRequest(body, "webhook-secret"));
+      expect(response.status).toBe(500);
+      expect(mocks.persist).not.toHaveBeenCalled();
+    },
+  );
+
   it("asset.ready persists only the Studio-refetched asset, not forged payload fields", async () => {
     const studioAsset = {
       id: "asset-real",

@@ -34,6 +34,9 @@ export async function frameworksGraphqlRequest<T>(
     const message =
       body.errors?.map((e) => e.message).join("; ") ||
       `FrameWorks GraphQL HTTP ${res.status}`;
+    if (res.status === 429 || res.status >= 500) {
+      throw new Error(`FrameWorks GraphQL request failed (transient): ${res.status} ${message}`);
+    }
     throw new Error(message);
   }
   if (!body.data) {

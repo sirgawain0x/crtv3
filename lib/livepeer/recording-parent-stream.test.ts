@@ -52,12 +52,15 @@ describe("resolveParentStreamIdForRecording", () => {
     expect(mocks.getSession).not.toHaveBeenCalled();
   });
 
-  it("rejects streamId-only sources for livepeer-studio provenance", async () => {
+  it("rejects streamId-only Livepeer summaries without sessionId", async () => {
     await expect(
-      resolveParentStreamIdForRecording({
-        id: "fw-rec",
-        source: { type: "recording", streamId },
-      }),
+      resolveParentStreamIdForRecording(
+        {
+          id: "fw-rec",
+          source: { type: "recording", streamId },
+        },
+        { provenance: "livepeer-studio" },
+      ),
     ).resolves.toEqual({ streamId: null, reason: "recording_missing_session_id" });
   });
 

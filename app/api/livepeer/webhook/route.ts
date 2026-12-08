@@ -22,6 +22,7 @@ import {
   handleFrameworksWebhookEvent,
   type FrameworksWebhookEvent,
 } from "@/lib/video-provider/frameworks/handle-frameworks-webhook";
+import { FrameworksWebhookRetryableError } from "@/lib/video-provider/frameworks/webhook-errors";
 
 function headerRecord(request: NextRequest): Record<string, string | null> {
   const out: Record<string, string | null> = {};
@@ -103,6 +104,13 @@ async function handleFrameworksWebhook(
     if (result === "duplicate") {
       return new NextResponse(null, { status: 204 });
     }
+    if (event.type === "stream.idle") {
+      const idleStreamId =
+        typeof event.data.streamId === "string" ? event.data.streamId.trim() : "";
+      if (idleStreamId) {
+        await finalizeStreamRecordings(idleStreamId);
+      }
+    }
     return NextResponse.json({ ok: true });
   } catch (err) {
     serverLogger.error("FrameWorks webhook handler error", {
@@ -110,6 +118,9 @@ async function handleFrameworksWebhook(
       eventId: event.id,
       err,
     });
+    if (err instanceof FrameworksWebhookRetryableError) {
+      return NextResponse.json({ error: "Handler failed" }, { status: 500 });
+    }
     return NextResponse.json({ error: "Handler failed" }, { status: 500 });
   }
 }
