@@ -46,19 +46,29 @@ vi.mock('@/lib/utils/logger', () => ({
 
 import { GET, POST } from './route';
 
-function syncViewsRequest(method: 'GET' | 'POST', body?: unknown) {
+function syncViewsRequest(
+  method: 'GET' | 'POST',
+  body?: unknown,
+  headers?: Record<string, string>,
+) {
   return new NextRequest(
     'http://localhost/api/video-assets/sync-views/playback-1',
     {
       method,
-      ...(body !== undefined
-        ? {
-            body: JSON.stringify(body),
-            headers: { 'Content-Type': 'application/json' },
-          }
-        : {}),
+      headers: {
+        ...(body !== undefined ? { 'Content-Type': 'application/json' } : {}),
+        ...headers,
+      },
+      ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
     },
   );
+}
+
+function videoCardStyleGetRequest() {
+  return syncViewsRequest('GET', undefined, {
+    origin: 'http://localhost',
+    'sec-fetch-site': 'same-origin',
+  });
 }
 
 describe('sync-views route', () => {
@@ -139,6 +149,16 @@ describe('sync-views route', () => {
     expect(mockFetchAllViews).not.toHaveBeenCalled();
   });
 
+  it('allows a VideoCard-style same-origin GET through the guard', async () => {
+    const response = await GET(videoCardStyleGetRequest(), {
+      params: Promise.resolve({ playbackId: 'playback-1' }),
+    });
+
+    expect(response.status).toBe(200);
+    expect(mocks.checkBotIdDeep).toHaveBeenCalled();
+    expect(mockFetchAllViews).toHaveBeenCalledWith('playback-1');
+  });
+
   it('GET syncs views when all guards pass', async () => {
     const response = await GET(syncViewsRequest('GET'), {
       params: Promise.resolve({ playbackId: 'playback-1' }),
@@ -181,6 +201,29 @@ describe('sync-views route', () => {
       livepeerSynced: false,
       code: 'LIVEPEER_VIEWS_UNAVAILABLE',
     });
+  });
+
+  it('does not write views_count when playback_id resolution is ambiguous', async () => {
+    mockFetchAllViews.mockResolvedValue({
+      ok: false,
+      reason: 'ambiguous_playback_id',
+    });
+    mockGetStoredViewsCount.mockResolvedValue(55);
+
+    const response = await GET(syncViewsRequest('GET'), {
+      params: Promise.resolve({ playbackId: 'playback-1' }),
+    });
+    const json = await response.json();
+
+    expect(response.status).toBe(200);
+    expect(json).toEqual({
+      success: true,
+      playbackId: 'playback-1',
+      viewCount: 55,
+      livepeerSynced: false,
+      code: 'AMBIGUOUS_PLAYBACK_ID',
+    });
+    expect(mockSyncStoredViewsCount).not.toHaveBeenCalled();
   });
 
   it('returns stored view count when Livepeer metrics are unavailable', async () => {

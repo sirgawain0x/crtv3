@@ -90,6 +90,19 @@ async function syncViewsForPlayback(
   if (!viewsResult.ok) {
     const storedCount = await getStoredViewsCount(supabase, playbackId);
 
+    if (viewsResult.reason === 'ambiguous_playback_id') {
+      serverLogger.warn(
+        `View sync skipped for ${playbackId}: ambiguous playback_id catalog rows`,
+      );
+      return NextResponse.json({
+        success: true,
+        playbackId,
+        viewCount: storedCount,
+        livepeerSynced: false,
+        code: 'AMBIGUOUS_PLAYBACK_ID',
+      });
+    }
+
     if (viewsResult.reason === 'not_configured') {
       return NextResponse.json(
         {

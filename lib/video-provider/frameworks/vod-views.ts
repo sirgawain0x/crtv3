@@ -158,6 +158,15 @@ function trimmedIdentity(value: unknown): string | null {
   return trimmed ? trimmed : null;
 }
 
+export const FRAMEWORKS_PLAYBACK_IDENTITY_AMBIGUOUS = Symbol(
+  'FRAMEWORKS_PLAYBACK_IDENTITY_AMBIGUOUS',
+);
+
+export type FrameworksPlaybackIdentityResult =
+  | string
+  | typeof FRAMEWORKS_PLAYBACK_IDENTITY_AMBIGUOUS
+  | null;
+
 /**
  * When duplicate playback_id rows exist, only trust a single unambiguous identity value.
  */
@@ -165,7 +174,7 @@ function resolveUnambiguousPlaybackIdentity(
   rows: Record<string, unknown>[] | null,
   field: string,
   context: { table: string; playbackId: string },
-): string | null {
+): FrameworksPlaybackIdentityResult {
   if (!rows?.length) return null;
 
   const values = rows
@@ -182,7 +191,7 @@ function resolveUnambiguousPlaybackIdentity(
         playbackId: context.playbackId,
         rowCount: rows.length,
       });
-      return null;
+      return FRAMEWORKS_PLAYBACK_IDENTITY_AMBIGUOUS;
     }
   }
 
@@ -201,7 +210,7 @@ function logAndThrowLookupError(
 
 async function resolveVodArtifactHash(
   candidates: string[],
-): Promise<string | null> {
+): Promise<string | typeof FRAMEWORKS_PLAYBACK_IDENTITY_AMBIGUOUS | null> {
   const supabase = createServiceClient();
 
   for (const playbackId of candidates) {
@@ -221,6 +230,9 @@ async function resolveVodArtifactHash(
       'asset_id',
       { table: 'video_assets', playbackId },
     );
+    if (assetId === FRAMEWORKS_PLAYBACK_IDENTITY_AMBIGUOUS) {
+      return FRAMEWORKS_PLAYBACK_IDENTITY_AMBIGUOUS;
+    }
     if (assetId) {
       return assetId;
     }
@@ -268,7 +280,9 @@ async function resolveVodArtifactHash(
   return null;
 }
 
-async function resolveStreamId(candidates: string[]): Promise<string | null> {
+async function resolveStreamId(
+  candidates: string[],
+): Promise<string | typeof FRAMEWORKS_PLAYBACK_IDENTITY_AMBIGUOUS | null> {
   const supabase = createServiceClient();
 
   for (const playbackId of candidates) {
@@ -289,6 +303,9 @@ async function resolveStreamId(candidates: string[]): Promise<string | null> {
       'stream_id',
       { table: 'streams', playbackId },
     );
+    if (streamId === FRAMEWORKS_PLAYBACK_IDENTITY_AMBIGUOUS) {
+      return FRAMEWORKS_PLAYBACK_IDENTITY_AMBIGUOUS;
+    }
     if (streamId) {
       return streamId;
     }
@@ -325,6 +342,9 @@ export async function fetchFrameworksViewMetrics(
 
   try {
     const artifactHash = await resolveVodArtifactHash(candidates);
+    if (artifactHash === FRAMEWORKS_PLAYBACK_IDENTITY_AMBIGUOUS) {
+      return { ok: false, reason: 'ambiguous_playback_id' };
+    }
     if (artifactHash) {
       const data = await graphqlWithTimeRangeFallback<VodViewsQueryData>(
         GET_VOD_VIEWS_WITH_RANGE,
@@ -355,6 +375,9 @@ export async function fetchFrameworksViewMetrics(
     }
 
     const streamId = await resolveStreamId(candidates);
+    if (streamId === FRAMEWORKS_PLAYBACK_IDENTITY_AMBIGUOUS) {
+      return { ok: false, reason: 'ambiguous_playback_id' };
+    }
     if (streamId) {
       const data = await graphqlWithTimeRangeFallback<StreamViewsQueryData>(
         GET_STREAM_VIEWS_WITH_RANGE,

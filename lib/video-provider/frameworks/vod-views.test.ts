@@ -382,26 +382,35 @@ describe('FrameWorks VOD and stream views fetcher', () => {
     );
   });
 
-  it('skips GraphQL when duplicate video_assets rows disagree on asset_id', async () => {
-    videoAssetsResult.mockResolvedValue({
-      data: [
-        { asset_id: 'poison-artifact' },
-        { asset_id: 'victim-artifact' },
-      ],
-      error: null,
+  it('stops resolution when duplicate video_assets rows disagree on asset_id', async () => {
+    resolveAlias.mockResolvedValue('canonical-conflict');
+    videoAssetsResult.mockImplementation(async (playbackId: string) => {
+      if (playbackId === 'canonical-conflict') {
+        return {
+          data: [
+            { asset_id: 'poison-artifact' },
+            { asset_id: 'victim-artifact' },
+          ],
+          error: null,
+        };
+      }
+      return {
+        data: [{ asset_id: 'legacy-only-artifact' }],
+        error: null,
+      };
     });
 
-    const res = await fetchFrameworksViewMetrics('conflict-vod-pb');
-    expect(res).toEqual({
-      ok: true,
-      metrics: {
-        playbackId: 'conflict-vod-pb',
-        viewCount: 0,
-        playtimeMins: 0,
-        legacyViewCount: 0,
-      },
-    });
+    const res = await fetchFrameworksViewMetrics('legacy-conflict');
+    expect(res).toEqual({ ok: false, reason: 'ambiguous_playback_id' });
     expect(graphqlRequest).not.toHaveBeenCalled();
+    expect(videoAssetsResult).toHaveBeenCalledTimes(1);
+    expect(videoAssetsResult).toHaveBeenCalledWith(
+      'canonical-conflict',
+      expect.objectContaining({ limit: 2 }),
+    );
+    expect(vodAccessResult).not.toHaveBeenCalled();
+    expect(importsResult).not.toHaveBeenCalled();
+    expect(streamsResult).not.toHaveBeenCalled();
   });
 
   it('resolves identical duplicate streams rows to one stream id', async () => {
@@ -434,7 +443,7 @@ describe('FrameWorks VOD and stream views fetcher', () => {
     );
   });
 
-  it('skips GraphQL when duplicate streams rows disagree on stream_id', async () => {
+  it('stops resolution when duplicate streams rows disagree on stream_id', async () => {
     streamsResult.mockResolvedValue({
       data: [
         { stream_id: 'stream-a' },
@@ -444,15 +453,7 @@ describe('FrameWorks VOD and stream views fetcher', () => {
     });
 
     const res = await fetchFrameworksViewMetrics('conflict-live-pb');
-    expect(res).toEqual({
-      ok: true,
-      metrics: {
-        playbackId: 'conflict-live-pb',
-        viewCount: 0,
-        playtimeMins: 0,
-        legacyViewCount: 0,
-      },
-    });
+    expect(res).toEqual({ ok: false, reason: 'ambiguous_playback_id' });
     expect(graphqlRequest).not.toHaveBeenCalled();
   });
 });

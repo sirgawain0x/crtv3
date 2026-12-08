@@ -38,7 +38,11 @@ export type FetchAllViewsResult =
   | { ok: true; metrics: LivepeerViewMetrics }
   | {
       ok: false;
-      reason: 'not_configured' | 'upstream_error' | 'network_error';
+      reason:
+        | 'not_configured'
+        | 'upstream_error'
+        | 'network_error'
+        | 'ambiguous_playback_id';
       status?: number;
     };
 
