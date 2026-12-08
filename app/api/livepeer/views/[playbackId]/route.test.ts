@@ -2,8 +2,13 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { NextRequest } from 'next/server';
 
 const mockFetchAllViews = vi.fn();
-const mockGetStoredViewsCount = vi.fn();
+const mockResolveStoredViewsLookup = vi.fn();
 const mockCreateServiceClient = vi.fn();
+
+const MULTIPLE_ROWS_ERROR = {
+  message: 'JSON object requested, multiple (or no) rows returned',
+  code: 'PGRST116',
+};
 
 vi.mock('@/lib/middleware/platformApiAccess', () => ({
   requirePlatformApiAccess: vi.fn(async () => ({ allowed: true })),
@@ -19,7 +24,8 @@ vi.mock('@/app/api/livepeer/views', () => ({
 }));
 
 vi.mock('@/lib/livepeer/sync-view-count', () => ({
-  getStoredViewsCount: (...args: unknown[]) => mockGetStoredViewsCount(...args),
+  resolveStoredViewsLookup: (...args: unknown[]) =>
+    mockResolveStoredViewsLookup(...args),
 }));
 
 vi.mock('@/lib/sdk/supabase/service', () => ({
@@ -36,7 +42,10 @@ describe('GET /api/livepeer/views/[playbackId]', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     mockCreateServiceClient.mockReturnValue({});
-    mockGetStoredViewsCount.mockResolvedValue(0);
+    mockResolveStoredViewsLookup.mockResolvedValue({
+      status: 'not_found',
+      playbackId: 'pb-1',
+    });
   });
 
   afterEach(() => {
@@ -72,7 +81,10 @@ describe('GET /api/livepeer/views/[playbackId]', () => {
 
   it('returns frameworks source when FrameWorks view metrics exceed stored DB count', async () => {
     vi.stubEnv('VIDEO_PROVIDER', 'frameworks');
-    mockGetStoredViewsCount.mockResolvedValue(0);
+    mockResolveStoredViewsLookup.mockResolvedValue({
+      status: 'not_found',
+      playbackId: 'pb-1',
+    });
     mockFetchAllViews.mockResolvedValue({
       ok: true,
       metrics: {
@@ -104,7 +116,11 @@ describe('GET /api/livepeer/views/[playbackId]', () => {
 
   it('merges max(db, frameworks) and reports source=merged when counts differ', async () => {
     vi.stubEnv('VIDEO_PROVIDER', 'frameworks');
-    mockGetStoredViewsCount.mockResolvedValue(25);
+    mockResolveStoredViewsLookup.mockResolvedValue({
+      status: 'found',
+      playbackId: 'pb-1',
+      viewsCount: 25,
+    });
     mockFetchAllViews.mockResolvedValue({
       ok: true,
       metrics: {
@@ -136,7 +152,10 @@ describe('GET /api/livepeer/views/[playbackId]', () => {
 
   it('keeps 503 LIVEPEER_NOT_CONFIGURED in livepeer mode when unconfigured and DB views are 0', async () => {
     vi.stubEnv('VIDEO_PROVIDER', 'livepeer');
-    mockGetStoredViewsCount.mockResolvedValue(0);
+    mockResolveStoredViewsLookup.mockResolvedValue({
+      status: 'not_found',
+      playbackId: 'pb-1',
+    });
     mockFetchAllViews.mockResolvedValue({
       ok: false,
       reason: 'not_configured',
@@ -150,5 +169,69 @@ describe('GET /api/livepeer/views/[playbackId]', () => {
 
     expect(response.status).toBe(503);
     expect(json.code).toBe('LIVEPEER_NOT_CONFIGURED');
+  });
+
+  it('returns ambiguous playback without reporting zero views when duplicates exist', async () => {
+    vi.stubEnv('VIDEO_PROVIDER', 'frameworks');
+    mockResolveStoredViewsLookup.mockResolvedValue({
+      status: 'ambiguous',
+      playbackId: 'dup-pb',
+    });
+
+    const response = await GET(
+      new NextRequest('http://localhost/api/livepeer/views/dup-pb'),
+      { params: Promise.resolve({ playbackId: 'dup-pb' }) },
+    );
+    const json = await response.json();
+
+    expect(response.status).toBe(409);
+    expect(json).toEqual({
+      success: false,
+      playbackId: 'dup-pb',
+      viewCount: null,
+      ambiguousPlaybackId: true,
+      code: 'AMBIGUOUS_PLAYBACK_ID',
+    });
+    expect(mockFetchAllViews).not.toHaveBeenCalled();
+  });
+
+  it('returns 503 when stored views lookup errors', async () => {
+    mockResolveStoredViewsLookup.mockResolvedValue({
+      status: 'error',
+      playbackId: 'err-pb',
+      message: MULTIPLE_ROWS_ERROR.message,
+    });
+
+    const response = await GET(
+      new NextRequest('http://localhost/api/livepeer/views/err-pb'),
+      { params: Promise.resolve({ playbackId: 'err-pb' }) },
+    );
+    const json = await response.json();
+
+    expect(response.status).toBe(503);
+    expect(json).toMatchObject({
+      success: false,
+      code: 'DATABASE_ERROR',
+      playbackId: 'err-pb',
+    });
+    expect(mockFetchAllViews).not.toHaveBeenCalled();
+  });
+
+  it('returns ambiguous when FrameWorks metrics lookup is ambiguous', async () => {
+    vi.stubEnv('VIDEO_PROVIDER', 'frameworks');
+    mockFetchAllViews.mockResolvedValue({
+      ok: false,
+      reason: 'ambiguous_playback_id',
+    });
+
+    const response = await GET(
+      new NextRequest('http://localhost/api/livepeer/views/pb-1'),
+      { params: Promise.resolve({ playbackId: 'pb-1' }) },
+    );
+    const json = await response.json();
+
+    expect(response.status).toBe(409);
+    expect(json.code).toBe('AMBIGUOUS_PLAYBACK_ID');
+    expect(json.viewCount).toBeNull();
   });
 });

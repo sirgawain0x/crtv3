@@ -7,7 +7,11 @@ import {
   resolveViewCountSource,
   sumLivepeerViewMetrics,
 } from '@/lib/livepeer/view-count';
-import { getStoredViewsCount } from '@/lib/livepeer/sync-view-count';
+import {
+  ambiguousPlaybackIdJson,
+  ambiguousPlaybackNoStoreHeaders,
+} from '@/lib/livepeer/ambiguous-playback-response';
+import { resolveStoredViewsLookup } from '@/lib/livepeer/sync-view-count';
 import { serverLogger } from '@/lib/utils/logger';
 import { LIVEPEER_NOT_CONFIGURED } from '@/lib/sdk/livepeer/studioAuth';
 import { resolveVideoProviderId } from '@/lib/video-provider/config';
@@ -56,9 +60,47 @@ export async function GET(
 
     const isFrameworks = resolveVideoProviderId() === 'frameworks';
     const supabase = createServiceClient();
-    const dbViewCount = await getStoredViewsCount(supabase, playbackId);
+    const storedLookup = await resolveStoredViewsLookup(supabase, playbackId);
+
+    if (storedLookup.status === 'ambiguous') {
+      return withPlatformApiPaymentHeaders(
+        NextResponse.json(ambiguousPlaybackIdJson(playbackId), {
+          status: 409,
+          headers: ambiguousPlaybackNoStoreHeaders,
+        }),
+        access,
+      );
+    }
+
+    if (storedLookup.status === 'error') {
+      return withPlatformApiPaymentHeaders(
+        NextResponse.json(
+          {
+            success: false,
+            playbackId,
+            code: 'DATABASE_ERROR',
+            error: 'Unable to read stored view count',
+          },
+          { status: 503, headers: ambiguousPlaybackNoStoreHeaders },
+        ),
+        access,
+      );
+    }
+
+    const dbViewCount =
+      storedLookup.status === 'found' ? storedLookup.viewsCount : 0;
 
     const viewsResult = await fetchAllViews(playbackId);
+
+    if (!viewsResult.ok && viewsResult.reason === 'ambiguous_playback_id') {
+      return withPlatformApiPaymentHeaders(
+        NextResponse.json(ambiguousPlaybackIdJson(playbackId), {
+          status: 409,
+          headers: ambiguousPlaybackNoStoreHeaders,
+        }),
+        access,
+      );
+    }
     const livepeerAvailable = viewsResult.ok;
     const livepeerTotal = viewsResult.ok
       ? sumLivepeerViewMetrics(viewsResult.metrics)

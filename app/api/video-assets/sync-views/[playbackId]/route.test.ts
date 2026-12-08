@@ -1,6 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { NextRequest, NextResponse } from 'next/server';
 
+const MULTIPLE_ROWS_ERROR = {
+  message: 'JSON object requested, multiple (or no) rows returned',
+  code: 'PGRST116',
+};
+
 const mocks = vi.hoisted(() => ({
   checkBotIdDeep: vi.fn(async () => ({ isBot: false })),
   requirePlatformApiAccess: vi.fn(async () => ({ allowed: true as const })),
@@ -9,7 +14,7 @@ const mocks = vi.hoisted(() => ({
 
 const mockFetchAllViews = vi.fn();
 const mockSyncStoredViewsCount = vi.fn();
-const mockGetStoredViewsCount = vi.fn();
+const mockResolveStoredViewsLookup = vi.fn();
 const mockCreateServiceClient = vi.fn();
 
 vi.mock('@/lib/middleware/botIdGuard', () => ({
@@ -33,7 +38,8 @@ vi.mock('@/app/api/livepeer/views', () => ({
 
 vi.mock('@/lib/livepeer/sync-view-count', () => ({
   syncStoredViewsCount: (...args: unknown[]) => mockSyncStoredViewsCount(...args),
-  getStoredViewsCount: (...args: unknown[]) => mockGetStoredViewsCount(...args),
+  resolveStoredViewsLookup: (...args: unknown[]) =>
+    mockResolveStoredViewsLookup(...args),
 }));
 
 vi.mock('@/lib/sdk/supabase/service', () => ({
@@ -84,7 +90,10 @@ describe('sync-views route', () => {
       },
     });
     mockSyncStoredViewsCount.mockResolvedValue({ viewCount: 17, updated: true });
-    mockGetStoredViewsCount.mockResolvedValue(0);
+    mockResolveStoredViewsLookup.mockResolvedValue({
+      status: 'not_found',
+      playbackId: 'playback-1',
+    });
     mocks.checkBotIdDeep.mockResolvedValue({ isBot: false });
     mocks.requirePlatformApiAccess.mockResolvedValue({ allowed: true });
     mocks.rateLimit.mockResolvedValue(null);
@@ -186,7 +195,11 @@ describe('sync-views route', () => {
       reason: 'upstream_error',
       status: 401,
     });
-    mockGetStoredViewsCount.mockResolvedValue(42);
+    mockResolveStoredViewsLookup.mockResolvedValue({
+      status: 'found',
+      playbackId: 'playback-1',
+      viewsCount: 42,
+    });
 
     const response = await GET(syncViewsRequest('GET'), {
       params: Promise.resolve({ playbackId: 'playback-1' }),
@@ -203,27 +216,70 @@ describe('sync-views route', () => {
     });
   });
 
-  it('does not write views_count when playback_id resolution is ambiguous', async () => {
-    mockFetchAllViews.mockResolvedValue({
-      ok: false,
-      reason: 'ambiguous_playback_id',
+  it('returns ambiguous playback without a zero view count when stored lookup has duplicates', async () => {
+    mockResolveStoredViewsLookup.mockResolvedValue({
+      status: 'ambiguous',
+      playbackId: 'playback-1',
     });
-    mockGetStoredViewsCount.mockResolvedValue(55);
 
     const response = await GET(syncViewsRequest('GET'), {
       params: Promise.resolve({ playbackId: 'playback-1' }),
     });
     const json = await response.json();
 
-    expect(response.status).toBe(200);
+    expect(response.status).toBe(409);
     expect(json).toEqual({
-      success: true,
+      success: false,
       playbackId: 'playback-1',
-      viewCount: 55,
-      livepeerSynced: false,
+      viewCount: null,
+      ambiguousPlaybackId: true,
+      code: 'AMBIGUOUS_PLAYBACK_ID',
+    });
+    expect(mockFetchAllViews).not.toHaveBeenCalled();
+    expect(mockSyncStoredViewsCount).not.toHaveBeenCalled();
+  });
+
+  it('does not write views_count when metrics lookup is ambiguous', async () => {
+    mockFetchAllViews.mockResolvedValue({
+      ok: false,
+      reason: 'ambiguous_playback_id',
+    });
+
+    const response = await GET(syncViewsRequest('GET'), {
+      params: Promise.resolve({ playbackId: 'playback-1' }),
+    });
+    const json = await response.json();
+
+    expect(response.status).toBe(409);
+    expect(json).toEqual({
+      success: false,
+      playbackId: 'playback-1',
+      viewCount: null,
+      ambiguousPlaybackId: true,
       code: 'AMBIGUOUS_PLAYBACK_ID',
     });
     expect(mockSyncStoredViewsCount).not.toHaveBeenCalled();
+  });
+
+  it('returns 503 when stored views lookup errors', async () => {
+    mockResolveStoredViewsLookup.mockResolvedValue({
+      status: 'error',
+      playbackId: 'playback-1',
+      message: MULTIPLE_ROWS_ERROR.message,
+    });
+
+    const response = await GET(syncViewsRequest('GET'), {
+      params: Promise.resolve({ playbackId: 'playback-1' }),
+    });
+    const json = await response.json();
+
+    expect(response.status).toBe(503);
+    expect(json).toMatchObject({
+      success: false,
+      code: 'DATABASE_ERROR',
+      playbackId: 'playback-1',
+    });
+    expect(mockFetchAllViews).not.toHaveBeenCalled();
   });
 
   it('returns stored view count when Livepeer metrics are unavailable', async () => {
@@ -232,7 +288,11 @@ describe('sync-views route', () => {
       reason: 'upstream_error',
       status: 500,
     });
-    mockGetStoredViewsCount.mockResolvedValue(42);
+    mockResolveStoredViewsLookup.mockResolvedValue({
+      status: 'found',
+      playbackId: 'playback-1',
+      viewsCount: 42,
+    });
 
     const response = await GET(syncViewsRequest('GET'), {
       params: Promise.resolve({ playbackId: 'playback-1' }),

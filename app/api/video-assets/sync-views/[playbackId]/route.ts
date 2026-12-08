@@ -4,8 +4,9 @@ import type { SupabaseClient } from '@supabase/supabase-js';
 import { createServiceClient } from '@/lib/sdk/supabase/service';
 import { fetchAllViews } from '@/app/api/livepeer/views';
 import { sumLivepeerViewMetrics } from '@/lib/livepeer/view-count';
+import { ambiguousPlaybackIdResponse } from '@/lib/livepeer/ambiguous-playback-response';
 import {
-  getStoredViewsCount,
+  resolveStoredViewsLookup,
   syncStoredViewsCount,
 } from '@/lib/livepeer/sync-view-count';
 import { serverLogger } from '@/lib/utils/logger';
@@ -85,23 +86,40 @@ async function syncViewsForPlayback(
   supabase: SupabaseClient,
   playbackId: string,
 ) {
+  const storedLookup = await resolveStoredViewsLookup(supabase, playbackId);
+  if (storedLookup.status === 'ambiguous') {
+    serverLogger.warn(
+      `View sync skipped for ${playbackId}: ambiguous playback_id catalog rows (stored lookup)`,
+    );
+    return ambiguousPlaybackIdResponse(playbackId);
+  }
+  if (storedLookup.status === 'error') {
+    serverLogger.warn(
+      `View sync failed for ${playbackId}: stored views lookup error`,
+    );
+    return NextResponse.json(
+      {
+        success: false,
+        playbackId,
+        code: 'DATABASE_ERROR',
+        error: 'Unable to read stored view count',
+      },
+      { status: 503 },
+    );
+  }
+
   const viewsResult = await fetchAllViews(playbackId);
 
   if (!viewsResult.ok) {
-    const storedCount = await getStoredViewsCount(supabase, playbackId);
-
     if (viewsResult.reason === 'ambiguous_playback_id') {
       serverLogger.warn(
-        `View sync skipped for ${playbackId}: ambiguous playback_id catalog rows`,
+        `View sync skipped for ${playbackId}: ambiguous playback_id catalog rows (metrics lookup)`,
       );
-      return NextResponse.json({
-        success: true,
-        playbackId,
-        viewCount: storedCount,
-        livepeerSynced: false,
-        code: 'AMBIGUOUS_PLAYBACK_ID',
-      });
+      return ambiguousPlaybackIdResponse(playbackId);
     }
+
+    const storedCount =
+      storedLookup.status === 'found' ? storedLookup.viewsCount : 0;
 
     if (viewsResult.reason === 'not_configured') {
       return NextResponse.json(
