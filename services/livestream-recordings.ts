@@ -10,7 +10,7 @@ import {
 } from "@/lib/livepeer/studio-api";
 import { getClipThumbnailUrl } from "@/services/livepeer-clips";
 import { getStreamByStreamId } from "@/services/streams";
-import { createLivestreamVideoAsset } from "@/services/video-assets";
+import { createLivestreamVideoAsset } from "@/lib/video-assets/server-catalog";
 import { serverLogger } from "@/lib/utils/logger";
 
 function isRecordingAsset(asset: LivepeerAssetSummary): boolean {

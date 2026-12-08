@@ -6,7 +6,7 @@ vi.mock('@/lib/middleware/botIdGuard',()=>({checkBotIdDeep:async()=>({isBot:fals
 vi.mock('@/lib/middleware/rateLimit',()=>({rateLimiters:{strict:async()=>null}}));
 vi.mock('@/lib/video-provider/config',()=>({resolveVideoProviderId:()=> 'frameworks'}));
 vi.mock('@/lib/auth/require-wallet',()=>({requireWalletAuthFor:m.auth,WalletAuthError:class extends Error {constructor(public status:number,message:string){super(message);}}}));
-vi.mock('@/services/video-assets',()=>({createClipVideoAsset:m.create}));
+vi.mock('@/lib/video-assets/server-catalog',()=>({createClipVideoAsset:m.create}));
 vi.mock('@/services/livepeer-clips',()=>({getClipThumbnailUrl:vi.fn()}));
 vi.mock('@/services/streams',()=>({getStreamByPlaybackId:vi.fn()}));
 vi.mock('@/lib/sdk/supabase/service',()=>({createServiceClient:()=>({from:m.from})}));
