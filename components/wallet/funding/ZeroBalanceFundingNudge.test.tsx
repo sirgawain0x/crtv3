@@ -139,6 +139,42 @@ describe("ZeroBalanceFundingNudge", () => {
     ).toBeNull();
   });
 
+  it("stays hidden on partial read failures without falsely caching empty", async () => {
+    mockFetchWalletTokenBalances.mockResolvedValueOnce({
+      ETH: 0n,
+      USDC: null,
+      DAI: 0n,
+      USDS: 0n,
+      GHO: 0n,
+    });
+
+    await renderNudge();
+    expect(container.textContent).toBe("");
+    expect(
+      window.sessionStorage.getItem(
+        "crtv:funding-nudge-status:0xabcdef0123456789012345678901234567890123",
+      ),
+    ).toBeNull();
+  });
+
+  it("caches funded on partial read when another token has a positive balance", async () => {
+    mockFetchWalletTokenBalances.mockResolvedValueOnce({
+      ETH: null,
+      USDC: 1000000n,
+      DAI: null,
+      USDS: null,
+      GHO: null,
+    });
+
+    await renderNudge();
+    expect(container.textContent).toBe("");
+    expect(
+      window.sessionStorage.getItem(
+        "crtv:funding-nudge-status:0xabcdef0123456789012345678901234567890123",
+      ),
+    ).toBe("funded");
+  });
+
   it("persists dismissal in sessionStorage and hides immediately on crtv:wallet-funded", async () => {
     await renderNudge();
     expect(container.textContent).toContain("Your wallet balance is $0");

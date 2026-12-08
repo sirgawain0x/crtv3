@@ -424,7 +424,7 @@ export default function Navbar() {
     <HydrationSafe>
       {user ? (
         <ZeroBalanceFundingNudge
-          address={primaryAddress || user?.address}
+          address={primaryAddress}
           chainId={currentChain?.id}
           onFund={() => openAccountAction("buy")}
         />

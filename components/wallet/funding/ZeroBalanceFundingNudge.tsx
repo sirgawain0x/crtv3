@@ -52,9 +52,9 @@ export function isWalletBalanceEmpty(balances: WalletTokenBalances): boolean {
     balances.DAI,
     balances.USDS,
     balances.GHO,
-  ].filter((value): value is bigint => value !== null);
+  ];
 
-  return entries.length > 0 && entries.every((value) => value === 0n);
+  return entries.every((value) => value === 0n);
 }
 
 export function ZeroBalanceFundingNudge({
@@ -95,15 +95,16 @@ export function ZeroBalanceFundingNudge({
     void fetchWalletTokenBalances(normalizedAddress)
       .then((balances) => {
         if (cancelled) return;
-        const hasAnyBalanceRead = [
+        const hasPositiveBalance = [
           balances.ETH,
           balances.USDC,
           balances.DAI,
           balances.USDS,
           balances.GHO,
-        ].some((value) => value !== null);
+        ].some((value) => value !== null && value > 0n);
 
-        if (!hasAnyBalanceRead) {
+        if (hasPositiveBalance) {
+          writeSessionValue(statusKey, "funded");
           setVisible(false);
           return;
         }
@@ -112,7 +113,6 @@ export function ZeroBalanceFundingNudge({
           writeSessionValue(statusKey, "empty");
           setVisible(true);
         } else {
-          writeSessionValue(statusKey, "funded");
           setVisible(false);
         }
       })

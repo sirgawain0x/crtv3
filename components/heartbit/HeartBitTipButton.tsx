@@ -170,6 +170,16 @@ export function HeartBitTipButton({
     inventoryLoadedAddressRef.current = null;
   }, [address]);
 
+  useEffect(() => {
+    const handleWalletFunded = () => {
+      setCachedUsdcBalance(null);
+    };
+    window.addEventListener("crtv:wallet-funded", handleWalletFunded);
+    return () => {
+      window.removeEventListener("crtv:wallet-funded", handleWalletFunded);
+    };
+  }, []);
+
   const readUsdcBalance = useCallback(async (): Promise<number> => {
     if (!address) return 0;
     try {
@@ -309,17 +319,6 @@ export function HeartBitTipButton({
     (e: ReactPointerEvent<HTMLButtonElement>) => {
       if (!address || isTipping) return;
 
-      // Fast path from cache once a USDC read has occurred in this session; live check runs on release.
-      if (cachedUsdcBalance !== null && cachedUsdcBalance < MIN_TIP_USDC) {
-        toast.message("Add USDC to tip — need at least $0.01", {
-          action: {
-            label: "Add Funds",
-            onClick: openAddFundsModal,
-          },
-        });
-        return;
-      }
-
       e.currentTarget.setPointerCapture(e.pointerId);
       const start = Math.floor(Date.now() / 1000);
       startTimeRef.current = start;
@@ -336,7 +335,7 @@ export function HeartBitTipButton({
         pulseHaptic();
       }, 1000);
     },
-    [address, isTipping, cachedUsdcBalance, openAddFundsModal]
+    [address, isTipping]
   );
 
   const onPointerUp = useCallback(
