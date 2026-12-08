@@ -4,6 +4,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { UserRejectedRequestError } from "viem";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
+  COMMENT_TIP_CALLS_ID_CLEARED_CODE,
   COMMENT_TIP_STATUS_POLL_MAX_MS,
   COMMENT_TIP_STATUS_POLL_MS,
   commentTipStillPendingMessage,
@@ -362,6 +363,99 @@ describe("Comment tips", () => {
     }
   });
 
+  it("does not poll while manual check status is in flight", async () => {
+    vi.useFakeTimers();
+    let releaseConfirm: (() => void) | null = null;
+    try {
+      const pendingWithOp: CommentTipRecord = {
+        comment_id: 1, payer, recipient: author, cents: 3,
+        reservation_id: "reservation-id", operation_id: "batch-id", tx_hash: null,
+      };
+      record = pendingWithOp;
+      let confirmCalls = 0;
+      vi.stubGlobal("fetch", vi.fn(async (_url: string, options?: RequestInit) => {
+        const body = options?.body ? JSON.parse(String(options.body)) : null;
+        const json = (payload: unknown, ok = true, status = 200) => ({
+          ok, status, headers: { get: () => null }, json: async () => payload,
+        });
+        if (body?.action === "status") return json({ tip: record });
+        if (body?.action === "confirm") {
+          confirmCalls += 1;
+          await new Promise<void>((resolve) => {
+            releaseConfirm = resolve;
+          });
+          return json({ error: commentTipStillPendingMessage(), tip: record }, false, 409);
+        }
+        return json({ tip: record });
+      }));
+      await render(false, { initialTip: pendingWithOp, initialStatus: "pending" });
+      await act(async () => {
+        button("Check status").click();
+        await Promise.resolve();
+      });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(COMMENT_TIP_STATUS_POLL_MS);
+      });
+      expect(confirmCalls).toBe(1);
+      await act(async () => {
+        releaseConfirm?.();
+        await vi.runOnlyPendingTimersAsync();
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("does not resurrect a cleared calls ID on poll and shows Cancel tip", async () => {
+    vi.useFakeTimers();
+    try {
+      let submittedCalls = 0;
+      const clearedRow: CommentTipRecord = {
+        comment_id: 1, payer, recipient: author, cents: 3,
+        reservation_id: "reservation-id", operation_id: null, tx_hash: null,
+      };
+      const staleClient: CommentTipRecord = {
+        ...clearedRow,
+        operation_id: "batch-id",
+      };
+      record = { ...clearedRow, operation_id: "batch-id" };
+      vi.stubGlobal("fetch", vi.fn(async (_url: string, options?: RequestInit) => {
+        const body = options?.body ? JSON.parse(String(options.body)) : null;
+        const json = (payload: unknown, ok = true, status = 200) => ({
+          ok, status, headers: { get: () => null }, json: async () => payload,
+        });
+        if (body?.action === "status") return json({ tip: record });
+        if (body?.action === "submitted") {
+          submittedCalls += 1;
+          return json({ tip: record });
+        }
+        if (body?.action === "confirm") {
+          record = clearedRow;
+          return json({
+            error: commentTipUnmatchedBatchMessage(),
+            tip: clearedRow,
+            code: COMMENT_TIP_CALLS_ID_CLEARED_CODE,
+            cleared: true,
+          }, false, 409);
+        }
+        return json({ tip: record });
+      }));
+      await render(false, { initialTip: staleClient, initialStatus: "pending" });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(COMMENT_TIP_STATUS_POLL_MS);
+        await vi.runOnlyPendingTimersAsync();
+      });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(COMMENT_TIP_STATUS_POLL_MS);
+        await vi.runOnlyPendingTimersAsync();
+      });
+      expect(submittedCalls).toBe(0);
+      expect(document.body.textContent).toContain("Cancel tip");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("retries submitted on poll when the server never recorded the calls ID", async () => {
     vi.useFakeTimers();
     try {
@@ -702,10 +796,6 @@ describe("Comment tips", () => {
     await act(async () => button("Close").click());
     expect(document.querySelector('[role="dialog"]')).toBeNull();
     await act(async () => root.render(null));
-    await act(async () => root.render(<VideoComments videoAssetId={1} />));
-    await act(async () => button("Check tip status").click());
-    expect(document.body.textContent).not.toContain("Send 0.01 USDC");
-    await submitTwice();
     vi.stubGlobal("fetch", vi.fn(async (_url: string, options?: RequestInit) => {
       const body = options?.body ? JSON.parse(String(options.body)) : null;
       const json = (payload: unknown, ok = true, status = 200) => ({
@@ -719,13 +809,18 @@ describe("Comment tips", () => {
         });
       }
       if (body.action === "status") return json({ tip: record });
-      if (body.action === "confirm" && record?.operation_id) {
+      if (body.action === "confirm" && record) {
         record = { ...record, tx_hash: txHash };
         return json({ tip: record });
       }
       return json({ tip: record });
     }));
-    await act(async () => button("Check status").click());
+    await act(async () => root.render(<VideoComments videoAssetId={1} />));
+    await act(async () => button("Check tip status").click());
+    expect(document.body.textContent).not.toContain("Send 0.01 USDC");
+    await act(async () => {
+      await button("Check status").click();
+    });
     expect(wallet.sendUserOperation).toHaveBeenCalledTimes(1);
     expect(wallet.waitForUserOperationTransaction.mock.calls).toEqual([[{ hash: "batch-id" }]]);
     expect(document.body.textContent).toContain("0.01 USDC sent.");

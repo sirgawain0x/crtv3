@@ -58,6 +58,17 @@ export function isWalletCallsStatusActionable(status: number): boolean {
     isWalletCallsStatusVerifyReceipts(status);
 }
 
+/** EIP-5792: 400 offchain failure, 500 full revert, or 200/600 without expected transfer — do not re-record calls ID. */
+export function walletCallsStatusRefusesResubmit(
+  status: number,
+  hasMatchingTipTransfer: boolean,
+): boolean {
+  if (isWalletCallsStatusFullyReverted(status)) return true;
+  if (isWalletCallsStatusOffchainFailure(status)) return !hasMatchingTipTransfer;
+  if (isWalletCallsStatusVerifyReceipts(status)) return !hasMatchingTipTransfer;
+  return false;
+}
+
 /** 1xx, 400 offchain failure, unknown codes, or missing status — keep row pending (409). */
 export function isWalletCallsStatusKeepPending(status: number | undefined): boolean {
   if (status === undefined || Number.isNaN(status)) return true;

@@ -19,6 +19,12 @@ export const COMMENT_TIP_PENDING_TTL_MINUTES = COMMENT_TIP_PENDING_TTL_MS / 60_0
 /** Minimum interval between status polls (route allows 10 POSTs/min per IP; each poll is status + confirm). */
 export const COMMENT_TIP_STATUS_POLL_MS = 15_000;
 export const COMMENT_TIP_STATUS_POLL_MAX_MS = 60_000;
+/** JSON field when confirm or submitted refuses a terminal wallet_getCallsStatus batch. */
+export const COMMENT_TIP_CALLS_ID_CLEARED_CODE = "calls_id_cleared";
+
+export function commentTipNotRecordedMessage(): string {
+  return "The wallet operation is not recorded yet.";
+}
 
 /** Shown after confirm cleared operation_id because this batch did not pay this tip. */
 export function commentTipUnmatchedBatchMessage(): string {

@@ -6,6 +6,8 @@ import { requireWalletAuth, WalletAuthError } from "@/lib/auth/require-wallet";
 import { rateLimiters } from "@/lib/middleware/rateLimit";
 import { supabaseService } from "@/lib/sdk/supabase/service";
 import {
+  COMMENT_TIP_CALLS_ID_CLEARED_CODE,
+  commentTipNotRecordedMessage,
   commentTipStillPendingMessage,
   commentTipUnmatchedBatchMessage,
   createCommentTipReservationId,
@@ -24,6 +26,7 @@ import {
   isWalletCallsStatusPending,
   isWalletCallsStatusVerifyReceipts,
   walletCallsReceiptForTipTransfer,
+  walletCallsStatusRefusesResubmit,
 } from "@/lib/video/comment-tip-wallet-calls";
 import { serverLogger } from "@/lib/utils/logger";
 
@@ -61,6 +64,15 @@ function pendingTipResponse(message: string, tip: CommentTipRecord | null) {
 
 function retryableTipResponse(tip: CommentTipRecord) {
   return NextResponse.json({ error: TIP_RETRY_LATER_MESSAGE, tip }, { status: 503, headers: noStore });
+}
+
+function clearedTipResponse(tip: CommentTipRecord | null) {
+  return NextResponse.json({
+    error: commentTipUnmatchedBatchMessage(),
+    tip,
+    code: COMMENT_TIP_CALLS_ID_CLEARED_CODE,
+    cleared: true,
+  }, { status: 409, headers: noStore });
 }
 
 export async function GET(request: NextRequest) {
@@ -140,9 +152,34 @@ export async function POST(request: NextRequest) {
         .eq("operation_id", callsId).is("tx_hash", null);
       if (error) throw error;
     };
+    const tipTransferMatches = (
+      callsStatus: Awaited<ReturnType<typeof fetchWalletCallsStatus>>,
+      row: CommentTipRecord,
+    ) => {
+      const { receipt, txHash } = walletCallsReceiptForTipTransfer(callsStatus);
+      return Boolean(txHash) &&
+        hasCommentTipTransfer(receipt, row.payer, row.recipient, getCommentTipAmount(row.cents));
+    };
+    /** EIP-5792 via Alchemy `wallet_getCallsStatus` — 400/500 or 200/600 without matching transfer are terminal for re-submit. */
+    const refusedSubmittedCallsId = async (callsId: string, row: CommentTipRecord) => {
+      try {
+        const callsStatus = await fetchWalletCallsStatus(callsId);
+        const status = callsStatus.status;
+        if (typeof status !== "number" || Number.isNaN(status)) return null;
+        if (!isWalletCallsStatusActionable(status)) return null;
+        if (walletCallsStatusRefusesResubmit(status, tipTransferMatches(callsStatus, row))) {
+          return clearedTipResponse(await findTip());
+        }
+      } catch (error) {
+        serverLogger.warn("wallet_getCallsStatus check before submitted failed", {
+          errorType: error instanceof Error ? error.name : "UnknownError",
+        });
+      }
+      return null;
+    };
     const abandonUnmatchedBatch = async (reservationId: string, callsId: string) => {
       await clearPendingTipOperationId(reservationId, callsId);
-      return pendingTipResponse(commentTipUnmatchedBatchMessage(), await findTip());
+      return clearedTipResponse(await findTip());
     };
 
     if (input.action === "reserve") {
@@ -218,6 +255,10 @@ export async function POST(request: NextRequest) {
     if (tip.tx_hash) return tipResponse(tip);
 
     if (input.action === "submitted") {
+      if (!tip.operation_id) {
+        const refused = await refusedSubmittedCallsId(input.operationId, tip);
+        if (refused) return refused;
+      }
       const { error } = await db.from("comment_tip_receipts").update({ operation_id: input.operationId })
         .eq("payer", payer).eq("comment_id", input.commentId)
         .eq("owner_id", owner).eq("reservation_id", tip.reservation_id)
@@ -229,7 +270,7 @@ export async function POST(request: NextRequest) {
     }
 
     if (input.action === "confirm") {
-      if (!tip.operation_id) return fail("The wallet operation is not recorded yet.", 409);
+      if (!tip.operation_id) return fail(commentTipNotRecordedMessage(), 409);
       const callsId = tip.operation_id;
       let callsStatus: Awaited<ReturnType<typeof fetchWalletCallsStatus>>;
       try {

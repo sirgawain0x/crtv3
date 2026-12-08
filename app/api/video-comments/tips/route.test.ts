@@ -4,6 +4,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { getUsdcTokenContract } from "@/lib/contracts/USDCToken";
 import { ALCHEMY_DOCUMENTED_CALLS_ID } from "@/lib/video/comment-tip-wallet-calls";
 import {
+  COMMENT_TIP_CALLS_ID_CLEARED_CODE,
   COMMENT_TIP_PENDING_TTL_MS,
   commentTipUnmatchedBatchMessage,
   createCommentTipReservationId,
@@ -140,6 +141,8 @@ describe("tip confirm via wallet_getCallsStatus", () => {
     const body = await response.json();
     expect(body.tip?.operation_id).toBeNull();
     expect(body.error).toBe(commentTipUnmatchedBatchMessage());
+    expect(body.code).toBe(COMMENT_TIP_CALLS_ID_CLEARED_CODE);
+    expect(body.cleared).toBe(true);
   });
 
   it("releases the reservation on status 500 full revert only", async () => {
@@ -344,6 +347,32 @@ describe("tip confirm via wallet_getCallsStatus", () => {
     const response = await post({ action: "confirm", commentId: 1, reservationId: legacyId });
     expect(response.status).toBe(503);
     expect((await response.json()).tip?.operation_id).toBe(ALCHEMY_DOCUMENTED_CALLS_ID);
+  });
+});
+
+describe("tip submitted guards", () => {
+  it("refuses submitted when wallet_getCallsStatus reports EIP-5792 offchain failure 400", async () => {
+    const record = pendingRecord({ operation_id: null });
+    mocks.fetchCallsStatus.mockResolvedValue({ id: ALCHEMY_DOCUMENTED_CALLS_ID, status: 400 });
+    const update = vi.fn();
+    mocks.from.mockReturnValue({
+      select: () => ({
+        eq: vi.fn().mockReturnThis(),
+        maybeSingle: vi.fn().mockResolvedValue({ data: record }),
+      }),
+      update,
+    });
+    const response = await post({
+      action: "submitted",
+      commentId: 1,
+      reservationId: legacyId,
+      operationId: ALCHEMY_DOCUMENTED_CALLS_ID,
+    });
+    expect(response.status).toBe(409);
+    const body = await response.json();
+    expect(body.code).toBe(COMMENT_TIP_CALLS_ID_CLEARED_CODE);
+    expect(body.tip?.operation_id).toBeNull();
+    expect(update).not.toHaveBeenCalled();
   });
 });
 

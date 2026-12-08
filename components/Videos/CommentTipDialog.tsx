@@ -11,9 +11,9 @@ import { useWalletAuth, type AuthHeaders } from "@/lib/auth/useWalletAuth";
 import { USDC_TOKEN_DECIMALS } from "@/lib/contracts/USDCToken";
 import { useSmartAccountClient } from "@/lib/wallet/react";
 import {
-  buildCommentTipTransfer, COMMENT_TIP_CHAIN_ID, COMMENT_TIP_STATUS_POLL_MAX_MS,
-  COMMENT_TIP_STATUS_POLL_MS, commentTipStillPendingMessage,
-  commentTipUnmatchedBatchMessage, getCommentTipRecipient,
+  buildCommentTipTransfer, COMMENT_TIP_CALLS_ID_CLEARED_CODE, COMMENT_TIP_CHAIN_ID,
+  COMMENT_TIP_STATUS_POLL_MAX_MS, COMMENT_TIP_STATUS_POLL_MS, commentTipNotRecordedMessage,
+  commentTipStillPendingMessage, commentTipUnmatchedBatchMessage, getCommentTipRecipient,
   getCommentTipAmount, type CommentTipCents, type CommentTipRecord, type CommentTipStatus,
 } from "@/lib/video/comment-tip";
 
@@ -21,12 +21,16 @@ type TipRequestError = Error & {
   tip?: CommentTipRecord | null;
   httpStatus?: number;
   retryAfterMs?: number;
+  code?: string;
+  cleared?: boolean;
 };
 
 type TipResult = {
   tip: CommentTipRecord | null;
   reserved?: boolean;
   error?: string;
+  code?: string;
+  cleared?: boolean;
 };
 
 export function CommentTipDialog({
@@ -52,6 +56,7 @@ export function CommentTipDialog({
   const pollInFlight = useRef(false);
   const pollDelayRef = useRef(COMMENT_TIP_STATUS_POLL_MS);
   const pollTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const clearedCallsIdsRef = useRef(new Set<string>());
   const [activity, setActivity] = useState<"send" | null>(null);
   const [checking, setChecking] = useState(false);
   const sending = activity === "send";
@@ -84,6 +89,8 @@ export function CommentTipDialog({
     if (!response.ok) {
       const failure = new Error(result.error ?? "Tip status is temporarily unavailable.") as TipRequestError;
       failure.tip = result.tip;
+      failure.code = result.code;
+      failure.cleared = result.cleared;
       failure.httpStatus = response.status;
       const retryAfter = response.headers.get("Retry-After");
       if (retryAfter) {
@@ -106,12 +113,25 @@ export function CommentTipDialog({
     pollDelayRef.current = Math.max(next, COMMENT_TIP_STATUS_POLL_MS);
   }, []);
 
-  function applyConfirmFailure(error: unknown) {
+  function markCallsIdCleared(callsId: string) {
+    clearedCallsIdsRef.current.add(callsId);
+  }
+
+  function consumeCallsIdCleared(error: TipRequestError, attemptedCallsId?: string | null): boolean {
+    if (error.code !== COMMENT_TIP_CALLS_ID_CLEARED_CODE && !error.cleared) return false;
+    if (attemptedCallsId) markCallsIdCleared(attemptedCallsId);
+    if (error.tip !== undefined) onTipChange(error.tip);
+    setMessage(error.message);
+    return true;
+  }
+
+  function applyConfirmFailure(error: unknown, attemptedCallsId?: string | null) {
     if (!(error instanceof Error)) {
       setMessage("Tip status is temporarily unavailable.");
       return;
     }
     const tipError = error as TipRequestError;
+    if (consumeCallsIdCleared(tipError, attemptedCallsId)) return;
     bumpPollBackoff(tipError);
     const tipUpdate = tipError.tip;
     if (tipUpdate !== undefined) onTipChange(tipUpdate);
@@ -149,21 +169,31 @@ export function CommentTipDialog({
         }
       }
     }
+    const attemptedCallsId = submitted.operation_id;
     try {
       const result = await requestTip(headers, "confirm", {
         reservationId: submitted.reservation_id,
         ...(awaitedTxHash ? { txHash: awaitedTxHash } : {}),
       });
+      if (result.cleared || result.code === COMMENT_TIP_CALLS_ID_CLEARED_CODE) {
+        markCallsIdCleared(attemptedCallsId);
+      }
       onTipChange(result.tip);
       if (!result.tip && (!options?.awaitWalletTx || callsFailed)) {
         setMessage("The transaction was reverted. No tip was sent.");
       }
     } catch (error) {
-      if (callsFailed && error instanceof Error && isUnmatchedBatchMessage(error.message)) {
-        applyConfirmFailure(error);
+      if (error instanceof Error && consumeCallsIdCleared(error as TipRequestError, attemptedCallsId)) {
         return;
       }
-      applyConfirmFailure(error);
+      if (callsFailed && error instanceof Error && isUnmatchedBatchMessage(error.message)) {
+        applyConfirmFailure(error, attemptedCallsId);
+        return;
+      }
+      applyConfirmFailure(error, attemptedCallsId);
+      if (error instanceof Error && error.message === commentTipNotRecordedMessage()) {
+        throw error;
+      }
     }
   }
 
@@ -234,43 +264,98 @@ export function CommentTipDialog({
     }
   }
 
-  async function syncPendingTip(headers: AuthHeaders, baseTip: CommentTipRecord | null = tip) {
+  type SyncedPendingTip = {
+    row: CommentTipRecord;
+    serverOperationId: string | null;
+    clientOperationId: string | null;
+  };
+
+  async function syncPendingTip(
+    headers: AuthHeaders,
+    resubmitCallsId?: string | null,
+  ): Promise<SyncedPendingTip | null> {
     let { tip: savedTip } = await requestTip(headers, "status");
     if (!savedTip || savedTip.tx_hash) {
       onTipChange(savedTip);
       return null;
     }
 
-    const localOperationId =
-      baseTip?.reservation_id === savedTip.reservation_id ? baseTip.operation_id : null;
-    let operationId = savedTip.operation_id;
-    if (!operationId && localOperationId) {
-      operationId = localOperationId;
-      await requestTip(headers, "submitted", {
-        reservationId: savedTip.reservation_id, operationId: localOperationId,
-      });
-      const { tip: resynced } = await requestTip(headers, "status");
-      if (resynced?.reservation_id === savedTip.reservation_id) {
-        operationId = resynced.operation_id ?? operationId;
-        savedTip = resynced;
+    if (
+      resubmitCallsId &&
+      !savedTip.operation_id &&
+      !clearedCallsIdsRef.current.has(resubmitCallsId)
+    ) {
+      try {
+        await requestTip(headers, "submitted", {
+          reservationId: savedTip.reservation_id,
+          operationId: resubmitCallsId,
+        });
+      } catch (error) {
+        if (error instanceof Error && consumeCallsIdCleared(error as TipRequestError, resubmitCallsId)) {
+          const cleared = tipRef.current;
+          return cleared
+            ? { row: cleared, serverOperationId: null, clientOperationId: null }
+            : null;
+        }
+        throw error;
+      }
+      const resynced = await requestTip(headers, "status");
+      savedTip = resynced.tip;
+      if (!savedTip || savedTip.tx_hash) {
+        onTipChange(savedTip);
+        return null;
       }
     }
-    const merged = { ...savedTip, operation_id: operationId ?? null };
-    onTipChange(merged);
-    return merged;
+
+    const serverOperationId = savedTip.operation_id ?? null;
+    const localOperationId = tipRef.current?.operation_id ?? null;
+    const clientOperationId =
+      !serverOperationId &&
+      localOperationId &&
+      !clearedCallsIdsRef.current.has(localOperationId)
+        ? localOperationId
+        : null;
+    const uiOperationId = serverOperationId ?? clientOperationId;
+    const row = { ...savedTip, operation_id: uiOperationId };
+    onTipChange(row);
+    return { row, serverOperationId, clientOperationId };
+  }
+
+  async function confirmAfterSync(headers: AuthHeaders) {
+    let synced = await syncPendingTip(headers);
+    if (!synced) return;
+    if (synced.serverOperationId) {
+      await confirm(headers, { ...synced.row, operation_id: synced.serverOperationId });
+      return;
+    }
+    const localId = synced.clientOperationId;
+    if (!localId) return;
+    try {
+      await confirm(headers, { ...synced.row, operation_id: localId });
+    } catch (error) {
+      if (!(error instanceof Error)) throw error;
+      const tipError = error as TipRequestError;
+      if (consumeCallsIdCleared(tipError, localId)) return;
+      if (tipError.message !== commentTipNotRecordedMessage()) throw error;
+      synced = await syncPendingTip(headers, localId);
+      if (synced?.serverOperationId) {
+        await confirm(headers, { ...synced.row, operation_id: synced.serverOperationId });
+      } else {
+        throw error;
+      }
+    }
   }
 
   const pollTipStatusRef = useRef<() => Promise<void>>(async () => {});
   async function pollTipStatus() {
-    if (pollInFlight.current || sendInFlight.current || !samePayer || !onBase) return;
-    const current = tipRef.current;
-    if (!current?.operation_id) return;
+    if (pollInFlight.current || sendInFlight.current || checkInFlight.current || !samePayer || !onBase) {
+      return;
+    }
+    if (!tipRef.current?.operation_id) return;
     pollInFlight.current = true;
     try {
       const headers = await getAuthHeaders();
-      const merged = await syncPendingTip(headers, current);
-      if (!merged?.operation_id) return;
-      await confirm(headers, merged);
+      await confirmAfterSync(headers);
     } catch (error) {
       if (error instanceof Error) {
         applyConfirmFailure(error);
@@ -283,20 +368,17 @@ export function CommentTipDialog({
   pollTipStatusRef.current = pollTipStatus;
 
   async function checkStatus() {
-    if (checkInFlight.current || !samePayer || !onBase) return;
+    if (checkInFlight.current || pollInFlight.current || !samePayer || !onBase) return;
     checkInFlight.current = true;
     setChecking(true);
     setMessage("");
     try {
       const headers = await getAuthHeaders();
-      const merged = await syncPendingTip(headers);
-      if (!merged) return;
-
-      if (!merged.operation_id) {
+      await confirmAfterSync(headers);
+      const current = tipRef.current;
+      if (current && !current.operation_id && !current.tx_hash) {
         setMessage("This tip is awaiting wallet confirmation. Check your wallet activity for this payment.");
-        return;
       }
-      await confirm(headers, merged);
     } catch (error) {
       if (error instanceof Error) {
         bumpPollBackoff(error as TipRequestError);
@@ -321,7 +403,7 @@ export function CommentTipDialog({
     const schedulePoll = () => {
       if (pollTimerRef.current) clearTimeout(pollTimerRef.current);
       pollTimerRef.current = setTimeout(() => {
-        if (!active || pollInFlight.current || sendInFlight.current) {
+        if (!active || pollInFlight.current || sendInFlight.current || checkInFlight.current) {
           schedulePoll();
           return;
         }
