@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import React, { act, useState } from "react";
 import { createRoot, type Root } from "react-dom/client";
+import { UserRejectedRequestError } from "viem";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { CommentTipRecord } from "@/lib/video/comment-tip";
 import { CommentTipDialog } from "./CommentTipDialog";
@@ -87,7 +88,7 @@ describe("Comment tips", () => {
           record = { ...record!, operation_id: body.operationId };
           break;
         case "confirm":
-          record = { ...record!, tx_hash: body.txHash };
+          record = body.txHash ? { ...record!, tx_hash: body.txHash } : null;
           break;
         case "release":
           record = null;
@@ -185,7 +186,7 @@ describe("Comment tips", () => {
     expect(button("Send 0.01 USDC").disabled).toBe(false);
   });
 
-  it("releases the reservation when the wallet fails before recording an operation", async () => {
+  it("does not release when send fails after an ambiguous error", async () => {
     let released = false;
     wallet.sendUserOperation.mockRejectedValueOnce(new Error("Gas estimation failed"));
     vi.stubGlobal("fetch", vi.fn(async (_url: string, options?: RequestInit) => {
@@ -204,9 +205,59 @@ describe("Comment tips", () => {
     }));
     await render();
     await submitTwice();
-    expect(released).toBe(true);
+    expect(released).toBe(false);
     expect(wallet.sendUserOperation).toHaveBeenCalledTimes(1);
     expect(document.body.textContent).toContain("The wallet didn’t confirm submission");
+  });
+
+  it("releases when the user rejects the wallet request", async () => {
+    let released = false;
+    wallet.sendUserOperation.mockRejectedValueOnce(new UserRejectedRequestError(new Error("rejected")));
+    vi.stubGlobal("fetch", vi.fn(async (_url: string, options?: RequestInit) => {
+      const body = JSON.parse(String(options?.body));
+      if (body.action === "release") released = true;
+      const json = (payload: unknown) => ({ ok: true, json: async () => payload });
+      if (body.action === "reserve") {
+        record = {
+          comment_id: body.commentId, payer, recipient: author, cents: body.cents,
+          reservation_id: "reservation-id", operation_id: null, tx_hash: null,
+        };
+        return json({ tip: record, reserved: true });
+      }
+      if (body.action === "release") return json({ tip: null });
+      return json({ tip: record });
+    }));
+    await render();
+    await submitTwice();
+    expect(released).toBe(true);
+    expect(document.body.textContent).toContain("The wallet declined the tip");
+  });
+
+  it("asks the server to confirm after a calls status failure", async () => {
+    let confirmed = false;
+    wallet.waitForUserOperationTransaction.mockRejectedValueOnce(new Error("Transaction reverted"));
+    vi.stubGlobal("fetch", vi.fn(async (_url: string, options?: RequestInit) => {
+      const body = JSON.parse(String(options?.body));
+      if (body.action === "confirm") confirmed = true;
+      const json = (payload: unknown) => ({ ok: true, json: async () => payload });
+      if (body.action === "reserve") {
+        record = {
+          comment_id: body.commentId, payer, recipient: author, cents: body.cents,
+          reservation_id: "reservation-id", operation_id: null, tx_hash: null,
+        };
+        return json({ tip: record, reserved: true });
+      }
+      if (body.action === "submitted") {
+        record = { ...record!, operation_id: body.operationId };
+        return json({ tip: record });
+      }
+      if (body.action === "confirm") return json({ tip: null });
+      return json({ tip: record });
+    }));
+    await render();
+    await submitTwice();
+    expect(confirmed).toBe(true);
+    expect(document.body.textContent).toContain("No tip was sent");
   });
 
   it("restores an uncertain tip after closing and reopening the dialog", async () => {

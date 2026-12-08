@@ -207,7 +207,7 @@ export async function createCompatSmartAccountClient(
     },
     async waitForUserOperationTransaction({ hash }: { hash: string }) {
       const status = await clientWithAccount.waitForCallsStatus({ id: hash });
-      if (status.status === "reverted") {
+      if (status.status === "reverted" || status.status === "failure") {
         throw new Error("Transaction reverted");
       }
       const txHash = status.receipts?.[0]?.transactionHash;

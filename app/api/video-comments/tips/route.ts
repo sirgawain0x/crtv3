@@ -5,16 +5,21 @@ import { getPrivyUserId } from "@/lib/auth/privy-server-auth";
 import { requireWalletAuth, WalletAuthError } from "@/lib/auth/require-wallet";
 import { rateLimiters } from "@/lib/middleware/rateLimit";
 import { supabaseService } from "@/lib/sdk/supabase/service";
-import { fallbackPublicClient, publicClient } from "@/lib/viem";
 import {
   createCommentTipReservationId,
   getCommentTipAmount,
   getCommentTipRecipient,
-  getUserOperationSuccess,
   hasCommentTipTransfer,
   isCommentTipPendingExpired,
   type CommentTipRecord,
 } from "@/lib/video/comment-tip";
+import {
+  fetchWalletCallsStatus,
+  isWalletCallsStatusConfirmed,
+  isWalletCallsStatusFailure,
+  isWalletCallsStatusPending,
+  walletCallsReceiptForTipTransfer,
+} from "@/lib/video/comment-tip-wallet-calls";
 import { serverLogger } from "@/lib/utils/logger";
 
 const commentId = z.number().int().positive().max(2_147_483_647);
@@ -23,7 +28,12 @@ const inputSchema = z.discriminatedUnion("action", [
   z.object({ action: z.literal("status"), commentId }),
   z.object({ action: z.literal("reserve"), commentId, cents: z.number().int().min(1).max(5) }),
   z.object({ action: z.literal("submitted"), commentId, reservationId, operationId: z.string().min(1).max(256) }),
-  z.object({ action: z.literal("confirm"), commentId, reservationId, txHash: z.string().refine(isHash) }),
+  z.object({
+    action: z.literal("confirm"),
+    commentId,
+    reservationId,
+    txHash: z.string().refine(isHash).optional(),
+  }),
   z.object({ action: z.literal("release"), commentId, reservationId }),
 ]);
 
@@ -36,14 +46,6 @@ function tipResponse(tip: CommentTipRecord | null, extra?: { reserved?: boolean 
 
 function fail(message: string, status: number) {
   return NextResponse.json({ error: message }, { status, headers: noStore });
-}
-
-async function getBaseReceipt(hash: Hash) {
-  try {
-    return await publicClient.getTransactionReceipt({ hash });
-  } catch {
-    return fallbackPublicClient.getTransactionReceipt({ hash });
-  }
 }
 
 export async function GET(request: NextRequest) {
@@ -98,9 +100,16 @@ export async function POST(request: NextRequest) {
       if (error) throw error;
       return data;
     };
-    const deletePendingTip = async (reservationId: string) => {
+    const deleteUnsubmittedPendingTip = async (reservationId: string) => {
       const { error } = await db.from("comment_tip_receipts").delete()
-        .eq("payer", payer).eq("owner_id", owner).eq("reservation_id", reservationId).is("tx_hash", null);
+        .eq("payer", payer).eq("owner_id", owner).eq("reservation_id", reservationId)
+        .is("operation_id", null).is("tx_hash", null);
+      if (error) throw error;
+    };
+    const deletePendingTipAfterCallsFailure = async (reservationId: string, callsId: string) => {
+      const { error } = await db.from("comment_tip_receipts").delete()
+        .eq("payer", payer).eq("owner_id", owner).eq("reservation_id", reservationId)
+        .eq("operation_id", callsId).is("tx_hash", null);
       if (error) throw error;
     };
 
@@ -115,7 +124,7 @@ export async function POST(request: NextRequest) {
 
       const reclaimExpiredPending = async (tip: CommentTipRecord) => {
         if (!isCommentTipPendingExpired(tip)) return false;
-        await deletePendingTip(tip.reservation_id);
+        await deleteUnsubmittedPendingTip(tip.reservation_id);
         return true;
       };
 
@@ -183,16 +192,19 @@ export async function POST(request: NextRequest) {
 
     if (input.action === "confirm") {
       if (!tip.operation_id) return fail("The wallet operation is not recorded yet.", 409);
-      const hash = input.txHash.toLowerCase() as Hash;
-      const receipt = await getBaseReceipt(hash);
-      if (!hasCommentTipTransfer(receipt, tip.payer, tip.recipient, getCommentTipAmount(tip.cents))) {
-        const opSuccess = getUserOperationSuccess(receipt, tip.operation_id);
-        if (opSuccess === false) {
-          await deletePendingTip(tip.reservation_id);
-          return tipResponse(await findTip());
-        }
+      const callsStatus = await fetchWalletCallsStatus(tip.operation_id);
+      if (isWalletCallsStatusFailure(callsStatus.status)) {
+        await deletePendingTipAfterCallsFailure(tip.reservation_id, tip.operation_id);
+        return tipResponse(await findTip());
+      }
+      if (isWalletCallsStatusPending(callsStatus.status) || !isWalletCallsStatusConfirmed(callsStatus.status)) {
+        return fail("This tip is still pending. Check wallet activity and try again.", 409);
+      }
+      const { receipt, txHash } = walletCallsReceiptForTipTransfer(callsStatus);
+      if (!txHash || !hasCommentTipTransfer(receipt, tip.payer, tip.recipient, getCommentTipAmount(tip.cents))) {
         return fail("This receipt is missing the expected tip transfer. Check your wallet activity.", 409);
       }
+      const hash = txHash.toLowerCase() as Hash;
       const { error } = await db.from("comment_tip_receipts").update({ tx_hash: hash })
         .eq("payer", payer).eq("comment_id", input.commentId)
         .eq("owner_id", owner).eq("reservation_id", tip.reservation_id).is("tx_hash", null);
@@ -201,10 +213,10 @@ export async function POST(request: NextRequest) {
       return tipResponse(await findTip());
     }
 
-    const { error } = await db.from("comment_tip_receipts").delete()
-      .eq("payer", payer).eq("comment_id", input.commentId)
-      .eq("owner_id", owner).eq("reservation_id", tip.reservation_id).is("tx_hash", null);
-    if (error) throw error;
+    if (tip.operation_id) {
+      return fail("This tip was already submitted and can’t be cancelled here.", 409);
+    }
+    await deleteUnsubmittedPendingTip(tip.reservation_id);
     return tipResponse(await findTip());
   } catch (error) {
     if (error instanceof WalletAuthError) return fail(error.message, error.status);

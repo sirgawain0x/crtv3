@@ -1,5 +1,4 @@
 import {
-  decodeEventLog,
   encodeFunctionData,
   getAddress,
   isAddress,
@@ -17,25 +16,6 @@ export const COMMENT_TIP_CHAIN_ID = 8453;
 /** Pending tip reservations without a confirmed transfer are reclaimable after this window. */
 export const COMMENT_TIP_PENDING_TTL_MS = 15 * 60 * 1000;
 const usdc = getUsdcTokenContract("base");
-
-const entryPointAddresses = new Set([
-  "0x5ff137d4b0fdcd49dca30c7cf57e578a026d2789",
-  "0x0000000071727de22e5e9d8baf0edac6f37da032",
-]);
-
-const userOperationEventAbi = [{
-  type: "event",
-  name: "UserOperationEvent",
-  inputs: [
-    { indexed: true, name: "userOpHash", type: "bytes32" },
-    { indexed: true, name: "sender", type: "address" },
-    { indexed: true, name: "paymaster", type: "address" },
-    { indexed: false, name: "nonce", type: "uint256" },
-    { indexed: false, name: "success", type: "bool" },
-    { indexed: false, name: "actualGasCost", type: "uint256" },
-    { indexed: false, name: "actualGasUsed", type: "uint256" },
-  ],
-}] as const;
 
 export function createCommentTipReservationId(msecs = Date.now()): string {
   return uuidv7({ msecs });
@@ -100,26 +80,6 @@ export function buildCommentTipTransfer(recipient: Address, amount: bigint) {
     })),
     value: 0n,
   };
-}
-
-/** `true` / `false` when matched; `null` when the receipt has no matching UserOperationEvent. */
-export function getUserOperationSuccess(
-  receipt: Pick<TransactionReceipt, "logs">,
-  userOpHash: string,
-): boolean | null {
-  const expected = userOpHash.toLowerCase();
-  for (const log of receipt.logs) {
-    if (!entryPointAddresses.has(log.address.toLowerCase())) continue;
-    try {
-      const decoded = decodeEventLog({ abi: userOperationEventAbi, data: log.data, topics: log.topics });
-      if (decoded.eventName !== "UserOperationEvent") continue;
-      if (decoded.args.userOpHash.toLowerCase() !== expected) continue;
-      return decoded.args.success;
-    } catch {
-      continue;
-    }
-  }
-  return null;
 }
 
 export function hasCommentTipTransfer(

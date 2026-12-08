@@ -69,25 +69,57 @@ export function CommentTipDialog({
     return result;
   }
 
-  async function confirm(headers: AuthHeaders, submitted: CommentTipRecord) {
-    if (!client || !submitted.operation_id) return;
-    let hash;
-    try {
-      hash = await client.waitForUserOperationTransaction({ hash: submitted.operation_id });
-    } catch (error) {
-      if (!(error instanceof Error) || error.message !== "Transaction reverted") {
-        setMessage("The tip was submitted but isn’t confirmed yet. Check its status again.");
-        return;
-      }
-      const result = await requestTip(headers, "release", { reservationId: submitted.reservation_id });
-      onTipChange(result.tip);
-      if (!result.tip) setMessage("The transaction was reverted. No tip was sent.");
-      return;
-    }
+  function isUserRejection(error: unknown) {
+    return error instanceof UserRejectedRequestError ||
+      (error instanceof BaseError && error.walk((cause) => cause instanceof UserRejectedRequestError) instanceof UserRejectedRequestError);
+  }
 
-    const result = await requestTip(headers, "confirm", { reservationId: submitted.reservation_id, txHash: hash });
-    onTipChange(result.tip);
-    if (!result.tip) setMessage("The transaction was reverted. No tip was sent.");
+  async function confirm(headers: AuthHeaders, submitted: CommentTipRecord) {
+    if (!submitted.operation_id) return;
+    let awaitedTxHash: string | undefined;
+    let callsFailed = false;
+    if (client) {
+      try {
+        awaitedTxHash = await client.waitForUserOperationTransaction({ hash: submitted.operation_id });
+      } catch (error) {
+        if (error instanceof Error && error.message === "Transaction reverted") {
+          callsFailed = true;
+        } else {
+          setMessage("The tip was submitted but isn’t confirmed yet. Check its status again.");
+          return;
+        }
+      }
+    }
+    try {
+      const result = await requestTip(headers, "confirm", {
+        reservationId: submitted.reservation_id,
+        ...(awaitedTxHash ? { txHash: awaitedTxHash } : {}),
+      });
+      onTipChange(result.tip);
+      if (!result.tip && callsFailed) setMessage("The transaction was reverted. No tip was sent.");
+    } catch (error) {
+      if (!(error instanceof Error) || !error.message.includes("still pending")) {
+        setMessage(error instanceof Error ? error.message : "Tip status is temporarily unavailable.");
+      }
+    }
+  }
+
+  async function cancelReservation() {
+    if (inFlight.current || !tip?.reservation_id || tip.operation_id) return;
+    inFlight.current = true;
+    setActivity("check");
+    setMessage("");
+    try {
+      const headers = await getAuthHeaders();
+      const result = await requestTip(headers, "release", { reservationId: tip.reservation_id });
+      onTipChange(result.tip);
+      if (!result.tip) setMessage("Tip cancelled.");
+    } catch (error) {
+      setMessage(error instanceof Error ? error.message : "Tip status is temporarily unavailable.");
+    } finally {
+      inFlight.current = false;
+      setActivity(null);
+    }
   }
 
   async function send(event: FormEvent<HTMLFormElement>) {
@@ -117,11 +149,13 @@ export function CommentTipDialog({
           uo: buildCommentTipTransfer(reservation.recipient, getCommentTipAmount(reservation.cents)),
         });
       } catch (error) {
-        const userRejected = error instanceof UserRejectedRequestError ||
-          (error instanceof BaseError && error.walk((cause) => cause instanceof UserRejectedRequestError) instanceof UserRejectedRequestError);
-        const result = await requestTip(headers, "release", { reservationId: reservation.reservation_id });
-        onTipChange(result.tip);
-        setMessage(userRejected ? "The wallet declined the tip." : "The wallet didn’t confirm submission. Check wallet activity before trying again.");
+        if (isUserRejection(error)) {
+          const result = await requestTip(headers, "release", { reservationId: reservation.reservation_id });
+          onTipChange(result.tip);
+          setMessage("The wallet declined the tip.");
+        } else {
+          setMessage("The wallet didn’t confirm submission. Check wallet activity before trying again.");
+        }
         return;
       }
       const submitted = { ...reservation, operation_id: operation.hash };
@@ -209,9 +243,16 @@ export function CommentTipDialog({
                 {locked ? "Close" : "Cancel"}
               </Button>
               {locked ? (
-                <Button type="button" disabled={busy || !samePayer || !onBase} onClick={checkStatus}>
-                  {activity === "send" && !tip?.operation_id ? "Waiting for wallet…" : busy ? "Checking tip…" : "Check status"}
-                </Button>
+                <>
+                  {!tip?.operation_id && (
+                    <Button type="button" variant="outline" disabled={busy || !samePayer} onClick={cancelReservation}>
+                      Cancel tip
+                    </Button>
+                  )}
+                  <Button type="button" disabled={busy || !samePayer || !onBase} onClick={checkStatus}>
+                    {activity === "send" && !tip?.operation_id ? "Waiting for wallet…" : busy ? "Checking tip…" : "Check status"}
+                  </Button>
+                </>
               ) : (
                 <Button type="submit" disabled={busy || !recipient || !onBase || !samePayer}>
                   {busy ? "Preparing tip…" : `Send ${displayAmount} USDC`}

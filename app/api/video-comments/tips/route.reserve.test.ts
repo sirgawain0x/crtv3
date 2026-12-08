@@ -81,7 +81,7 @@ describe("tip reservation lifecycle", () => {
     const stale = pendingTip({ comment_id: 2, reservation_id: staleId });
     const inserted = pendingTip({ comment_id: 1, reservation_id: createCommentTipReservationId(now) });
     const deleteChain = chainMock();
-    deleteChain.is.mockResolvedValue({});
+    deleteChain.is.mockReturnValueOnce(deleteChain).mockResolvedValueOnce({});
     const remove = vi.fn(() => deleteChain);
     const insert = vi.fn(() => ({
       select: vi.fn(() => ({
@@ -182,27 +182,58 @@ describe("tip reservation lifecycle", () => {
     expect(insert).not.toHaveBeenCalled();
   });
 
-  it("releases on send failure via release and blocks releasing another owner’s reservation", async () => {
-    const reservationId = createCommentTipReservationId(now);
-    const tip = pendingTip({ comment_id: 1, reservation_id: reservationId });
+  it("only deletes unsubmitted rows during TTL reclaim", async () => {
+    const staleId = createCommentTipReservationId(now - COMMENT_TIP_PENDING_TTL_MS - 60_000);
+    const stale = pendingTip({ comment_id: 2, reservation_id: staleId });
     const deleteChain = chainMock();
-    deleteChain.is.mockResolvedValue({});
+    deleteChain.is.mockReturnValueOnce(deleteChain).mockResolvedValueOnce({});
     const remove = vi.fn(() => deleteChain);
-    const findSelect = chainMock();
-    findSelect.maybeSingle = vi.fn()
-      .mockResolvedValueOnce({ data: tip, error: null })
-      .mockResolvedValueOnce({ data: null, error: null })
+    const inserted = pendingTip({ comment_id: 1, reservation_id: createCommentTipReservationId(now) });
+    const insert = vi.fn(() => ({
+      select: vi.fn(() => ({
+        single: vi.fn().mockResolvedValue({ data: inserted, error: null }),
+      })),
+    }));
+    const videoComments = {
+      select: vi.fn().mockReturnThis(),
+      eq: vi.fn().mockReturnThis(),
+      maybeSingle: vi.fn().mockResolvedValue({ data: comment, error: null }),
+    };
+    const tipForComment = chainMock();
+    tipForComment.maybeSingle = vi.fn().mockResolvedValue({ data: null, error: null });
+    const tipForRecipient = chainMock();
+    tipForRecipient.maybeSingle = vi.fn()
+      .mockResolvedValueOnce({ data: stale, error: null })
       .mockResolvedValueOnce({ data: null, error: null });
+    let tipQuery = 0;
+    mocks.from.mockImplementation((table: string) => {
+      if (table === "video_comments") return videoComments;
+      return {
+        select: vi.fn(() => {
+          tipQuery += 1;
+          return tipQuery === 1 ? tipForComment : tipForRecipient;
+        }),
+        insert,
+        delete: remove,
+      };
+    });
+
+    await reserveRequest();
+    expect(deleteChain.is).toHaveBeenCalledWith("operation_id", null);
+  });
+
+  it("refuses release when a calls ID is already stored", async () => {
+    const reservationId = createCommentTipReservationId(now);
+    const tip = pendingTip({
+      comment_id: 1, reservation_id: reservationId, operation_id: `0x${"aa".repeat(32)}`,
+    });
+    const findSelect = chainMock();
+    findSelect.maybeSingle = vi.fn().mockResolvedValue({ data: tip, error: null });
+    const remove = vi.fn();
     mocks.from.mockReturnValue({ select: () => findSelect, delete: remove });
 
-    const release = await releaseRequest(reservationId);
-    expect(release.status).toBe(200);
-    expect(remove).toHaveBeenCalled();
-
-    remove.mockClear();
-    mocks.getOwner.mockResolvedValue("did:privy:other");
-    const denied = await releaseRequest(reservationId);
-    expect(denied.status).toBe(409);
+    const response = await releaseRequest(reservationId);
+    expect(response.status).toBe(409);
     expect(remove).not.toHaveBeenCalled();
   });
 });
