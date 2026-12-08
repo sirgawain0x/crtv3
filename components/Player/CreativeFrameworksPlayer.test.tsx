@@ -34,7 +34,7 @@ vi.mock('@livepeer-frameworks/player-react', () => {
   return { Player };
 });
 
-import { CreativeFrameworksPlayer } from './CreativeFrameworksPlayer';
+import { CreativeFrameworksPlayer, shouldRetryFrameworksHls } from './CreativeFrameworksPlayer';
 
 let root: Root;
 let container: HTMLDivElement;
@@ -54,6 +54,20 @@ afterEach(async () => {
   container.remove();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
+});
+
+describe('shouldRetryFrameworksHls', () => {
+  const retryConfig = { maxNumRetry: 3 };
+
+  it('retries status 0 and missing-status transport errors up to the retry budget, then stops', () => {
+    expect(shouldRetryFrameworksHls(retryConfig, 0, false, { code: 0 })).toBe(true);
+    expect(shouldRetryFrameworksHls(retryConfig, 2, false, { code: 0 })).toBe(true);
+    expect(shouldRetryFrameworksHls(retryConfig, 3, false, { code: 0 })).toBe(false);
+
+    expect(shouldRetryFrameworksHls(retryConfig, 0, false, undefined)).toBe(true);
+    expect(shouldRetryFrameworksHls(retryConfig, 2, false, {})).toBe(true);
+    expect(shouldRetryFrameworksHls(retryConfig, 3, false, {})).toBe(false);
+  });
 });
 
 describe('CreativeFrameworksPlayer POC wrapper', () => {

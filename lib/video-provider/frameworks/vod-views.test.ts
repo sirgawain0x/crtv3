@@ -16,21 +16,30 @@ const {
   streamsResult: vi.fn(),
 }));
 
+function tableLookupChain(handler: (playbackId: string) => Promise<unknown>) {
+  return {
+    select: () => ({
+      eq: (_col: string, playbackId: string) => ({
+        order: () => ({
+          maybeSingle: () => handler(playbackId),
+        }),
+        eq: () => ({
+          order: () => ({
+            maybeSingle: () => handler(playbackId),
+          }),
+        }),
+      }),
+    }),
+  };
+}
+
 vi.mock('@/lib/sdk/supabase/service', () => ({
   createServiceClient: () => ({
     from: (table: string) => {
-      const chain = (handler: () => Promise<unknown>) => ({
-        select: () => ({
-          in: () => ({
-            eq: () => ({ limit: () => ({ maybeSingle: handler }) }),
-            limit: () => ({ maybeSingle: handler }),
-          }),
-        }),
-      });
-      if (table === 'video_assets') return chain(videoAssetsResult);
-      if (table === 'frameworks_vod_access') return chain(vodAccessResult);
-      if (table === 'frameworks_asset_imports') return chain(importsResult);
-      if (table === 'streams') return chain(streamsResult);
+      if (table === 'video_assets') return tableLookupChain(videoAssetsResult);
+      if (table === 'frameworks_vod_access') return tableLookupChain(vodAccessResult);
+      if (table === 'frameworks_asset_imports') return tableLookupChain(importsResult);
+      if (table === 'streams') return tableLookupChain(streamsResult);
       throw new Error(`Unexpected table ${table}`);
     },
   }),
@@ -208,6 +217,73 @@ describe('FrameWorks VOD and stream views fetcher', () => {
     graphqlRequest.mockRejectedValue(new Error('permission denied'));
 
     const res = await fetchFrameworksViewMetrics('pb-err');
+    expect(res).toEqual({ ok: false, reason: 'upstream_error' });
+  });
+
+  it('returns upstream_error (FRAMEWORKS_VIEWS_UNAVAILABLE) when video_assets lookup fails', async () => {
+    videoAssetsResult.mockResolvedValue({
+      data: null,
+      error: { message: 'connection timeout' },
+    });
+
+    const res = await fetchFrameworksViewMetrics('pb-db-err');
+    expect(res).toEqual({ ok: false, reason: 'upstream_error' });
+    expect(graphqlRequest).not.toHaveBeenCalled();
+  });
+
+  it('returns upstream_error (FRAMEWORKS_VIEWS_UNAVAILABLE) when streams lookup fails', async () => {
+    videoAssetsResult.mockResolvedValue({ data: null, error: null });
+    vodAccessResult.mockResolvedValue({ data: null, error: null });
+    importsResult.mockResolvedValue({ data: null, error: null });
+    streamsResult.mockResolvedValue({
+      data: null,
+      error: { message: 'streams read failed' },
+    });
+
+    const res = await fetchFrameworksViewMetrics('live-pb-err');
+    expect(res).toEqual({ ok: false, reason: 'upstream_error' });
+    expect(graphqlRequest).not.toHaveBeenCalled();
+  });
+
+  it('prefers the canonical playback id when both canonical and legacy rows exist', async () => {
+    resolveAlias.mockResolvedValue('canonical-pb');
+    videoAssetsResult.mockImplementation(async (playbackId: string) => {
+      if (playbackId === 'canonical-pb') {
+        return { data: { asset_id: 'artifact-canonical' }, error: null };
+      }
+      if (playbackId === 'legacy-pb') {
+        return { data: { asset_id: 'artifact-legacy' }, error: null };
+      }
+      return { data: null, error: null };
+    });
+    graphqlRequest.mockResolvedValue({
+      analytics: {
+        health: {
+          vodRetention: { totalSessions: 3 },
+          sessionQoeSummary: { sessionCount: 3, playedHours: 0 },
+        },
+      },
+    });
+
+    const res = await fetchFrameworksViewMetrics('legacy-pb');
+    expect(res.ok).toBe(true);
+    expect(graphqlRequest).toHaveBeenCalledWith(
+      expect.any(String),
+      expect.objectContaining({ artifactHash: 'artifact-canonical' }),
+    );
+    expect(videoAssetsResult).toHaveBeenCalledWith('canonical-pb');
+    expect(videoAssetsResult).not.toHaveBeenCalledWith('legacy-pb');
+  });
+
+  it('does not retry without timeRange on rate-limit errors', async () => {
+    videoAssetsResult.mockResolvedValue({
+      data: { asset_id: 'artifact-hash-1' },
+      error: null,
+    });
+    graphqlRequest.mockRejectedValueOnce(new Error('rate limit exceeded, try again later'));
+
+    const res = await fetchFrameworksViewMetrics('pb-rate');
+    expect(graphqlRequest).toHaveBeenCalledTimes(1);
     expect(res).toEqual({ ok: false, reason: 'upstream_error' });
   });
 });

@@ -99,9 +99,24 @@ type StreamViewsQueryData = {
   } | null;
 };
 
+class FrameworksViewsLookupError extends Error {
+  readonly name = 'FrameworksViewsLookupError';
+}
+
 function isTimeRangeConstraintError(error: unknown): boolean {
   const message = error instanceof Error ? error.message : String(error ?? '');
-  return /\b(range|timeRange|window|limit)\b/i.test(message);
+  const lower = message.toLowerCase();
+  if (/\brate\s*limit\b/.test(lower)) return false;
+  if (/\blimit exceeded\b/.test(lower) && !/\btimerange\b/.test(lower) && !/\btime\s*range\b/.test(lower)) {
+    return false;
+  }
+  return (
+    /\btimerange\b/.test(lower) ||
+    /\btime\s*range\b/.test(lower) ||
+    /\btime\s*window\b/.test(lower) ||
+    /\b(range|window)\s+exceeds?\b/.test(lower) ||
+    /\bexceeds?\s+(the\s+)?(maximum\s+)?(allowed\s+)?(time\s+)?(range|window)\b/.test(lower)
+  );
 }
 
 function toNonNegativeInt(value: unknown): number {
@@ -137,65 +152,77 @@ async function graphqlWithTimeRangeFallback<T>(
   }
 }
 
+function logAndThrowLookupError(
+  source: string,
+  error: { message: string },
+): never {
+  serverLogger.warn(`[frameworks views] ${source} lookup failed`, {
+    message: error.message,
+  });
+  throw new FrameworksViewsLookupError(error.message);
+}
+
 async function resolveVodArtifactHash(
   candidates: string[],
 ): Promise<string | null> {
   const supabase = createServiceClient();
 
-  const { data: videoAsset, error: videoError } = await supabase
-    .from('video_assets')
-    .select('asset_id')
-    .in('playback_id', candidates)
-    .limit(1)
-    .maybeSingle();
+  for (const playbackId of candidates) {
+    const { data: videoAsset, error: videoError } = await supabase
+      .from('video_assets')
+      .select('asset_id')
+      .eq('playback_id', playbackId)
+      .order('playback_id', { ascending: true })
+      .maybeSingle();
 
-  if (videoError) {
-    serverLogger.warn('[frameworks views] video_assets lookup failed', {
-      message: videoError.message,
-    });
-  } else if (
-    typeof videoAsset?.asset_id === 'string' &&
-    videoAsset.asset_id.trim()
-  ) {
-    return videoAsset.asset_id.trim();
+    if (videoError) {
+      logAndThrowLookupError('video_assets', videoError);
+    }
+    if (
+      typeof videoAsset?.asset_id === 'string' &&
+      videoAsset.asset_id.trim()
+    ) {
+      return videoAsset.asset_id.trim();
+    }
   }
 
-  const { data: vodAccess, error: vodAccessError } = await supabase
-    .from('frameworks_vod_access')
-    .select('asset_id')
-    .in('playback_id', candidates)
-    .limit(1)
-    .maybeSingle();
+  for (const playbackId of candidates) {
+    const { data: vodAccess, error: vodAccessError } = await supabase
+      .from('frameworks_vod_access')
+      .select('asset_id')
+      .eq('playback_id', playbackId)
+      .order('playback_id', { ascending: true })
+      .maybeSingle();
 
-  if (vodAccessError) {
-    serverLogger.warn('[frameworks views] frameworks_vod_access lookup failed', {
-      message: vodAccessError.message,
-    });
-  } else if (
-    typeof vodAccess?.asset_id === 'string' &&
-    vodAccess.asset_id.trim()
-  ) {
-    return vodAccess.asset_id.trim();
+    if (vodAccessError) {
+      logAndThrowLookupError('frameworks_vod_access', vodAccessError);
+    }
+    if (
+      typeof vodAccess?.asset_id === 'string' &&
+      vodAccess.asset_id.trim()
+    ) {
+      return vodAccess.asset_id.trim();
+    }
   }
 
-  const { data: imported, error: importError } = await supabase
-    .from('frameworks_asset_imports')
-    .select('frameworks_asset_id')
-    .in('frameworks_playback_id', candidates)
-    .eq('state', 'ready')
-    .limit(1)
-    .maybeSingle();
+  for (const playbackId of candidates) {
+    const { data: imported, error: importError } = await supabase
+      .from('frameworks_asset_imports')
+      .select('frameworks_asset_id')
+      .eq('frameworks_playback_id', playbackId)
+      .eq('state', 'ready')
+      .order('frameworks_playback_id', { ascending: true })
+      .maybeSingle();
 
-  if (importError) {
-    serverLogger.warn(
-      '[frameworks views] frameworks_asset_imports lookup failed',
-      { message: importError.message },
-    );
-  } else if (
-    typeof imported?.frameworks_asset_id === 'string' &&
-    imported.frameworks_asset_id.trim()
-  ) {
-    return imported.frameworks_asset_id.trim();
+    if (importError) {
+      logAndThrowLookupError('frameworks_asset_imports', importError);
+    }
+    if (
+      typeof imported?.frameworks_asset_id === 'string' &&
+      imported.frameworks_asset_id.trim()
+    ) {
+      return imported.frameworks_asset_id.trim();
+    }
   }
 
   return null;
@@ -203,23 +230,25 @@ async function resolveVodArtifactHash(
 
 async function resolveStreamId(candidates: string[]): Promise<string | null> {
   const supabase = createServiceClient();
-  const { data, error } = await supabase
-    .from('streams')
-    .select('stream_id')
-    .in('playback_id', candidates)
-    .limit(1)
-    .maybeSingle();
 
-  if (error) {
-    serverLogger.warn('[frameworks views] streams lookup failed', {
-      message: error.message,
-    });
-    return null;
+  for (const playbackId of candidates) {
+    const { data, error } = await supabase
+      .from('streams')
+      .select('stream_id')
+      .eq('playback_id', playbackId)
+      .order('playback_id', { ascending: true })
+      .maybeSingle();
+
+    if (error) {
+      logAndThrowLookupError('streams', error);
+    }
+
+    if (typeof data?.stream_id === 'string' && data.stream_id.trim()) {
+      return data.stream_id.trim();
+    }
   }
 
-  return typeof data?.stream_id === 'string' && data.stream_id.trim()
-    ? data.stream_id.trim()
-    : null;
+  return null;
 }
 
 export async function fetchFrameworksViewMetrics(
@@ -316,6 +345,9 @@ export async function fetchFrameworksViewMetrics(
   } catch (error) {
     if (error instanceof VideoProviderNotConfiguredError) {
       return { ok: false, reason: 'not_configured', status: 503 };
+    }
+    if (error instanceof FrameworksViewsLookupError) {
+      return { ok: false, reason: 'upstream_error' };
     }
     serverLogger.warn('[frameworks views] GraphQL analytics query failed', {
       message: error instanceof Error ? error.message : String(error),

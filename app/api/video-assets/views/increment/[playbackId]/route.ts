@@ -38,20 +38,25 @@ export async function POST(
     }
 
     if (newViews == null && resolveVideoProviderId() === "frameworks") {
+      let canonical = playbackId;
       try {
-        const canonical = await resolveFrameworksPlaybackAlias(playbackId);
-        if (canonical && canonical !== playbackId) {
-          targetPlaybackId = canonical;
-          const retryResult = await supabase.rpc("increment_video_views", {
-            p_playback_id: targetPlaybackId,
-          });
-          if (retryResult.error) {
-            throw retryResult.error;
-          }
-          newViews = retryResult.data;
-        }
+        canonical = await resolveFrameworksPlaybackAlias(playbackId);
       } catch (aliasError) {
-        serverLogger.warn("Failed to resolve FrameWorks playback alias for view increment:", aliasError);
+        serverLogger.warn(
+          "Failed to resolve FrameWorks playback alias for view increment:",
+          aliasError,
+        );
+      }
+
+      if (canonical && canonical !== playbackId) {
+        targetPlaybackId = canonical;
+        const retryResult = await supabase.rpc("increment_video_views", {
+          p_playback_id: targetPlaybackId,
+        });
+        if (retryResult.error) {
+          throw retryResult.error;
+        }
+        newViews = retryResult.data;
       }
     }
 

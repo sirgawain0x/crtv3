@@ -40,7 +40,7 @@ export type CreativeFrameworksPlayerProps = {
 
 const ERROR_STATES = new Set<PlayerState>(["gateway_error", "no_endpoint", "error"]);
 
-function shouldRetryFrameworksHls(
+export function shouldRetryFrameworksHls(
   retryConfig: { maxNumRetry: number } | null | undefined,
   retryCount: number,
   isTimeout: boolean,
@@ -51,7 +51,8 @@ function shouldRetryFrameworksHls(
   if (typeof status === "number" && status >= 400 && status < 500) return false;
   if (isTimeout) return true;
   if (typeof status === "number" && status >= 500 && status < 600) return true;
-  if (status === 0 && typeof navigator !== "undefined" && navigator.onLine === false) return true;
+  if (status === 0) return true;
+  if (status === undefined) return true;
   return false;
 }
 
