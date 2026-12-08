@@ -1,7 +1,7 @@
 /** @vitest-environment jsdom */
 import React, { act, StrictMode } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
-import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { VideoProvider } from '@/context/VideoContext';
 
 vi.mock('./CreativeBrandOverlay', () => ({ CreativeBrandOverlay: () => null }));
@@ -11,6 +11,13 @@ vi.mock('@livepeer/react/assets', () => ({
   MuteIcon: () => null,
   UnmuteIcon: () => null,
 }));
+
+const useStoreMock = vi.fn(
+  (_store: unknown,
+  selector: (state: { error: { type: string } | null }) => unknown) =>
+    selector({ error: { type: 'playback' } }),
+);
+
 vi.mock('@livepeer/react/player', () => {
   const Box = ({ children, className }: { children?: React.ReactNode; className?: string }) => (
     <div className={className}>{children}</div>
@@ -18,9 +25,9 @@ vi.mock('@livepeer/react/player', () => {
   return {
     useMediaContext: () => ({ store: {} }),
     useStore: (
-      _store: unknown,
+      store: unknown,
       selector: (state: { error: { type: string } | null }) => unknown,
-    ) => selector({ error: { type: 'playback' } }),
+    ) => useStoreMock(store, selector),
     Root: ({ children }: { children?: React.ReactNode }) => (
       <div data-player-root>{children}</div>
     ),
@@ -36,8 +43,16 @@ vi.mock('@livepeer/react/player', () => {
         Mute
       </button>
     ),
-    LoadingIndicator: ({ children, className }: { children?: React.ReactNode; className?: string }) => (
-      <div className={className} data-loading-indicator>
+    LoadingIndicator: ({
+      children,
+      className,
+      style,
+    }: {
+      children?: React.ReactNode;
+      className?: string;
+      style?: React.CSSProperties;
+    }) => (
+      <div className={className} style={style} data-loading-indicator>
         {children}
       </div>
     ),
@@ -61,10 +76,19 @@ import { HeroPlayer } from './HeroPlayer';
 
 let root: Root;
 let container: HTMLDivElement;
+const reloadMock = vi.fn();
 const sources = [{ type: 'hls', src: 'https://example.test/hero.m3u8' }] as const;
 
 beforeEach(() => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+  reloadMock.mockClear();
+  vi.stubGlobal('location', {
+    ...window.location,
+    reload: reloadMock,
+  } as Location);
+  useStoreMock.mockImplementation((_store, selector) =>
+    selector({ error: { type: 'playback' } }),
+  );
   container = document.createElement('div');
   document.body.append(container);
   root = createRoot(container);
@@ -77,13 +101,7 @@ afterEach(async () => {
   vi.unstubAllGlobals();
 });
 
-it('shows the error overlay above controls and handles refresh clicks', async () => {
-  const reload = vi.fn();
-  Object.defineProperty(window, 'location', {
-    configurable: true,
-    value: { ...window.location, reload },
-  });
-
+async function renderHeroPlayer() {
   await act(async () => {
     root.render(
       <StrictMode>
@@ -93,6 +111,38 @@ it('shows the error overlay above controls and handles refresh clicks', async ()
       </StrictMode>,
     );
   });
+}
+
+function getLoader() {
+  return container.querySelector('[data-loading-indicator]');
+}
+
+describe('HeroPlayer loading indicator', () => {
+  it('hides the loader in the error state without inline display:flex', async () => {
+    await renderHeroPlayer();
+
+    const loader = getLoader();
+    expect(loader).not.toBeNull();
+    expect(loader?.className).toContain('hidden');
+    expect(loader?.className).not.toMatch(/\bflex\b/);
+    expect(loader?.getAttribute('style')).toBeNull();
+  });
+
+  it('shows the loader with flex when playback has not errored', async () => {
+    useStoreMock.mockImplementation((_store, selector) => selector({ error: null }));
+
+    await renderHeroPlayer();
+
+    const loader = getLoader();
+    expect(loader).not.toBeNull();
+    expect(loader?.className).toContain('flex');
+    expect(loader?.className).not.toContain('hidden');
+    expect(loader?.getAttribute('style')).toBeNull();
+  });
+});
+
+it('shows the error overlay above controls and handles refresh clicks', async () => {
+  await renderHeroPlayer();
 
   const errorIndicator = container.querySelector('.hero-error-indicator');
   expect(errorIndicator).not.toBeNull();
@@ -107,12 +157,12 @@ it('shows the error overlay above controls and handles refresh clicks', async ()
   );
   expect(refreshButton).toBeDefined();
   await act(async () => refreshButton!.click());
-  expect(reload).toHaveBeenCalledTimes(1);
+  expect(reloadMock).toHaveBeenCalledTimes(1);
 
   const playButton = Array.from(container.querySelectorAll('button')).find(
     (button) => button.textContent === 'Play or pause',
   );
   expect(playButton).toBeDefined();
   await act(async () => playButton!.click());
-  expect(reload).toHaveBeenCalledTimes(1);
+  expect(reloadMock).toHaveBeenCalledTimes(1);
 });
