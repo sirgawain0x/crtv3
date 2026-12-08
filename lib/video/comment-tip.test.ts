@@ -31,11 +31,11 @@ describe("comment tip reservations", () => {
     }, now)).toBe(false);
   });
 
-  it("reclaims legacy v4 reservations only before an operation hash exists", () => {
+  it("never TTL-expires legacy v4 reservations", () => {
     const legacyId = "4eb3e226-f5a1-4eb1-bcf2-039960fd8c54";
     expect(isCommentTipPendingExpired({
       reservation_id: legacyId, tx_hash: null, operation_id: null,
-    })).toBe(true);
+    })).toBe(false);
     expect(isCommentTipPendingExpired({
       reservation_id: legacyId, tx_hash: null, operation_id: "batch-id",
     })).toBe(false);

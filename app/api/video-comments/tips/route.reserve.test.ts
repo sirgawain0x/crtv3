@@ -119,6 +119,39 @@ describe("tip reservation lifecycle", () => {
     expect(await response.json()).toMatchObject({ reserved: true, tip: { comment_id: 1 } });
   });
 
+  it("does not reclaim a legacy v4 pending blocker on reserve", async () => {
+    const legacyId = "4eb3e226-f5a1-4eb1-bcf2-039960fd8c54";
+    const legacy = pendingTip({ comment_id: 2, reservation_id: legacyId });
+    const insert = vi.fn();
+    const remove = vi.fn();
+    const videoComments = {
+      select: vi.fn().mockReturnThis(),
+      eq: vi.fn().mockReturnThis(),
+      maybeSingle: vi.fn().mockResolvedValue({ data: comment, error: null }),
+    };
+    const tipForComment = chainMock();
+    tipForComment.maybeSingle = vi.fn().mockResolvedValue({ data: null, error: null });
+    const tipForRecipient = chainMock();
+    tipForRecipient.maybeSingle = vi.fn().mockResolvedValue({ data: legacy, error: null });
+    let tipQuery = 0;
+    mocks.from.mockImplementation((table: string) => {
+      if (table === "video_comments") return videoComments;
+      return {
+        select: vi.fn(() => {
+          tipQuery += 1;
+          return tipQuery === 1 ? tipForComment : tipForRecipient;
+        }),
+        insert,
+        delete: remove,
+      };
+    });
+
+    const response = await reserveRequest();
+    expect(response.status).toBe(409);
+    expect(insert).not.toHaveBeenCalled();
+    expect(remove).not.toHaveBeenCalled();
+  });
+
   it("keeps a fresh pending row blocking another reserve", async () => {
     const freshId = createCommentTipReservationId(now - 60_000);
     const fresh = pendingTip({ comment_id: 2, reservation_id: freshId });

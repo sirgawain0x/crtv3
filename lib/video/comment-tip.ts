@@ -58,8 +58,8 @@ export function isCommentTipPendingExpired(
   if (createdAt !== null) {
     return nowMs - createdAt > COMMENT_TIP_PENDING_TTL_MS;
   }
-  // Legacy v4 reservations have no embedded time; reclaim only before an op hash is recorded.
-  return true;
+  // Legacy v4 reservations have no embedded time and are never TTL-reclaimed.
+  return false;
 }
 
 export function getCommentTipRecipient(author: string, sender: string | null): Address | null {
