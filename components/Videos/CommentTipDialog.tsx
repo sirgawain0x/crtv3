@@ -264,26 +264,39 @@ export function CommentTipDialog({
     }
   }
 
-  type SyncedPendingTip = {
-    row: CommentTipRecord;
-    serverOperationId: string | null;
-    clientOperationId: string | null;
-  };
+  type SyncPendingTipResult =
+    | { status: "gone" }
+    | { status: "cleared" }
+    | {
+        status: "pending";
+        row: CommentTipRecord;
+        serverOperationId: string | null;
+        clientOperationId: string | null;
+      };
+
+  function localOperationIdForReservation(savedTip: CommentTipRecord): string | null {
+    const localTip = tipRef.current;
+    if (!localTip || localTip.reservation_id !== savedTip.reservation_id) return null;
+    const operationId = localTip.operation_id ?? null;
+    if (!operationId || clearedCallsIdsRef.current.has(operationId)) return null;
+    return operationId;
+  }
 
   async function syncPendingTip(
     headers: AuthHeaders,
     resubmitCallsId?: string | null,
-  ): Promise<SyncedPendingTip | null> {
+  ): Promise<SyncPendingTipResult> {
     let { tip: savedTip } = await requestTip(headers, "status");
     if (!savedTip || savedTip.tx_hash) {
       onTipChange(savedTip);
-      return null;
+      return { status: "gone" };
     }
 
+    const localForReservation = localOperationIdForReservation(savedTip);
     if (
       resubmitCallsId &&
-      !savedTip.operation_id &&
-      !clearedCallsIdsRef.current.has(resubmitCallsId)
+      resubmitCallsId === localForReservation &&
+      !savedTip.operation_id
     ) {
       try {
         await requestTip(headers, "submitted", {
@@ -292,10 +305,7 @@ export function CommentTipDialog({
         });
       } catch (error) {
         if (error instanceof Error && consumeCallsIdCleared(error as TipRequestError, resubmitCallsId)) {
-          const cleared = tipRef.current;
-          return cleared
-            ? { row: cleared, serverOperationId: null, clientOperationId: null }
-            : null;
+          return { status: "cleared" };
         }
         throw error;
       }
@@ -303,27 +313,21 @@ export function CommentTipDialog({
       savedTip = resynced.tip;
       if (!savedTip || savedTip.tx_hash) {
         onTipChange(savedTip);
-        return null;
+        return { status: "gone" };
       }
     }
 
     const serverOperationId = savedTip.operation_id ?? null;
-    const localOperationId = tipRef.current?.operation_id ?? null;
-    const clientOperationId =
-      !serverOperationId &&
-      localOperationId &&
-      !clearedCallsIdsRef.current.has(localOperationId)
-        ? localOperationId
-        : null;
+    const clientOperationId = !serverOperationId ? localOperationIdForReservation(savedTip) : null;
     const uiOperationId = serverOperationId ?? clientOperationId;
     const row = { ...savedTip, operation_id: uiOperationId };
     onTipChange(row);
-    return { row, serverOperationId, clientOperationId };
+    return { status: "pending", row, serverOperationId, clientOperationId };
   }
 
   async function confirmAfterSync(headers: AuthHeaders) {
     let synced = await syncPendingTip(headers);
-    if (!synced) return;
+    if (synced.status === "gone" || synced.status === "cleared") return;
     if (synced.serverOperationId) {
       await confirm(headers, { ...synced.row, operation_id: synced.serverOperationId });
       return;
@@ -338,11 +342,12 @@ export function CommentTipDialog({
       if (consumeCallsIdCleared(tipError, localId)) return;
       if (tipError.message !== commentTipNotRecordedMessage()) throw error;
       synced = await syncPendingTip(headers, localId);
-      if (synced?.serverOperationId) {
+      if (synced.status === "gone" || synced.status === "cleared") return;
+      if (synced.status === "pending" && synced.serverOperationId) {
         await confirm(headers, { ...synced.row, operation_id: synced.serverOperationId });
-      } else {
-        throw error;
+        return;
       }
+      return;
     }
   }
 

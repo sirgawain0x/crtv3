@@ -62,8 +62,14 @@ function pendingTipResponse(message: string, tip: CommentTipRecord | null) {
   return NextResponse.json({ error: message, tip }, { status: 409, headers: noStore });
 }
 
-function retryableTipResponse(tip: CommentTipRecord) {
-  return NextResponse.json({ error: TIP_RETRY_LATER_MESSAGE, tip }, { status: 503, headers: noStore });
+function retryableTipResponse(tip: CommentTipRecord, retryAfterSeconds = 15) {
+  return NextResponse.json(
+    { error: TIP_RETRY_LATER_MESSAGE, tip },
+    {
+      status: 503,
+      headers: { ...noStore, "Retry-After": String(retryAfterSeconds) },
+    },
+  );
 }
 
 function clearedTipResponse(tip: CommentTipRecord | null) {
@@ -160,22 +166,26 @@ export async function POST(request: NextRequest) {
       return Boolean(txHash) &&
         hasCommentTipTransfer(receipt, row.payer, row.recipient, getCommentTipAmount(row.cents));
     };
-    /** EIP-5792 via Alchemy `wallet_getCallsStatus` — 400/500 or 200/600 without matching transfer are terminal for re-submit. */
+    /** EIP-5792 via Alchemy `wallet_getCallsStatus` — refuse terminal batches; fail closed on lookup/unknown. */
     const refusedSubmittedCallsId = async (callsId: string, row: CommentTipRecord) => {
       try {
         const callsStatus = await fetchWalletCallsStatus(callsId);
         const status = callsStatus.status;
-        if (typeof status !== "number" || Number.isNaN(status)) return null;
-        if (!isWalletCallsStatusActionable(status)) return null;
+        if (typeof status !== "number" || Number.isNaN(status)) {
+          return retryableTipResponse(row);
+        }
+        if (isWalletCallsStatusPending(status)) return null;
+        if (!isWalletCallsStatusActionable(status)) return retryableTipResponse(row);
         if (walletCallsStatusRefusesResubmit(status, tipTransferMatches(callsStatus, row))) {
           return clearedTipResponse(await findTip());
         }
+        return null;
       } catch (error) {
         serverLogger.warn("wallet_getCallsStatus check before submitted failed", {
           errorType: error instanceof Error ? error.name : "UnknownError",
         });
+        return retryableTipResponse(row);
       }
-      return null;
     };
     const abandonUnmatchedBatch = async (reservationId: string, callsId: string) => {
       await clearPendingTipOperationId(reservationId, callsId);

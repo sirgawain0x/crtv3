@@ -374,6 +374,79 @@ describe("tip submitted guards", () => {
     expect(body.tip?.operation_id).toBeNull();
     expect(update).not.toHaveBeenCalled();
   });
+
+  it("returns 503 without writing submitted when wallet_getCallsStatus throws", async () => {
+    const record = pendingRecord({ operation_id: null });
+    mocks.fetchCallsStatus.mockRejectedValue(new Error("upstream down"));
+    const update = vi.fn();
+    mocks.from.mockReturnValue({
+      select: () => ({
+        eq: vi.fn().mockReturnThis(),
+        maybeSingle: vi.fn().mockResolvedValue({ data: record }),
+      }),
+      update,
+    });
+    const response = await post({
+      action: "submitted",
+      commentId: 1,
+      reservationId: legacyId,
+      operationId: ALCHEMY_DOCUMENTED_CALLS_ID,
+    });
+    expect(response.status).toBe(503);
+    expect(response.headers.get("Retry-After")).toBe("15");
+    expect(update).not.toHaveBeenCalled();
+  });
+
+  it("returns 503 without writing submitted on an unknown wallet_getCallsStatus code", async () => {
+    const record = pendingRecord({ operation_id: null });
+    mocks.fetchCallsStatus.mockResolvedValue({ id: ALCHEMY_DOCUMENTED_CALLS_ID, status: 410 });
+    const update = vi.fn();
+    mocks.from.mockReturnValue({
+      select: () => ({
+        eq: vi.fn().mockReturnThis(),
+        maybeSingle: vi.fn().mockResolvedValue({ data: record }),
+      }),
+      update,
+    });
+    const response = await post({
+      action: "submitted",
+      commentId: 1,
+      reservationId: legacyId,
+      operationId: ALCHEMY_DOCUMENTED_CALLS_ID,
+    });
+    expect(response.status).toBe(503);
+    expect(update).not.toHaveBeenCalled();
+  });
+
+  it("allows submitted when wallet_getCallsStatus is still pending in the 1xx range", async () => {
+    const record = pendingRecord({ operation_id: null });
+    mocks.fetchCallsStatus.mockResolvedValue({ id: ALCHEMY_DOCUMENTED_CALLS_ID, status: 150 });
+    const afterSubmit = { ...record, operation_id: ALCHEMY_DOCUMENTED_CALLS_ID };
+    const updateChain = chainMock();
+    (updateChain.is as ReturnType<typeof vi.fn>)
+      .mockReturnValueOnce(updateChain)
+      .mockResolvedValueOnce({ error: null });
+    const update = vi.fn(() => updateChain);
+    let tipLookups = 0;
+    mocks.from.mockReturnValue({
+      select: () => ({
+        eq: vi.fn().mockReturnThis(),
+        maybeSingle: vi.fn(() => {
+          tipLookups += 1;
+          return Promise.resolve({ data: tipLookups === 1 ? record : afterSubmit });
+        }),
+      }),
+      update,
+    });
+    const response = await post({
+      action: "submitted",
+      commentId: 1,
+      reservationId: legacyId,
+      operationId: ALCHEMY_DOCUMENTED_CALLS_ID,
+    });
+    expect(response.status).toBe(200);
+    expect(update).toHaveBeenCalled();
+  });
 });
 
 describe("tip release guards", () => {

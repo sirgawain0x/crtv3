@@ -7,6 +7,7 @@ import {
   COMMENT_TIP_CALLS_ID_CLEARED_CODE,
   COMMENT_TIP_STATUS_POLL_MAX_MS,
   COMMENT_TIP_STATUS_POLL_MS,
+  commentTipNotRecordedMessage,
   commentTipStillPendingMessage,
   commentTipUnmatchedBatchMessage,
   type CommentTipRecord,
@@ -444,6 +445,123 @@ describe("Comment tips", () => {
       await act(async () => {
         await vi.advanceTimersByTimeAsync(COMMENT_TIP_STATUS_POLL_MS);
         await vi.runOnlyPendingTimersAsync();
+      });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(COMMENT_TIP_STATUS_POLL_MS);
+        await vi.runOnlyPendingTimersAsync();
+      });
+      expect(submittedCalls).toBe(0);
+      expect(document.body.textContent).toContain("Cancel tip");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("shows the cleared-batch message after resubmit refuses a stale calls ID", async () => {
+    const reservationId = "reservation-id";
+    const staleCallsId = "batch-id";
+    const clearedRow: CommentTipRecord = {
+      comment_id: 1, payer, recipient: author, cents: 3,
+      reservation_id: reservationId, operation_id: null, tx_hash: null,
+    };
+    record = { ...clearedRow, operation_id: null };
+    vi.stubGlobal("fetch", vi.fn(async (_url: string, options?: RequestInit) => {
+      const body = options?.body ? JSON.parse(String(options.body)) : null;
+      const json = (payload: unknown, ok = true, status = 200) => ({
+        ok, status, headers: { get: () => null }, json: async () => payload,
+      });
+      if (body?.action === "status") return json({ tip: record });
+      if (body?.action === "confirm") {
+        return json({ error: commentTipNotRecordedMessage(), tip: record }, false, 409);
+      }
+      if (body?.action === "submitted") {
+        return json({
+          error: commentTipUnmatchedBatchMessage(),
+          tip: clearedRow,
+          code: COMMENT_TIP_CALLS_ID_CLEARED_CODE,
+          cleared: true,
+        }, false, 409);
+      }
+      return json({ tip: record });
+    }));
+    await render(false, {
+      initialTip: {
+        ...clearedRow,
+        operation_id: staleCallsId,
+      },
+      initialStatus: "pending",
+    });
+    await act(async () => button("Check status").click());
+    expect(document.body.textContent).toContain("did not pay this tip");
+    expect(document.body.textContent).not.toContain(commentTipNotRecordedMessage());
+  });
+
+  it("stops cleanly when resubmit sync finds the tip already confirmed", async () => {
+    const reservationId = "reservation-id";
+    const localCallsId = "batch-id";
+    let serverRecord: CommentTipRecord = {
+      comment_id: 1, payer, recipient: author, cents: 3,
+      reservation_id: reservationId, operation_id: null, tx_hash: null,
+    };
+    record = serverRecord;
+    vi.stubGlobal("fetch", vi.fn(async (_url: string, options?: RequestInit) => {
+      const body = options?.body ? JSON.parse(String(options.body)) : null;
+      const json = (payload: unknown, ok = true, status = 200) => ({
+        ok, status, headers: { get: () => null }, json: async () => payload,
+      });
+      if (body?.action === "status") return json({ tip: serverRecord });
+      if (body?.action === "confirm") {
+        return json({ error: commentTipNotRecordedMessage(), tip: serverRecord }, false, 409);
+      }
+      if (body?.action === "submitted") {
+        serverRecord = { ...serverRecord, operation_id: body.operationId, tx_hash: txHash };
+        record = serverRecord;
+        return json({ tip: serverRecord });
+      }
+      return json({ tip: serverRecord });
+    }));
+    await render(false, {
+      initialTip: { ...serverRecord, operation_id: localCallsId },
+      initialStatus: "pending",
+    });
+    await act(async () => button("Check status").click());
+    expect(document.body.textContent).toContain("USDC sent");
+    expect(document.body.textContent).not.toContain(commentTipNotRecordedMessage());
+  });
+
+  it("never submits a calls ID from a different reservation", async () => {
+    vi.useFakeTimers();
+    try {
+      let submittedCalls = 0;
+      const oldReservationId = "00000000-0000-4000-8000-000000000001";
+      const newReservationId = "00000000-0000-4000-8000-000000000002";
+      const serverRecord: CommentTipRecord = {
+        comment_id: 1, payer, recipient: author, cents: 3,
+        reservation_id: newReservationId, operation_id: null, tx_hash: null,
+      };
+      record = serverRecord;
+      vi.stubGlobal("fetch", vi.fn(async (_url: string, options?: RequestInit) => {
+        const body = options?.body ? JSON.parse(String(options.body)) : null;
+        const json = (payload: unknown, ok = true, status = 200) => ({
+          ok, status, headers: { get: () => null }, json: async () => payload,
+        });
+        if (body?.action === "status") return json({ tip: serverRecord });
+        if (body?.action === "submitted") {
+          submittedCalls += 1;
+          return json({ tip: serverRecord });
+        }
+        if (body?.action === "confirm") {
+          return json({ error: commentTipNotRecordedMessage(), tip: serverRecord }, false, 409);
+        }
+        return json({ tip: serverRecord });
+      }));
+      await render(false, {
+        initialTip: {
+          ...serverRecord,
+          reservation_id: oldReservationId,
+          operation_id: "old-batch-id",
+        },
+        initialStatus: "pending",
       });
       await act(async () => {
         await vi.advanceTimersByTimeAsync(COMMENT_TIP_STATUS_POLL_MS);
