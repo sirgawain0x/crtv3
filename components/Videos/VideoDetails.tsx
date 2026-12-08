@@ -31,19 +31,29 @@ import { Asset } from "livepeer/models/components";
 
 import { cn } from "@/lib/utils";
 import {
-  SubtitlesDisplay,
+  TimedSubtitlesDisplay,
   SubtitlesControl,
   SubtitlesProvider,
   SubtitlesLanguageSelect,
   useSubtitles,
 } from "@/components/Player/Subtitles";
-import { getDetailPlaybackSource } from "@/lib/hooks/livepeer/useDetailPlaybackSources";
+import {
+  getDetailPlaybackSource,
+  PlaybackAuthorizationError,
+} from "@/lib/hooks/livepeer/useDetailPlaybackSources";
+import { CreativeFrameworksPlayer } from "@/components/Player/CreativeFrameworksPlayer";
+import {
+  fetchFrameworksPlaybackSession,
+  isFrameworksPlaybackUrl,
+  type FrameworksPlaybackSession,
+} from "@/lib/video-provider/frameworks/playback-session";
 import { useWalletAuth } from '@/lib/auth/useWalletAuth';
 import {
   livepeerViewMetricsQueryKey,
   type LivepeerViewMetrics,
 } from "@/lib/hooks/livepeer/useLivepeerViewMetrics";
 import { generateAccessKey, WebhookContext } from "@/lib/access-key";
+import { isMeTokenGateActive } from "@/lib/utils/metoken-access";
 import { Skeleton } from "../ui/skeleton";
 import { Badge } from "../ui/badge";
 import { useIsVideoAdmin } from "@/hooks/useIsVideoAdmin";
@@ -188,6 +198,12 @@ type VideoDetailsProps = {
   videoTitle?: string;
   /** Creator wallet — shown below the title. */
   creatorAddress?: string | null;
+  /** Server-selected video provider; falls back to playback URL detection when omitted. */
+  videoProvider?: "livepeer" | "frameworks";
+  /** Whether viewing this asset requires a creator MeToken balance. */
+  requiresMeToken?: boolean;
+  /** Minimum MeToken balance required when gated. */
+  meTokenPrice?: number | null;
   /** When set, shows a "Verifiable" badge (Livepeer creator attestation). */
   livepeerAttestationId?: string | null;
   /** Story Protocol: when true and storyIpId is set, shows "Registered as IP" block with View/Purchase CTAs. */
@@ -205,6 +221,9 @@ export default function VideoDetails({
   storedSubtitles,
   videoTitle,
   creatorAddress,
+  videoProvider,
+  requiresMeToken,
+  meTokenPrice,
   livepeerAttestationId,
   storyIpRegistered,
   storyIpId,
@@ -215,19 +234,47 @@ export default function VideoDetails({
   const isVideoAdmin = useIsVideoAdmin();
   const { getAuthHeaders, getCachedAuthHeaders, isReady: walletAuthReady } = useWalletAuth();
   const [playbackSources, setPlaybackSources] = useState<Src[] | null>(null);
+  const [frameworksSession, setFrameworksSession] =
+    useState<FrameworksPlaybackSession | null>(null);
   const [sourcesLoading, setSourcesLoading] = useState(true);
   const [sourcesError, setSourcesError] = useState<string | null>(null);
+  const [authRequired, setAuthRequired] = useState(false);
+  const [currentTime, setCurrentTime] = useState(0);
   const [conditionalProps, setConditionalProps] = useState<any>({});
   const [dbStatus, setDbStatus] = useState<"draft" | "published" | "minted" | "archived" | null>(null);
   const [thumbnailUrl, setThumbnailUrl] = useState<string | null>(null);
 
   const containerRef = useRef<HTMLDivElement>(null);
+  const playbackRequestRef = useRef<AbortController | null>(null);
+  const incrementedPlaybackIdsRef = useRef<Set<string>>(new Set());
+  const incrementingRef = useRef(false);
   const queryClient = useQueryClient();
 
   const user = useUser();
   const account = useMemo(() => userToAccount(user), [user]);
   const { openAuthModal } = useAuthModal();
   const isConnected = !!user;
+  const isConnectedRef = useRef(isConnected);
+  const userAddressRef = useRef(user?.address);
+  const getAuthHeadersRef = useRef(getAuthHeaders);
+  const getCachedAuthHeadersRef = useRef(getCachedAuthHeaders);
+
+  isConnectedRef.current = isConnected;
+  userAddressRef.current = user?.address;
+  getAuthHeadersRef.current = getAuthHeaders;
+  getCachedAuthHeadersRef.current = getCachedAuthHeaders;
+  const useFrameworksPlayer =
+    videoProvider === "frameworks" ||
+    (!videoProvider && isFrameworksPlaybackUrl(asset?.playbackUrl));
+  const isTokenGated = isMeTokenGateActive(requiresMeToken, meTokenPrice);
+  const gatedWalletKey = isTokenGated
+    ? isConnected
+      ? user?.address ?? "connected"
+      : "disconnected"
+    : "public";
+  const hasStoredSubtitles = Boolean(
+    storedSubtitles && Object.keys(storedSubtitles).length > 0,
+  );
 
   const { annotations: shoppableAnnotations, campaignId: shoppableCampaignId } =
     useShoppableAnnotations(asset?.playbackId);
@@ -250,16 +297,15 @@ export default function VideoDetails({
     return map;
   }, [shoppableAnnotations]);
 
-  const handleShoppableTimeUpdate = useCallback(
-    (e: React.SyntheticEvent<HTMLVideoElement>) => {
+  const updateActiveShoppableForTime = useCallback(
+    (timeSeconds: number) => {
       if (!shoppableAnnotations.length || !shoppableCampaignId) return;
       const now = performance.now();
       if (now - shoppableTickRef.current < 250) return;
       shoppableTickRef.current = now;
-      const currentTime = e.currentTarget.currentTime;
-      const candidates = shoppableMap.get(Math.floor(currentTime)) || [];
+      const candidates = shoppableMap.get(Math.floor(timeSeconds)) || [];
       const nextActive = candidates.filter(
-        (a) => currentTime >= a.startTime && currentTime <= a.endTime
+        (a) => timeSeconds >= a.startTime && timeSeconds <= a.endTime
       );
       const nextIds = new Set(nextActive.map((a) => a.id));
       const currentIds = activeShoppableIdsRef.current;
@@ -274,26 +320,48 @@ export default function VideoDetails({
     [shoppableAnnotations, shoppableCampaignId, shoppableMap]
   );
 
-  useEffect(() => {
-    // Player (and containerRef) only mount when wallet is connected
-    if (!isConnected || !asset?.playbackId || !playbackSources?.length) return;
+  const handleShoppableTimeUpdate = useCallback(
+    (e: React.SyntheticEvent<HTMLVideoElement>) => {
+      updateActiveShoppableForTime(e.currentTarget.currentTime);
+    },
+    [updateActiveShoppableForTime]
+  );
 
-    let cancelled = false;
-    let incrementing = false;
-    let incremented = false;
-    let attachedVideo: HTMLVideoElement | null = null;
-    let observer: MutationObserver | null = null;
-    let rafId = 0;
-    let rafAttempts = 0;
-    const MAX_RAF_ATTEMPTS = 120; // ~2s at 60fps, then stop
+  const handleFrameworksTimeUpdate = useCallback(
+    (timeSeconds: number) => {
+      updateActiveShoppableForTime(timeSeconds);
+      if (hasStoredSubtitles) {
+        setCurrentTime(timeSeconds);
+      }
+    },
+    [updateActiveShoppableForTime, hasStoredSubtitles]
+  );
 
-    const handlePlay = async () => {
-      if (incremented || incrementing || !asset.playbackId) return;
-      incrementing = true;
+  const incrementViewCount = useCallback(
+    async (targetPlaybackId: string, secondaryPlaybackId?: string) => {
+      const requestedId = targetPlaybackId?.trim();
+      const assetPlaybackId = asset?.playbackId?.trim();
+      const aliasId = secondaryPlaybackId?.trim();
+      const trackingIds = Array.from(
+        new Set(
+          [requestedId, assetPlaybackId, aliasId].filter((id): id is string =>
+            Boolean(id),
+          ),
+        ),
+      );
+      if (
+        !requestedId ||
+        trackingIds.some((id) => incrementedPlaybackIdsRef.current.has(id)) ||
+        incrementingRef.current
+      ) {
+        return;
+      }
+
+      incrementingRef.current = true;
 
       try {
         const response = await fetch(
-          `/api/video-assets/views/increment/${encodeURIComponent(asset.playbackId)}`,
+          `/api/video-assets/views/increment/${encodeURIComponent(requestedId)}`,
           { method: "POST" },
         );
         let payload: { viewCount?: unknown; code?: unknown } | null = null;
@@ -308,21 +376,23 @@ export default function VideoDetails({
 
         // DB mutates before the response — treat any 2xx as consumed so we don't double-count
         if (response.ok) {
-          incremented = true;
+          for (const id of trackingIds) {
+            incrementedPlaybackIdsRef.current.add(id);
+          }
           const viewCount = Number(payload?.viewCount);
           if (Number.isFinite(viewCount) && viewCount > 0) {
-            // Keep optimistic DB count for this session; do not invalidate Livepeer
-            // metrics (refetch often returns a stale lower total and wipes the bump).
-            queryClient.setQueryData<LivepeerViewMetrics>(
-              livepeerViewMetricsQueryKey(asset.playbackId),
-              (prev) => ({
-                playbackId: asset.playbackId!,
-                viewCount,
-                playtimeMins: prev?.playtimeMins ?? 0,
-                legacyViewCount: prev?.legacyViewCount ?? 0,
-                totalViews: Math.max(viewCount, prev?.totalViews ?? 0),
-              }),
-            );
+            for (const keyPlaybackId of trackingIds) {
+              queryClient.setQueryData<LivepeerViewMetrics>(
+                livepeerViewMetricsQueryKey(keyPlaybackId),
+                (prev) => ({
+                  playbackId: keyPlaybackId,
+                  viewCount,
+                  playtimeMins: prev?.playtimeMins ?? 0,
+                  legacyViewCount: prev?.legacyViewCount ?? 0,
+                  totalViews: Math.max(viewCount, prev?.totalViews ?? 0),
+                }),
+              );
+            }
           }
         } else {
           console.warn("Failed to increment views:", {
@@ -333,8 +403,25 @@ export default function VideoDetails({
       } catch (err) {
         console.error("Failed to increment views:", err);
       } finally {
-        incrementing = false;
+        incrementingRef.current = false;
       }
+    },
+    [asset?.playbackId, queryClient],
+  );
+
+  useEffect(() => {
+    if (useFrameworksPlayer || !asset?.playbackId || !playbackSources?.length) return;
+
+    let cancelled = false;
+    let attachedVideo: HTMLVideoElement | null = null;
+    let observer: MutationObserver | null = null;
+    let rafId = 0;
+    let rafAttempts = 0;
+    const MAX_RAF_ATTEMPTS = 120; // ~2s at 60fps, then stop
+    const legacyPlaybackId = asset.playbackId;
+
+    const handlePlay = () => {
+      void incrementViewCount(legacyPlaybackId);
     };
 
     const attach = (video: HTMLVideoElement) => {
@@ -378,37 +465,119 @@ export default function VideoDetails({
         attachedVideo.removeEventListener("play", handlePlay);
       }
     };
-  }, [isConnected, asset?.playbackId, playbackSources, queryClient]);
+  }, [useFrameworksPlayer, asset?.playbackId, playbackSources, incrementViewCount]);
 
   const loadPlaybackSources = useCallback(async (verifyWallet = false) => {
+    playbackRequestRef.current?.abort();
+    const controller = new AbortController();
+    playbackRequestRef.current = controller;
+
     if (!asset?.playbackId) {
       setSourcesLoading(false);
       setSourcesError("No playback ID available.");
+      setAuthRequired(false);
       setPlaybackSources(null);
+      setFrameworksSession(null);
       return;
     }
 
     setSourcesLoading(true);
     setSourcesError(null);
+    setAuthRequired(false);
     setPlaybackSources(null);
+    setFrameworksSession(null);
 
     try {
-      const authHeaders = verifyWallet ? await getAuthHeaders() : getCachedAuthHeaders();
-      const sources = await getDetailPlaybackSource(asset.playbackId, { authHeaders: authHeaders ?? undefined,
-        companionAddress: user?.address });
-      if (!sources?.length) {
-        setSourcesError("Unable to load playback sources.");
-        setPlaybackSources(null);
+      const authHeaders = verifyWallet
+        ? await getAuthHeadersRef.current()
+        : isConnectedRef.current
+          ? getCachedAuthHeadersRef.current()
+          : null;
+      if (controller.signal.aborted) return;
+
+      if (useFrameworksPlayer) {
+        const session = await fetchFrameworksPlaybackSession(asset.playbackId, {
+          signal: controller.signal,
+          authHeaders: authHeaders ?? undefined,
+          companionAddress: userAddressRef.current,
+        });
+        if (!controller.signal.aborted) {
+          setFrameworksSession(session);
+        }
       } else {
-        setPlaybackSources(sources);
+        const sources = await getDetailPlaybackSource(asset.playbackId, {
+          signal: controller.signal,
+          authHeaders: authHeaders ?? undefined,
+          companionAddress: userAddressRef.current,
+        });
+        if (controller.signal.aborted) return;
+        if (!sources?.length) {
+          setSourcesError("Unable to load playback sources.");
+          setPlaybackSources(null);
+        } else {
+          setPlaybackSources(sources);
+        }
       }
-    } catch {
-      setSourcesError("Unable to load playback sources.");
+    } catch (err) {
+      if (controller.signal.aborted) return;
+      if (err instanceof DOMException && err.name === "AbortError") return;
+
+      if (err instanceof PlaybackAuthorizationError) {
+        setAuthRequired(true);
+        setSourcesError(
+          err.status === 401
+            ? "Wallet verification is required to watch this video."
+            : "You do not have permission to view this video. Verify your wallet access to continue.",
+        );
+      } else {
+        setAuthRequired(false);
+        setSourcesError(
+          useFrameworksPlayer
+            ? "Unable to load playback session."
+            : "Unable to load playback sources.",
+        );
+      }
       setPlaybackSources(null);
+      setFrameworksSession(null);
     } finally {
-      setSourcesLoading(false);
+      if (!controller.signal.aborted) {
+        setSourcesLoading(false);
+      }
     }
-  }, [asset?.playbackId, getAuthHeaders, getCachedAuthHeaders, user?.address]);
+  }, [asset?.playbackId, useFrameworksPlayer]);
+
+  useEffect(() => {
+    if (isTokenGated && gatedWalletKey === "disconnected") {
+      playbackRequestRef.current?.abort();
+      setPlaybackSources(null);
+      setFrameworksSession(null);
+      setSourcesError(null);
+      setAuthRequired(false);
+      setSourcesLoading(false);
+      return;
+    }
+
+    void loadPlaybackSources();
+    return () => {
+      playbackRequestRef.current?.abort();
+    };
+  }, [isTokenGated, gatedWalletKey, loadPlaybackSources]);
+
+  const prevConnectedForAuthRetryRef = useRef(isConnected);
+  const prevAddressForAuthRetryRef = useRef(user?.address);
+
+  useEffect(() => {
+    const walletJustConnectedOrChanged =
+      isConnected &&
+      (!prevConnectedForAuthRetryRef.current ||
+        prevAddressForAuthRetryRef.current !== user?.address);
+    prevConnectedForAuthRetryRef.current = isConnected;
+    prevAddressForAuthRetryRef.current = user?.address;
+
+    if (!isTokenGated && authRequired && walletJustConnectedOrChanged) {
+      void loadPlaybackSources();
+    }
+  }, [isConnected, user?.address, isTokenGated, authRequired, loadPlaybackSources]);
 
   useEffect(() => {
     const fetchDbStatus = async () => {
@@ -458,7 +627,6 @@ export default function VideoDetails({
         setThumbnailUrl("/Creative_TV.png");
       }
     };
-    void loadPlaybackSources();
     fetchDbStatus();
     // Wrap in try-catch to prevent unhandled promise rejection
     fetchThumbnail().catch(() => {
@@ -480,7 +648,7 @@ export default function VideoDetails({
         return prev;
       return conProps;
     });
-  }, [account, asset, loadPlaybackSources]);
+  }, [account, asset]);
 
   const Seek = forwardRef<HTMLButtonElement, Player.SeekProps>(
     ({ children, ...props }, forwardedRef) => (
@@ -757,8 +925,8 @@ export default function VideoDetails({
             />
           )}
           {/* Render other asset details */}
-          {!isConnected ? (
-            // Connect wallet prompt overlay
+          {!isConnected && (isTokenGated || authRequired) ? (
+            // Connect wallet prompt overlay for token-gated or private videos
             <div className="relative aspect-video w-full overflow-hidden rounded-lg bg-gray-800">
               {thumbnailUrl && (
                 <img
@@ -794,16 +962,57 @@ export default function VideoDetails({
             <Skeleton className="h-96 w-full" />
           ) : sourcesError ? (
             <div className="relative flex aspect-video w-full flex-col items-center justify-center gap-4 overflow-hidden rounded-lg bg-gray-800 p-8 text-center">
-              <p className="text-lg font-medium text-white">Failed to load video</p>
+              <p className="text-lg font-medium text-white">
+                {authRequired ? "Access verification required" : "Failed to load video"}
+              </p>
               <p className="text-sm text-gray-300">{sourcesError}</p>
-              <Button type="button" variant="outline" onClick={() => void loadPlaybackSources()}>
-                Retry
-              </Button>
-              {walletAuthReady && <Button type="button" onClick={() => void loadPlaybackSources(true)}>
-                Verify wallet access
-              </Button>}
+              <div className="flex flex-wrap items-center justify-center gap-2">
+                <Button type="button" variant="outline" onClick={() => void loadPlaybackSources()}>
+                  Retry
+                </Button>
+                {authRequired && walletAuthReady ? (
+                  <Button type="button" onClick={() => void loadPlaybackSources(true)}>
+                    Verify wallet access
+                  </Button>
+                ) : null}
+              </div>
             </div>
-          ) : playbackSources ? (
+          ) : useFrameworksPlayer && frameworksSession ? (
+            <CreativeFrameworksPlayer
+              contentId={frameworksSession.contentId}
+              contentType="vod"
+              viewerJwt={frameworksSession.viewerJwt}
+              thumbnailUrl={thumbnailUrl}
+              onPlay={() =>
+                void incrementViewCount(
+                  asset?.playbackId || frameworksSession.contentId,
+                  frameworksSession.contentId,
+                )
+              }
+              onTimeUpdate={handleFrameworksTimeUpdate}
+              onRetry={() => void loadPlaybackSources()}
+              overlayChildren={
+                <>
+                  <CreativeBrandOverlay />
+                  {shoppableCampaignId && shoppableAnnotations.length > 0 ? (
+                    <ShoppableOverlay
+                      activeAnnotations={activeShoppable}
+                      campaignId={shoppableCampaignId}
+                      allAnnotations={shoppableAnnotations}
+                    />
+                  ) : null}
+                  {hasStoredSubtitles ? (
+                    <>
+                      <div className="pointer-events-auto absolute right-3 top-3 z-30">
+                        <SubtitlesControl />
+                      </div>
+                      <TimedSubtitlesDisplay currentTime={currentTime} />
+                    </>
+                  ) : null}
+                </>
+              }
+            />
+          ) : !useFrameworksPlayer && playbackSources ? (
             <>
               <Player.Root
                 src={playbackSources}

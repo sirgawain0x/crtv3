@@ -15,6 +15,7 @@ import {
 import { createServiceClient } from '@/lib/sdk/supabase/service';
 import { rateLimiters } from '@/lib/middleware/rateLimit';
 import { serverLogger } from '@/lib/utils/logger';
+import { resolveVideoProviderId } from '@/lib/video-provider/config';
 
 export const dynamic = 'force-dynamic';
 export const revalidate = 0;
@@ -106,12 +107,14 @@ export async function GET(request: NextRequest) {
     }
 
     const dbVideos = (dbRows ?? []) as CreatorDbVideo[];
+    const provider = resolveVideoProviderId();
 
     const livepeer = await fetchCreatorLivepeerMetrics({
       creatorId,
       from,
       to,
       timeStep,
+      dbVideos,
     });
 
     const analytics = mergeCreatorAnalytics({
@@ -124,6 +127,7 @@ export async function GET(request: NextRequest) {
     return withPlatformApiPaymentHeaders(NextResponse.json(
       {
         success: true,
+        provider,
         creatorId,
         from: from.toISOString(),
         to: to.toISOString(),
