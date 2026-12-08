@@ -23,6 +23,7 @@ import {
   type FrameworksWebhookEvent,
 } from "@/lib/video-provider/frameworks/handle-frameworks-webhook";
 import { FrameworksWebhookRetryableError } from "@/lib/video-provider/frameworks/webhook-errors";
+import { finalizeFrameworksWebhookEvent } from "@/lib/video-provider/frameworks/webhook-finalize";
 
 function headerRecord(request: NextRequest): Record<string, string | null> {
   const out: Record<string, string | null> = {};
@@ -101,15 +102,9 @@ async function handleFrameworksWebhook(
 
   try {
     const result = await handleFrameworksWebhookEvent(event);
+    await finalizeFrameworksWebhookEvent(event);
     if (result === "duplicate") {
       return new NextResponse(null, { status: 204 });
-    }
-    if (event.type === "stream.idle") {
-      const idleStreamId =
-        typeof event.data.streamId === "string" ? event.data.streamId.trim() : "";
-      if (idleStreamId) {
-        await finalizeStreamRecordings(idleStreamId);
-      }
     }
     return NextResponse.json({ ok: true });
   } catch (err) {
