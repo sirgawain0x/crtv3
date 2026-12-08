@@ -287,6 +287,81 @@ describe("Comment tips", () => {
     expect(document.body.textContent).not.toContain("Cancel tip");
   });
 
+  it("keeps Close available while a background status poll is in flight", async () => {
+    vi.useFakeTimers();
+    let releaseConfirm: (() => void) | null = null;
+    try {
+      const pendingWithOp: CommentTipRecord = {
+        comment_id: 1, payer, recipient: author, cents: 3,
+        reservation_id: "reservation-id", operation_id: "batch-id", tx_hash: null,
+      };
+      record = pendingWithOp;
+      wallet.waitForUserOperationTransaction.mockImplementation(() => new Promise(() => {}));
+      vi.stubGlobal("fetch", vi.fn(async (_url: string, options?: RequestInit) => {
+        const body = options?.body ? JSON.parse(String(options.body)) : null;
+        const json = (payload: unknown, ok = true, status = 200) => ({
+          ok, status, headers: { get: () => null }, json: async () => payload,
+        });
+        if (body?.action === "confirm") {
+          await new Promise<void>((resolve) => {
+            releaseConfirm = resolve;
+          });
+          return json({ error: commentTipStillPendingMessage(), tip: record }, false, 409);
+        }
+        return json({ tip: record });
+      }));
+      await render(false, { initialTip: pendingWithOp, initialStatus: "pending" });
+      const closeButton = button("Close");
+      expect(closeButton.disabled).toBe(false);
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(COMMENT_TIP_STATUS_POLL_MS);
+      });
+      expect(closeButton.disabled).toBe(false);
+      await act(async () => closeButton.click());
+      expect(onClose).toHaveBeenCalled();
+      releaseConfirm?.();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("issues one server confirm per poll tick without blocking on viem wait", async () => {
+    vi.useFakeTimers();
+    try {
+      let confirmCalls = 0;
+      let statusCalls = 0;
+      const pendingWithOp: CommentTipRecord = {
+        comment_id: 1, payer, recipient: author, cents: 3,
+        reservation_id: "reservation-id", operation_id: "batch-id", tx_hash: null,
+      };
+      record = pendingWithOp;
+      wallet.waitForUserOperationTransaction.mockClear();
+      vi.stubGlobal("fetch", vi.fn(async (_url: string, options?: RequestInit) => {
+        const body = options?.body ? JSON.parse(String(options.body)) : null;
+        const json = (payload: unknown, ok = true, status = 200) => ({
+          ok, status, headers: { get: () => null }, json: async () => payload,
+        });
+        if (body?.action === "confirm") {
+          confirmCalls += 1;
+          return json({ error: commentTipStillPendingMessage(), tip: record }, false, 409);
+        }
+        if (body?.action === "status") {
+          statusCalls += 1;
+        }
+        return json({ tip: record });
+      }));
+      await render(false, { initialTip: pendingWithOp, initialStatus: "pending" });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(COMMENT_TIP_STATUS_POLL_MS);
+      });
+      expect(confirmCalls).toBe(1);
+      expect(statusCalls).toBe(0);
+      expect(wallet.waitForUserOperationTransaction).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("schedules wallet status polling while a calls ID is recorded", async () => {
     const pollSpy = vi.spyOn(globalThis, "setTimeout");
     const pendingWithOp: CommentTipRecord = {
@@ -499,11 +574,28 @@ describe("Comment tips", () => {
     await act(async () => button("Check tip status").click());
     expect(document.body.textContent).not.toContain("Send 0.01 USDC");
     await submitTwice();
+    vi.stubGlobal("fetch", vi.fn(async (_url: string, options?: RequestInit) => {
+      const body = options?.body ? JSON.parse(String(options.body)) : null;
+      const json = (payload: unknown, ok = true, status = 200) => ({
+        ok, status, headers: { get: () => null }, json: async () => payload,
+      });
+      if (!options?.body) {
+        return json({
+          tips: record && !staleList
+            ? [{ commentId: record.comment_id, status: record.tx_hash ? "confirmed" : "pending" }]
+            : [],
+        });
+      }
+      if (body.action === "status") return json({ tip: record });
+      if (body.action === "confirm" && record?.operation_id) {
+        record = { ...record, tx_hash: txHash };
+        return json({ tip: record });
+      }
+      return json({ tip: record });
+    }));
     await act(async () => button("Check status").click());
     expect(wallet.sendUserOperation).toHaveBeenCalledTimes(1);
-    expect(wallet.waitForUserOperationTransaction.mock.calls).toEqual([
-      [{ hash: "batch-id" }], [{ hash: "batch-id" }],
-    ]);
+    expect(wallet.waitForUserOperationTransaction.mock.calls).toEqual([[{ hash: "batch-id" }]]);
     expect(document.body.textContent).toContain("0.01 USDC sent.");
 
     await act(async () => button("Done").click());

@@ -47,11 +47,15 @@ export function CommentTipDialog({
   const { getAccessToken } = usePrivy();
   const { getAuthHeaders } = useWalletAuth();
   const titleRef = useRef<HTMLHeadingElement>(null);
-  const inFlight = useRef(false);
+  const sendInFlight = useRef(false);
+  const checkInFlight = useRef(false);
+  const pollInFlight = useRef(false);
   const pollDelayRef = useRef(COMMENT_TIP_STATUS_POLL_MS);
   const pollTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const [activity, setActivity] = useState<"send" | "check" | null>(null);
-  const busy = activity !== null;
+  const [activity, setActivity] = useState<"send" | null>(null);
+  const [checking, setChecking] = useState(false);
+  const sending = activity === "send";
+  const busy = sending || checking;
   const [message, setMessage] = useState("");
   const recipient = getCommentTipRecipient(author, address ?? null);
   const onBase = client?.chain?.id === COMMENT_TIP_CHAIN_ID;
@@ -59,6 +63,8 @@ export function CommentTipDialog({
   const samePayer = address?.toLowerCase() === payer && client?.account.address.toLowerCase() === payer;
   const activeWallet = useRef({ address, client, onBase });
   activeWallet.current = { address, client, onBase };
+  const tipRef = useRef(tip);
+  tipRef.current = tip;
   const displayAmount = formatUnits(getCommentTipAmount(tip?.cents ?? cents), USDC_TOKEN_DECIMALS);
   const locked = status !== undefined || tip !== null;
   const confirmed = status === "confirmed" || !!tip?.tx_hash;
@@ -126,11 +132,15 @@ export function CommentTipDialog({
       (error instanceof BaseError && error.walk((cause) => cause instanceof UserRejectedRequestError) instanceof UserRejectedRequestError);
   }
 
-  async function confirm(headers: AuthHeaders, submitted: CommentTipRecord) {
+  async function confirm(
+    headers: AuthHeaders,
+    submitted: CommentTipRecord,
+    options?: { awaitWalletTx?: boolean },
+  ) {
     if (!submitted.operation_id) return;
     let awaitedTxHash: string | undefined;
     let callsFailed = false;
-    if (client) {
+    if (client && options?.awaitWalletTx) {
       try {
         awaitedTxHash = await client.waitForUserOperationTransaction({ hash: submitted.operation_id });
       } catch (error) {
@@ -156,9 +166,8 @@ export function CommentTipDialog({
   }
 
   async function cancelReservation() {
-    if (inFlight.current || !tip?.reservation_id || tip.operation_id) return;
-    inFlight.current = true;
-    setActivity("check");
+    if (checkInFlight.current || sending || !tip?.reservation_id || tip.operation_id) return;
+    checkInFlight.current = true;
     setMessage("");
     try {
       const headers = await getAuthHeaders();
@@ -168,15 +177,14 @@ export function CommentTipDialog({
     } catch (error) {
       setMessage(error instanceof Error ? error.message : "Tip status is temporarily unavailable.");
     } finally {
-      inFlight.current = false;
-      setActivity(null);
+      checkInFlight.current = false;
     }
   }
 
   async function send(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (inFlight.current || locked || !client || !onBase || !samePayer || !recipient) return;
-    inFlight.current = true;
+    if (sendInFlight.current || locked || !client || !onBase || !samePayer || !recipient) return;
+    sendInFlight.current = true;
     setActivity("send");
     setMessage("");
     try {
@@ -215,45 +223,69 @@ export function CommentTipDialog({
       await requestTip(headers, "submitted", {
         reservationId: submitted.reservation_id, operationId: operation.hash,
       });
-      await confirm(headers, submitted);
+      await confirm(headers, submitted, { awaitWalletTx: true });
     } catch (error) {
       setMessage(error instanceof Error ? error.message : "Tip status is temporarily unavailable.");
     } finally {
-      inFlight.current = false;
+      sendInFlight.current = false;
       setActivity(null);
     }
   }
 
-  const checkStatusRef = useRef<() => Promise<void>>(async () => {});
+  async function syncPendingTip(headers: AuthHeaders) {
+    let { tip: savedTip } = await requestTip(headers, "status");
+    if (!savedTip || savedTip.tx_hash) {
+      onTipChange(savedTip);
+      return null;
+    }
+
+    const localOperationId =
+      tip?.reservation_id === savedTip.reservation_id ? tip.operation_id : null;
+    let operationId = savedTip.operation_id;
+    if (!operationId && localOperationId) {
+      operationId = localOperationId;
+      await requestTip(headers, "submitted", {
+        reservationId: savedTip.reservation_id, operationId: localOperationId,
+      });
+      const { tip: resynced } = await requestTip(headers, "status");
+      if (resynced?.reservation_id === savedTip.reservation_id) {
+        operationId = resynced.operation_id ?? operationId;
+        savedTip = resynced;
+      }
+    }
+    const merged = { ...savedTip, operation_id: operationId ?? null };
+    onTipChange(merged);
+    return merged;
+  }
+
+  const pollTipStatusRef = useRef<() => Promise<void>>(async () => {});
+  async function pollTipStatus() {
+    const current = tipRef.current;
+    if (pollInFlight.current || !samePayer || !onBase || !current?.operation_id) return;
+    pollInFlight.current = true;
+    try {
+      const headers = await getAuthHeaders();
+      await confirm(headers, {
+        ...current,
+        operation_id: current.operation_id,
+      });
+    } catch (error) {
+      if (error instanceof Error) bumpPollBackoff(error as TipRequestError);
+    } finally {
+      pollInFlight.current = false;
+    }
+  }
+  pollTipStatusRef.current = pollTipStatus;
+
   async function checkStatus() {
-    if (inFlight.current || !samePayer || !onBase) return;
-    inFlight.current = true;
-    setActivity("check");
+    if (checkInFlight.current || !samePayer || !onBase) return;
+    checkInFlight.current = true;
+    setChecking(true);
     setMessage("");
     try {
       const headers = await getAuthHeaders();
-      let { tip: savedTip } = await requestTip(headers, "status");
-      if (!savedTip || savedTip.tx_hash) {
-        onTipChange(savedTip);
-        return;
-      }
-
-      const localOperationId =
-        tip?.reservation_id === savedTip.reservation_id ? tip.operation_id : null;
-      let operationId = savedTip.operation_id;
-      if (!operationId && localOperationId) {
-        operationId = localOperationId;
-        await requestTip(headers, "submitted", {
-          reservationId: savedTip.reservation_id, operationId: localOperationId,
-        });
-        const { tip: resynced } = await requestTip(headers, "status");
-        if (resynced?.reservation_id === savedTip.reservation_id) {
-          operationId = resynced.operation_id ?? operationId;
-          savedTip = resynced;
-        }
-      }
-      const merged = { ...savedTip, operation_id: operationId ?? null };
-      onTipChange(merged);
+      const merged = await syncPendingTip(headers);
+      if (!merged) return;
 
       if (!merged.operation_id) {
         setMessage("This tip is awaiting wallet confirmation. Check your wallet activity for this payment.");
@@ -268,11 +300,10 @@ export function CommentTipDialog({
         setMessage("Tip status is temporarily unavailable.");
       }
     } finally {
-      inFlight.current = false;
-      setActivity(null);
+      checkInFlight.current = false;
+      setChecking(false);
     }
   }
-  checkStatusRef.current = checkStatus;
 
   useEffect(() => {
     if (confirmed || !tip?.operation_id || !samePayer || !onBase) {
@@ -285,11 +316,11 @@ export function CommentTipDialog({
     const schedulePoll = () => {
       if (pollTimerRef.current) clearTimeout(pollTimerRef.current);
       pollTimerRef.current = setTimeout(() => {
-        if (!active || inFlight.current) {
+        if (!active || pollInFlight.current) {
           schedulePoll();
           return;
         }
-        void checkStatusRef.current().finally(() => {
+        void pollTipStatusRef.current().finally(() => {
           if (active) schedulePoll();
         });
       }, pollDelayRef.current);
@@ -303,7 +334,7 @@ export function CommentTipDialog({
   }, [confirmed, tip?.operation_id, tip?.reservation_id, samePayer, onBase]);
 
   return (
-    <Dialog open onOpenChange={(open) => { if (!open && !inFlight.current) onClose(); }}>
+    <Dialog open onOpenChange={(open) => { if (!open && !sendInFlight.current) onClose(); }}>
       <DialogContent
         className="max-h-[calc(100dvh_-_1rem)] w-[calc(100%_-_1rem)] max-w-sm overflow-y-auto"
         onOpenAutoFocus={(event) => { event.preventDefault(); titleRef.current?.focus(); }}
@@ -322,7 +353,7 @@ export function CommentTipDialog({
                 View transaction
               </a>
             )}
-            <DialogFooter><Button type="button" onClick={onClose} disabled={busy}>Done</Button></DialogFooter>
+            <DialogFooter><Button type="button" onClick={onClose} disabled={sending}>Done</Button></DialogFooter>
           </>
         ) : (
           <form className="min-w-0 space-y-3" onSubmit={send}>
@@ -336,18 +367,18 @@ export function CommentTipDialog({
             )}
             {message && <p className="text-sm text-muted-foreground" role="status">{message}</p>}
             <DialogFooter className="gap-2 sm:space-x-0">
-              <Button type="button" variant="outline" disabled={busy} onClick={onClose}>
+              <Button type="button" variant="outline" disabled={sending} onClick={onClose}>
                 {locked ? "Close" : "Cancel"}
               </Button>
               {locked ? (
                 <>
                   {!tip?.operation_id && (
-                    <Button type="button" variant="outline" disabled={busy || !samePayer} onClick={cancelReservation}>
+                    <Button type="button" variant="outline" disabled={sending || !samePayer} onClick={cancelReservation}>
                       Cancel tip
                     </Button>
                   )}
-                  <Button type="button" disabled={busy || !samePayer || !onBase} onClick={checkStatus}>
-                    {activity === "send" && !tip?.operation_id ? "Waiting for wallet…" : busy ? "Checking tip…" : "Check status"}
+                  <Button type="button" disabled={sending || !samePayer || !onBase} onClick={checkStatus}>
+                    {activity === "send" && !tip?.operation_id ? "Waiting for wallet…" : checking ? "Checking tip…" : "Check status"}
                   </Button>
                 </>
               ) : (
