@@ -11,7 +11,8 @@ import { useWalletAuth, type AuthHeaders } from "@/lib/auth/useWalletAuth";
 import { USDC_TOKEN_DECIMALS } from "@/lib/contracts/USDCToken";
 import { useSmartAccountClient } from "@/lib/wallet/react";
 import {
-  buildCommentTipTransfer, COMMENT_TIP_CHAIN_ID, commentTipAmbiguousBatchMessage, getCommentTipRecipient,
+  buildCommentTipTransfer, COMMENT_TIP_CHAIN_ID, commentTipStillPendingMessage,
+  commentTipUnmatchedBatchMessage, getCommentTipRecipient,
   getCommentTipAmount, type CommentTipCents, type CommentTipRecord, type CommentTipStatus,
 } from "@/lib/video/comment-tip";
 
@@ -75,8 +76,8 @@ export function CommentTipDialog({
     return result;
   }
 
-  function isAmbiguousBatchMessage(message: string) {
-    return message === commentTipAmbiguousBatchMessage() || message.includes("wasn't included onchain");
+  function isUnmatchedBatchMessage(message: string) {
+    return message === commentTipUnmatchedBatchMessage() || message.includes("did not pay this tip");
   }
 
   function applyConfirmFailure(error: unknown) {
@@ -86,7 +87,10 @@ export function CommentTipDialog({
     }
     const tipUpdate = (error as TipRequestError).tip;
     if (tipUpdate !== undefined) onTipChange(tipUpdate);
-    if (isAmbiguousBatchMessage(error.message)) {
+    if (
+      isUnmatchedBatchMessage(error.message) ||
+      error.message === commentTipStillPendingMessage()
+    ) {
       setMessage(error.message);
       return;
     }
@@ -124,7 +128,7 @@ export function CommentTipDialog({
       onTipChange(result.tip);
       if (!result.tip && callsFailed) setMessage("The transaction was reverted. No tip was sent.");
     } catch (error) {
-      if (callsFailed && error instanceof Error && isAmbiguousBatchMessage(error.message)) {
+      if (callsFailed && error instanceof Error && isUnmatchedBatchMessage(error.message)) {
         applyConfirmFailure(error);
         return;
       }

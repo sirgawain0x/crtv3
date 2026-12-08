@@ -6,12 +6,15 @@ import { requireWalletAuth, WalletAuthError } from "@/lib/auth/require-wallet";
 import { rateLimiters } from "@/lib/middleware/rateLimit";
 import { supabaseService } from "@/lib/sdk/supabase/service";
 import {
-  commentTipAmbiguousBatchMessage,
+  commentTipStillPendingMessage,
+  commentTipUnmatchedBatchMessage,
   createCommentTipReservationId,
+  isCommentTipReservationAgeExpired,
   getCommentTipAmount,
   getCommentTipRecipient,
   hasCommentTipTransfer,
   isCommentTipPendingExpired,
+  isLegacyV4UnsubmittedReservation,
   type CommentTipRecord,
 } from "@/lib/video/comment-tip";
 import {
@@ -118,11 +121,15 @@ export async function POST(request: NextRequest) {
         .eq("operation_id", callsId).is("tx_hash", null);
       if (error) throw error;
     };
-    const clearPendingTipOperationAfterOffchainFailure = async (reservationId: string, callsId: string) => {
+    const clearPendingTipOperationId = async (reservationId: string, callsId: string) => {
       const { error } = await db.from("comment_tip_receipts").update({ operation_id: null })
         .eq("payer", payer).eq("owner_id", owner).eq("reservation_id", reservationId)
         .eq("operation_id", callsId).is("tx_hash", null);
       if (error) throw error;
+    };
+    const abandonUnmatchedBatch = async (reservationId: string, callsId: string) => {
+      await clearPendingTipOperationId(reservationId, callsId);
+      return pendingTipResponse(commentTipUnmatchedBatchMessage(), await findTip());
     };
 
     if (input.action === "reserve") {
@@ -141,7 +148,7 @@ export async function POST(request: NextRequest) {
       };
       const freeRecipientSlot = async (tip: CommentTipRecord) => {
         if (await reclaimExpiredPending(tip)) return true;
-        if (tip.tx_hash || tip.operation_id !== null) return false;
+        if (!isLegacyV4UnsubmittedReservation(tip)) return false;
         await deleteUnsubmittedPendingTip(tip.reservation_id);
         return true;
       };
@@ -210,12 +217,17 @@ export async function POST(request: NextRequest) {
 
     if (input.action === "confirm") {
       if (!tip.operation_id) return fail("The wallet operation is not recorded yet.", 409);
-      const callsStatus = await fetchWalletCallsStatus(tip.operation_id);
-      if (isWalletCallsStatusFullyReverted(callsStatus.status)) {
-        await deletePendingTipAfterCallsFailure(tip.reservation_id, tip.operation_id);
+      const callsId = tip.operation_id;
+      const callsStatus = await fetchWalletCallsStatus(callsId);
+      const status = callsStatus.status;
+      if (typeof status !== "number" || Number.isNaN(status)) {
+        return abandonUnmatchedBatch(tip.reservation_id, callsId);
+      }
+      if (isWalletCallsStatusFullyReverted(status)) {
+        await deletePendingTipAfterCallsFailure(tip.reservation_id, callsId);
         return tipResponse(await findTip());
       }
-      if (isWalletCallsStatusOffchainFailure(callsStatus.status)) {
+      if (isWalletCallsStatusOffchainFailure(status)) {
         const { receipt, txHash } = walletCallsReceiptForTipTransfer(callsStatus);
         const hasTransfer = Boolean(txHash) &&
           hasCommentTipTransfer(receipt, tip.payer, tip.recipient, getCommentTipAmount(tip.cents));
@@ -228,18 +240,14 @@ export async function POST(request: NextRequest) {
           if (error) throw error;
           return tipResponse(await findTip());
         }
-        await clearPendingTipOperationAfterOffchainFailure(tip.reservation_id, tip.operation_id);
-        return pendingTipResponse(commentTipAmbiguousBatchMessage(), await findTip());
+        return abandonUnmatchedBatch(tip.reservation_id, callsId);
       }
-      if (isWalletCallsStatusVerifyReceipts(callsStatus.status)) {
+      if (isWalletCallsStatusVerifyReceipts(status)) {
         const { receipt, txHash } = walletCallsReceiptForTipTransfer(callsStatus);
         const hasTransfer = Boolean(txHash) &&
           hasCommentTipTransfer(receipt, tip.payer, tip.recipient, getCommentTipAmount(tip.cents));
         if (!hasTransfer) {
-          if (callsStatus.status === 600) {
-            return pendingTipResponse(commentTipAmbiguousBatchMessage(), tip);
-          }
-          return fail("This receipt is missing the expected tip transfer. Check your wallet activity.", 409);
+          return abandonUnmatchedBatch(tip.reservation_id, callsId);
         }
         const hash = txHash!.toLowerCase() as Hash;
         const { error } = await db.from("comment_tip_receipts").update({ tx_hash: hash })
@@ -249,10 +257,13 @@ export async function POST(request: NextRequest) {
         if (error) throw error;
         return tipResponse(await findTip());
       }
-      if (isWalletCallsStatusPending(callsStatus.status)) {
-        return fail("This tip is still pending. Check wallet activity and try again.", 409);
+      if (isWalletCallsStatusPending(status)) {
+        if (isCommentTipReservationAgeExpired(tip.reservation_id)) {
+          return abandonUnmatchedBatch(tip.reservation_id, callsId);
+        }
+        return pendingTipResponse(commentTipStillPendingMessage(), tip);
       }
-      return pendingTipResponse(commentTipAmbiguousBatchMessage(), tip);
+      return abandonUnmatchedBatch(tip.reservation_id, callsId);
     }
 
     if (tip.operation_id) {

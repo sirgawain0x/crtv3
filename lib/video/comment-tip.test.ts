@@ -13,6 +13,8 @@ import {
   getCommentTipReservationCreatedAt,
   hasCommentTipTransfer,
   isCommentTipPendingExpired,
+  isCommentTipReservationAgeExpired,
+  isLegacyV4UnsubmittedReservation,
 } from "./comment-tip";
 
 const sender = "0x1111111111111111111111111111111111111111";
@@ -76,6 +78,8 @@ describe("comment tip reservations", () => {
     expect(getCommentTipReservationCreatedAt(freshId)).toBe(now);
     expect(isCommentTipPendingExpired({ ...base, reservation_id: freshId }, now)).toBe(false);
     expect(isCommentTipPendingExpired({ ...base, reservation_id: staleId }, now)).toBe(true);
+    expect(isCommentTipReservationAgeExpired(staleId, now)).toBe(true);
+    expect(isCommentTipReservationAgeExpired(freshId, now)).toBe(false);
   });
 
   it("does not TTL-expire v7 reservations after an operation hash is recorded", () => {
@@ -86,13 +90,17 @@ describe("comment tip reservations", () => {
     }, now)).toBe(false);
   });
 
-  it("never TTL-expires legacy v4 reservations", () => {
+  it("never TTL-expires legacy v4 reservations but flags them for cross-comment replace", () => {
     const legacyId = "4eb3e226-f5a1-4eb1-bcf2-039960fd8c54";
-    expect(isCommentTipPendingExpired({
-      reservation_id: legacyId, tx_hash: null, operation_id: null,
-    })).toBe(false);
-    expect(isCommentTipPendingExpired({
+    const nullOp = { reservation_id: legacyId, tx_hash: null as const, operation_id: null as const };
+    expect(isCommentTipPendingExpired(nullOp)).toBe(false);
+    expect(isLegacyV4UnsubmittedReservation(nullOp)).toBe(true);
+    expect(isLegacyV4UnsubmittedReservation({
       reservation_id: legacyId, tx_hash: null, operation_id: "batch-id",
+    })).toBe(false);
+    const freshV7 = createCommentTipReservationId(Date.now());
+    expect(isLegacyV4UnsubmittedReservation({
+      reservation_id: freshV7, tx_hash: null, operation_id: null,
     })).toBe(false);
   });
 });

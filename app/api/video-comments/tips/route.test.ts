@@ -3,7 +3,12 @@ import { encodeAbiParameters, encodeEventTopics } from "viem";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { getUsdcTokenContract } from "@/lib/contracts/USDCToken";
 import { ALCHEMY_DOCUMENTED_CALLS_ID } from "@/lib/video/comment-tip-wallet-calls";
-import { commentTipAmbiguousBatchMessage, type CommentTipRecord } from "@/lib/video/comment-tip";
+import {
+  COMMENT_TIP_PENDING_TTL_MS,
+  commentTipUnmatchedBatchMessage,
+  createCommentTipReservationId,
+  type CommentTipRecord,
+} from "@/lib/video/comment-tip";
 import { GET, POST } from "./route";
 
 const mocks = vi.hoisted(() => ({
@@ -101,11 +106,16 @@ beforeEach(() => {
 });
 
 describe("tip confirm via wallet_getCallsStatus", () => {
-  it("keeps pending on status 100", async () => {
-    const record = pendingRecord();
+  it("keeps in-flight status 100 within the reservation TTL", async () => {
+    const freshReservationId = createCommentTipReservationId();
+    const record = pendingRecord({ reservation_id: freshReservationId });
     confirmMocks(record, { id: ALCHEMY_DOCUMENTED_CALLS_ID, status: 100 }, { afterConfirm: record });
-    const response = await post({ action: "confirm", commentId: 1, reservationId: legacyId });
+    const response = await post({
+      action: "confirm", commentId: 1, reservationId: freshReservationId,
+    });
     expect(response.status).toBe(409);
+    const body = await response.json();
+    expect(body.tip?.operation_id).toBe(ALCHEMY_DOCUMENTED_CALLS_ID);
     expect(mocks.fetchCallsStatus).toHaveBeenCalledWith(ALCHEMY_DOCUMENTED_CALLS_ID);
   });
 
@@ -129,7 +139,7 @@ describe("tip confirm via wallet_getCallsStatus", () => {
     expect(remove).not.toHaveBeenCalled();
     const body = await response.json();
     expect(body.tip?.operation_id).toBeNull();
-    expect(body.error).toBe(commentTipAmbiguousBatchMessage());
+    expect(body.error).toBe(commentTipUnmatchedBatchMessage());
   });
 
   it("releases the reservation on status 500 full revert only", async () => {
@@ -154,21 +164,101 @@ describe("tip confirm via wallet_getCallsStatus", () => {
 
   it("keeps pending on status 600 when the tip transfer is absent", async () => {
     const record = pendingRecord();
+    const cleared = { ...record, operation_id: null };
     confirmMocks(record, {
       id: ALCHEMY_DOCUMENTED_CALLS_ID,
       status: 600,
       receipts: [{ status: "0x1", transactionHash: hash, logs: [] }],
-    }, { afterConfirm: record });
+    }, { afterConfirm: cleared });
     const response = await post({ action: "confirm", commentId: 1, reservationId: legacyId });
     expect(response.status).toBe(409);
-    expect((await response.json()).error).toBe(commentTipAmbiguousBatchMessage());
+    const body = await response.json();
+    expect(body.error).toBe(commentTipUnmatchedBatchMessage());
+    expect(body.tip?.operation_id).toBeNull();
   });
 
-  it("keeps pending on unknown status codes", async () => {
+  it("clears the calls ID on status 200 when the expected transfer is missing", async () => {
     const record = pendingRecord();
-    confirmMocks(record, { id: ALCHEMY_DOCUMENTED_CALLS_ID, status: 701 }, { afterConfirm: record });
+    const cleared = { ...record, operation_id: null };
+    confirmMocks(record, {
+      id: ALCHEMY_DOCUMENTED_CALLS_ID,
+      status: 200,
+      receipts: [{ status: "0x1", transactionHash: hash, logs: [] }],
+    }, { afterConfirm: cleared, withDelete: true });
     const response = await post({ action: "confirm", commentId: 1, reservationId: legacyId });
     expect(response.status).toBe(409);
+    const body = await response.json();
+    expect(body.tip?.operation_id).toBeNull();
+    expect(body.error).toBe(commentTipUnmatchedBatchMessage());
+  });
+
+  it("allows release after a status 200 transfer mismatch cleared the calls ID", async () => {
+    const reservationId = legacyId;
+    const record = pendingRecord({ operation_id: null });
+    const select = {
+      eq: vi.fn().mockReturnThis(),
+      maybeSingle: vi.fn().mockResolvedValue({ data: record }),
+    };
+    const deleteChain = chainMock();
+    deleteChain.is
+      .mockReturnValueOnce(deleteChain)
+      .mockReturnValueOnce(deleteChain)
+      .mockResolvedValueOnce({});
+    const remove = vi.fn(() => deleteChain);
+    mocks.from.mockReturnValue({ select: () => select, delete: remove });
+
+    const response = await post({ action: "release", commentId: 1, reservationId });
+    expect(response.status).toBe(200);
+    expect(remove).toHaveBeenCalled();
+  });
+
+  it("clears the calls ID on unknown terminal status codes and allows release", async () => {
+    const record = pendingRecord();
+    const cleared = { ...record, operation_id: null };
+    confirmMocks(record, { id: ALCHEMY_DOCUMENTED_CALLS_ID, status: 701 }, { afterConfirm: cleared });
+    const confirmResponse = await post({ action: "confirm", commentId: 1, reservationId: legacyId });
+    expect(confirmResponse.status).toBe(409);
+    expect((await confirmResponse.json()).tip?.operation_id).toBeNull();
+
+    vi.resetAllMocks();
+    mocks.getOwner.mockResolvedValue("did:privy:sender");
+    mocks.getWallet.mockResolvedValue({ address: payer });
+    const releaseRecord = pendingRecord({ operation_id: null });
+    const select = {
+      eq: vi.fn().mockReturnThis(),
+      maybeSingle: vi.fn()
+        .mockResolvedValueOnce({ data: releaseRecord })
+        .mockResolvedValueOnce({ data: null }),
+    };
+    const deleteChain = chainMock();
+    deleteChain.is
+      .mockReturnValueOnce(deleteChain)
+      .mockReturnValueOnce(deleteChain)
+      .mockResolvedValueOnce({});
+    mocks.from.mockReturnValue({ select: () => select, delete: vi.fn(() => deleteChain) });
+    const releaseResponse = await post({ action: "release", commentId: 1, reservationId: legacyId });
+    expect(releaseResponse.status).toBe(200);
+  });
+
+  it("clears the calls ID when status 100 outlasts the reservation TTL", async () => {
+    const staleReservationId = createCommentTipReservationId(Date.now() - COMMENT_TIP_PENDING_TTL_MS - 60_000);
+    const record = pendingRecord({ reservation_id: staleReservationId });
+    const cleared = { ...record, operation_id: null };
+    confirmMocks(record, { id: ALCHEMY_DOCUMENTED_CALLS_ID, status: 100 }, { afterConfirm: cleared });
+    const response = await post({
+      action: "confirm", commentId: 1, reservationId: staleReservationId,
+    });
+    expect(response.status).toBe(409);
+    expect((await response.json()).tip?.operation_id).toBeNull();
+  });
+
+  it("clears the calls ID when wallet_getCallsStatus omits a numeric status", async () => {
+    const record = pendingRecord();
+    const cleared = { ...record, operation_id: null };
+    confirmMocks(record, { id: ALCHEMY_DOCUMENTED_CALLS_ID }, { afterConfirm: cleared });
+    const response = await post({ action: "confirm", commentId: 1, reservationId: legacyId });
+    expect(response.status).toBe(409);
+    expect((await response.json()).tip?.operation_id).toBeNull();
   });
 });
 

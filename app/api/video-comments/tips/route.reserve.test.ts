@@ -164,21 +164,11 @@ describe("tip reservation lifecycle", () => {
     expect(await response.json()).toMatchObject({ reserved: true, tip: { comment_id: 1 } });
   });
 
-  it("replaces another comment's unsubmitted null-operation blocker for the same recipient", async () => {
+  it("does not delete a fresh v7 unsubmitted blocker on another comment", async () => {
     const freshId = createCommentTipReservationId(now - 60_000);
     const fresh = pendingTip({ comment_id: 2, reservation_id: freshId });
-    const inserted = pendingTip({ comment_id: 1, reservation_id: createCommentTipReservationId(now) });
-    const deleteChain = chainMock();
-    deleteChain.is
-      .mockReturnValueOnce(deleteChain)
-      .mockReturnValueOnce(deleteChain)
-      .mockResolvedValueOnce({});
-    const remove = vi.fn(() => deleteChain);
-    const insert = vi.fn(() => ({
-      select: vi.fn(() => ({
-        single: vi.fn().mockResolvedValue({ data: inserted, error: null }),
-      })),
-    }));
+    const insert = vi.fn();
+    const remove = vi.fn();
     const videoComments = {
       select: vi.fn().mockReturnThis(),
       eq: vi.fn().mockReturnThis(),
@@ -202,9 +192,9 @@ describe("tip reservation lifecycle", () => {
     });
 
     const response = await reserveRequest();
-    expect(response.status).toBe(200);
-    expect(remove).toHaveBeenCalled();
-    expect(insert).toHaveBeenCalled();
+    expect(response.status).toBe(409);
+    expect(remove).not.toHaveBeenCalled();
+    expect(insert).not.toHaveBeenCalled();
   });
 
   it("reclaims a stale same-comment row after offchain failure cleared the calls ID", async () => {

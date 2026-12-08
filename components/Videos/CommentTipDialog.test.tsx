@@ -3,7 +3,7 @@ import React, { act, useState } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { UserRejectedRequestError } from "viem";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { commentTipAmbiguousBatchMessage, type CommentTipRecord } from "@/lib/video/comment-tip";
+import { commentTipUnmatchedBatchMessage, type CommentTipRecord } from "@/lib/video/comment-tip";
 import { CommentTipDialog } from "./CommentTipDialog";
 import { VideoComments } from "./VideoComments";
 
@@ -235,7 +235,7 @@ describe("Comment tips", () => {
 
   it("shows an ambiguous batch message when confirm keeps the pending row", async () => {
     let confirmed = false;
-    const ambiguous = commentTipAmbiguousBatchMessage();
+    const ambiguous = commentTipUnmatchedBatchMessage();
     wallet.waitForUserOperationTransaction.mockRejectedValueOnce(new Error("Transaction reverted"));
     vi.stubGlobal("fetch", vi.fn(async (_url: string, options?: RequestInit) => {
       const body = JSON.parse(String(options?.body));
@@ -261,7 +261,7 @@ describe("Comment tips", () => {
     await render();
     await submitTwice();
     expect(confirmed).toBe(true);
-    expect(document.body.textContent).toContain("wasn't included onchain");
+    expect(document.body.textContent).toContain("did not pay this tip");
     expect(document.body.textContent).not.toContain("No tip was sent");
   });
 
