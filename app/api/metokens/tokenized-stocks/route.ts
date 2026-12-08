@@ -1,4 +1,8 @@
 import { NextResponse } from 'next/server';
+import {
+  checkStockVaultEligibility,
+  STOCK_VAULT_PRIVATE_HEADERS,
+} from '@/lib/metokens/stock-vault-eligibility';
 
 export interface TokenizedStockRecord {
   contractAddress: string;
@@ -20,6 +24,7 @@ interface CoinbaseRawToken {
   multiplier?: number;
   isin?: string;
   total_supply?: number;
+  nav_price?: number | string | null;
 }
 
 interface CoinbaseCatalogPage {
@@ -30,7 +35,10 @@ interface CoinbaseCatalogPage {
 const COINBASE_TOKENIZED_STOCKS_URL = 'https://api.coinbase.com/v1/tokenized-stocks';
 const MAX_PAGES = 10;
 
-export async function GET() {
+export async function GET(request: Request) {
+  const denial = await checkStockVaultEligibility(request);
+  if (denial) return denial;
+
   try {
     const byAddress = new Map<string, TokenizedStockRecord>();
     let pageToken: string | null = null;
@@ -49,7 +57,7 @@ export async function GET() {
       if (!res.ok) {
         return NextResponse.json(
           { error: `Coinbase Tokenized Stocks API returned ${res.status}`, tokens: [] },
-          { status: 502 }
+          { status: 502, headers: STOCK_VAULT_PRIVATE_HEADERS }
         );
       }
 
@@ -58,6 +66,15 @@ export async function GET() {
 
       for (const t of rawTokens) {
         if (!t.contract_address || !t.symbol || !t.name) continue;
+        // Filter out unlaunched / zero-supply B20 tokens (e.g. registered but unminted tickers)
+        if (typeof t.total_supply !== 'number' || t.total_supply <= 0) continue;
+        // When nav_price is provided by Coinbase, ignore entries with missing or non-positive NAV
+        if (
+          t.nav_price !== undefined &&
+          (t.nav_price === null || !(Number(t.nav_price) > 0))
+        ) {
+          continue;
+        }
         const key = t.contract_address.toLowerCase();
         if (!byAddress.has(key)) {
           byAddress.set(key, {
@@ -85,19 +102,17 @@ export async function GET() {
       a.symbol.localeCompare(b.symbol)
     );
 
-    return NextResponse.json({
-      tokens,
-      count: tokens.length,
-      pagesFetched,
-      source: 'coinbase-tokenize-base',
-    });
+    return NextResponse.json(
+      { tokens, count: tokens.length, pagesFetched, source: 'coinbase-tokenize-base' },
+      { headers: STOCK_VAULT_PRIVATE_HEADERS }
+    );
   } catch (error) {
     return NextResponse.json(
       {
         error: error instanceof Error ? error.message : 'Failed to load tokenized stocks',
         tokens: [],
       },
-      { status: 500 }
+      { status: 500, headers: STOCK_VAULT_PRIVATE_HEADERS }
     );
   }
 }

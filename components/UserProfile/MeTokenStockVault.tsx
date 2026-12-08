@@ -37,10 +37,17 @@ import {
 } from 'lucide-react';
 import { useTokenizedStocks } from '@/lib/hooks/metokens/useTokenizedStocks';
 import { useMeTokenStockVault } from '@/lib/hooks/metokens/useMeTokenStockVault';
+import { useStockVaultEligibility } from '@/lib/hooks/metokens/useStockVaultEligibility';
 import {
   STOCK_STRATEGY_LABELS,
   StockStrategyMode,
 } from '@/lib/contracts/metokens/stockFacet';
+import {
+  filterAndSortStockCatalog,
+  getAvailableCategories,
+  type StockCategoryId,
+  type StockSortOption,
+} from '@/lib/metokens/stockCatalogFilters';
 import type { MeTokenData } from '@/lib/hooks/metokens/useMeTokensSupabase';
 
 interface MeTokenStockVaultProps {
@@ -126,12 +133,13 @@ export function MeTokenStockVault({
   walletAddress,
 }: MeTokenStockVaultProps) {
   const meTokenAddress = meToken.address as Address;
+  const eligibility = useStockVaultEligibility();
 
   const {
     stocks: catalog,
     loading: catalogLoading,
     error: catalogError,
-  } = useTokenizedStocks();
+  } = useTokenizedStocks(eligibility.authHeaders);
 
   const catalogAddresses = useMemo(
     () => catalog.map((t) => t.contractAddress as Address),
@@ -141,15 +149,19 @@ export function MeTokenStockVault({
   const {
     isFacetInstalled,
     isPhase2Installed,
+    isPhase3Installed,
     isPaused,
     maxFeeToStockBps,
     meTokenOwner,
     hubAsset,
     isHubAssetApprovedForKeeper,
     config,
+    hybridIndexConfig,
+    hybridIndexSnapshot,
     pendingFeeBalances,
     approvedStockSet,
     positions,
+    inventoryHistoryIncomplete,
     dividendPositionsByStock,
     cumulativeDividendDonated,
     loading: vaultLoading,
@@ -157,21 +169,31 @@ export function MeTokenStockVault({
     isSubmitting,
     refetch,
     configureStrategy,
+    configureHybridIndex,
     disableStrategy,
     withdrawStock,
     withdrawPendingFees,
     syncDividendBaseline,
     lookupCustomStock,
     lookupCustomPendingFee,
-  } = useMeTokenStockVault(meTokenAddress, catalogAddresses);
+  } = useMeTokenStockVault(meTokenAddress, catalogAddresses, eligibility.authorizeExposure);
 
   const [selectedMode, setSelectedMode] = useState<StockStrategyMode>(
     StockStrategyMode.RETIREMENT_VAULT
   );
   const [searchQuery, setSearchQuery] = useState('');
+  const [selectedCategory, setSelectedCategory] =
+    useState<StockCategoryId>('all');
+  const [availableOnly, setAvailableOnly] = useState<boolean>(false);
+  const [sortBy, setSortBy] = useState<StockSortOption>('available-first');
+  const [visibleCatalogCount, setVisibleCatalogCount] = useState<number>(12);
   const [basketDraft, setBasketDraft] = useState<BasketDraftItem[]>([]);
   const [feeToStockPct, setFeeToStockPct] = useState<number>(0);
   const [maxSlippagePct, setMaxSlippagePct] = useState<number>(2);
+  const [targetStockPct, setTargetStockPct] = useState<number>(80);
+  const [driftThresholdPct, setDriftThresholdPct] = useState<number>(5);
+  const [rebalanceCooldownMins, setRebalanceCooldownMins] =
+    useState<number>(60);
   const [allowKeeper, setAllowKeeper] = useState<boolean>(true);
   const [beneficiaryInput, setBeneficiaryInput] = useState<string>(
     walletAddress ?? ''
@@ -201,27 +223,57 @@ export function MeTokenStockVault({
   const [isLookingUpCustom, setIsLookingUpCustom] = useState<boolean>(false);
   const lookupSeqRef = useRef<number>(0);
 
-  // Invalidate any in-flight lookups and clear recovery results whenever the active MeToken changes
+  // Invalidate any in-flight lookups and reset all strategy draft & recovery inputs whenever
+  // the active MeToken changes so a previous vault's payout wallet or basket can never bleed over.
   useEffect(() => {
     lookupSeqRef.current += 1;
     setSelectedMode(StockStrategyMode.RETIREMENT_VAULT);
+    setBasketDraft([]);
+    setFeeToStockPct(0);
+    setMaxSlippagePct(2);
+    setTargetStockPct(80);
+    setDriftThresholdPct(5);
+    setRebalanceCooldownMins(60);
+    setAllowKeeper(true);
+    setBeneficiaryInput(walletAddress ?? '');
+    setShowAdvancedSettings(false);
+    setUseCustomRecoveryRecipient(false);
+    setRecoveryRecipientInput('');
+    setCustomAssetInput('');
     setIsLookingUpCustom(false);
     setCustomStockResult(null);
     setCustomFeeResult(null);
     setCustomQueriedContext(null);
     setCustomLookupError(null);
-  }, [meTokenAddress]);
+  }, [meTokenAddress, walletAddress]);
 
   // Sync draft state from on-chain config when available (preserving explicit 0% fee shares)
   useEffect(() => {
     if (!config) return;
     if (
+      config.mode === StockStrategyMode.HYBRID_INDEX ||
       config.mode === StockStrategyMode.DIVIDEND_BUYBACK ||
       config.mode === StockStrategyMode.RETIREMENT_VAULT
     ) {
       setSelectedMode(config.mode);
     } else {
       setSelectedMode(StockStrategyMode.RETIREMENT_VAULT);
+    }
+    if (config.targetStockBps > 0) {
+      setTargetStockPct(config.targetStockBps / 100);
+    }
+    if (hybridIndexConfig) {
+      if (hybridIndexConfig.targetStockBps > 0) {
+        setTargetStockPct(hybridIndexConfig.targetStockBps / 100);
+      }
+      if (hybridIndexConfig.driftThresholdBps > 0) {
+        setDriftThresholdPct(hybridIndexConfig.driftThresholdBps / 100);
+      }
+      if (hybridIndexConfig.rebalanceCooldown > 0) {
+        setRebalanceCooldownMins(
+          Math.max(1, Math.round(hybridIndexConfig.rebalanceCooldown / 60))
+        );
+      }
     }
     setFeeToStockPct(
       config.enabled
@@ -251,7 +303,7 @@ export function MeTokenStockVault({
         })
       );
     }
-  }, [config, catalog, maxFeeToStockBps]);
+  }, [config, hybridIndexConfig, catalog, maxFeeToStockBps]);
 
   const handleCustomAssetInputChange = (value: string) => {
     lookupSeqRef.current += 1;
@@ -363,17 +415,42 @@ export function MeTokenStockVault({
     }
   };
 
-  const filteredCatalog = useMemo(() => {
-    const q = searchQuery.trim().toLowerCase();
-    if (!q) return catalog.slice(0, 12);
-    return catalog
-      .filter(
-        (t) =>
-          t.symbol.toLowerCase().includes(q) ||
-          t.name.toLowerCase().includes(q)
-      )
-      .slice(0, 12);
-  }, [catalog, searchQuery]);
+  const availableCategories = useMemo(
+    () => getAvailableCategories(catalog),
+    [catalog]
+  );
+
+  const fullFilteredCatalog = useMemo(
+    () =>
+      filterAndSortStockCatalog({
+        catalog,
+        approvedStockSet,
+        isFacetInstalled,
+        category: selectedCategory,
+        availableOnly,
+        searchQuery,
+        sortBy,
+      }),
+    [
+      catalog,
+      approvedStockSet,
+      isFacetInstalled,
+      selectedCategory,
+      availableOnly,
+      searchQuery,
+      sortBy,
+    ]
+  );
+
+  const visibleCatalog = useMemo(
+    () => fullFilteredCatalog.slice(0, visibleCatalogCount),
+    [fullFilteredCatalog, visibleCatalogCount]
+  );
+
+  // Reset pagination whenever filters/search change
+  useEffect(() => {
+    setVisibleCatalogCount(12);
+  }, [selectedCategory, availableOnly, searchQuery, sortBy]);
 
   const submittedWeightsBps = useMemo(
     () => basketDraft.map((item) => Math.round((Number(item.weightPct) || 0) * 100)),
@@ -454,11 +531,22 @@ export function MeTokenStockVault({
     );
   }, [isFacetInstalled, basketDraft, approvedStockSet]);
 
+  const effectiveMode =
+    selectedMode === StockStrategyMode.HYBRID_INDEX && isPhase3Installed
+      ? StockStrategyMode.HYBRID_INDEX
+      : selectedMode === StockStrategyMode.DIVIDEND_BUYBACK && isPhase2Installed
+        ? StockStrategyMode.DIVIDEND_BUYBACK
+        : StockStrategyMode.RETIREMENT_VAULT;
+
+  const isHybridIndexMode = effectiveMode === StockStrategyMode.HYBRID_INDEX;
+  const minBasketSize = isHybridIndexMode ? 2 : 1;
+
   const canSubmitStrategy =
     isFacetInstalled &&
+    !!eligibility.authHeaders &&
     !isPaused &&
     !isSubmitting &&
-    basketDraft.length > 0 &&
+    basketDraft.length >= minBasketSize &&
     basketDraft.length <= 5 &&
     allDraftStocksApproved &&
     hasAllPositiveWeights &&
@@ -467,15 +555,27 @@ export function MeTokenStockVault({
     feeToStockPct <= maxAllowedFeePct &&
     maxSlippagePct > 0 &&
     maxSlippagePct <= 10 &&
+    (!isHybridIndexMode ||
+      (targetStockPct >= 1 &&
+        targetStockPct <= 100 &&
+        driftThresholdPct >= 0.5 &&
+        driftThresholdPct <= 50 &&
+        rebalanceCooldownMins >= 1)) &&
     (!beneficiaryInput || isAddress(beneficiaryInput));
 
-  const effectiveAllowKeeper =
-    allowKeeper && (!isFacetInstalled || isHubAssetApprovedForKeeper);
+  const hasPriorVaultConfig = Boolean(
+    config?.beneficiary && config.beneficiary !== zeroAddress
+  );
+  const requiresLegacyBackfillForKeeper =
+    isHybridIndexMode &&
+    isPhase3Installed &&
+    hasPriorVaultConfig &&
+    !hybridIndexConfig?.trackedStocksSynced;
 
-  const effectiveMode =
-    selectedMode === StockStrategyMode.DIVIDEND_BUYBACK && isPhase2Installed
-      ? StockStrategyMode.DIVIDEND_BUYBACK
-      : StockStrategyMode.RETIREMENT_VAULT;
+  const effectiveAllowKeeper =
+    allowKeeper &&
+    (!isFacetInstalled || isHubAssetApprovedForKeeper) &&
+    !requiresLegacyBackfillForKeeper;
 
   const handleSaveStrategy = async () => {
     if (!canSubmitStrategy) return;
@@ -484,6 +584,21 @@ export function MeTokenStockVault({
         ? beneficiaryInput
         : zeroAddress
     ) as Address;
+
+    if (isHybridIndexMode) {
+      await configureHybridIndex({
+        feeToStockBps: Math.round(feeToStockPct * 100),
+        maxSlippageBps: Math.round(maxSlippagePct * 100),
+        targetStockBps: Math.round(targetStockPct * 100),
+        driftThresholdBps: Math.round(driftThresholdPct * 100),
+        rebalanceCooldown: Math.round(rebalanceCooldownMins * 60),
+        allowKeeperExecution: effectiveAllowKeeper,
+        beneficiary,
+        basketStocks: basketDraft.map((b) => b.address),
+        basketWeightsBps: submittedWeightsBps,
+      });
+      return;
+    }
 
     await configureStrategy({
       mode: effectiveMode,
@@ -499,6 +614,7 @@ export function MeTokenStockVault({
   const modeDisplayName = (mode: StockStrategyMode) => {
     if (mode === StockStrategyMode.RETIREMENT_VAULT) return 'Save Stocks';
     if (mode === StockStrategyMode.DIVIDEND_BUYBACK) return 'Dividend Buyback';
+    if (mode === StockStrategyMode.HYBRID_INDEX) return 'Stock Index';
     return STOCK_STRATEGY_LABELS[mode];
   };
 
@@ -555,6 +671,35 @@ export function MeTokenStockVault({
               />
             </div>
 
+            {isFacetInstalled && !eligibility.authHeaders && (
+              <Alert>
+                <ShieldCheck className="h-4 w-4" />
+                <AlertTitle>Stock Vault pilot access</AlertTitle>
+                <AlertDescription className="space-y-2">
+                  <p>
+                    New stock activity is available to invited accounts in
+                    supported locations. Sign in to check access.
+                  </p>
+                  {eligibility.error && <p role="alert">{eligibility.error}</p>}
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    disabled={
+                      !eligibility.canCheck ||
+                      eligibility.isChecking ||
+                      isSubmitting
+                    }
+                    onClick={() => void eligibility.checkEligibility()}
+                  >
+                    {eligibility.isChecking
+                      ? 'Checking eligibility…'
+                      : 'Check eligibility'}
+                  </Button>
+                </AlertDescription>
+              </Alert>
+            )}
+
             {!isFacetInstalled && !vaultLoading && (
               <Alert>
                 <AlertTriangle className="h-4 w-4" />
@@ -573,11 +718,22 @@ export function MeTokenStockVault({
                   isPhase2Installed ? 'lg:grid-cols-4' : 'sm:grid-cols-3'
                 }`}
               >
-                <div className="rounded-lg border bg-muted/20 p-3 space-y-1">
+                <div className="rounded-lg border bg-muted/20 p-3 space-y-1.5">
                   <p className="text-xs text-muted-foreground">Strategy</p>
                   <p className="font-semibold text-sm">
                     {config?.enabled ? modeDisplayName(config.mode) : 'Not set'}
                   </p>
+                  {config?.enabled && (
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      className="h-7 px-2.5 text-xs"
+                      onClick={disableStrategy}
+                      disabled={isSubmitting}
+                    >
+                      Disable Strategy
+                    </Button>
+                  )}
                 </div>
 
                 <div className="rounded-lg border bg-muted/20 p-3 space-y-1">
@@ -661,6 +817,148 @@ export function MeTokenStockVault({
             )}
           </CardContent>
         </Card>
+
+        {/* Unavailable valuation fallback for Hybrid Index */}
+        {isPhase3Installed &&
+          config?.enabled &&
+          config?.mode === StockStrategyMode.HYBRID_INDEX &&
+          !hybridIndexSnapshot && (
+            <Card>
+              <CardHeader className="pb-2">
+                <div className="flex items-center justify-between gap-2 flex-wrap">
+                  <CardTitle className="text-base flex items-center gap-2">
+                    <TrendingUp className="h-4 w-4" />
+                    <span>Index Allocation</span>
+                  </CardTitle>
+                  <Badge variant="secondary" className="text-xs">
+                    Valuation unavailable
+                  </Badge>
+                </div>
+                <CardDescription className="text-xs">
+                  Live USD valuation is temporarily unavailable (price feeds may
+                  be paused outside market hours or the RPC request failed).
+                  Direct stock withdrawals and recovery remain available below.
+                </CardDescription>
+              </CardHeader>
+            </Card>
+          )}
+
+        {/* Live Hybrid Index Allocation (Target vs. Actual) */}
+        {isPhase3Installed &&
+          config?.mode === StockStrategyMode.HYBRID_INDEX &&
+          hybridIndexSnapshot &&
+          hybridIndexSnapshot.stocks.length > 0 && (
+            <Card>
+              <CardHeader className="pb-3">
+                <div className="flex items-center justify-between gap-2 flex-wrap">
+                  <CardTitle className="text-base flex items-center gap-2">
+                    <TrendingUp className="h-4 w-4" />
+                    <span>Index Allocation</span>
+                    <InfoTip
+                      label="About index allocation"
+                      content="Compares your live vault stock weights against your target index allocation using Chainlink USD prices."
+                    />
+                  </CardTitle>
+                  <Badge
+                    variant={
+                      hybridIndexSnapshot.needsRebalance
+                        ? 'secondary'
+                        : 'default'
+                    }
+                    className="text-xs"
+                  >
+                    {hybridIndexSnapshot.needsRebalance
+                      ? 'Rebalance ready'
+                      : 'Balanced'}
+                  </Badge>
+                </div>
+                <CardDescription className="text-xs">
+                  Target {(hybridIndexSnapshot.targetStockBps / 100).toFixed(0)}
+                  % stocks · Actual{' '}
+                  {(hybridIndexSnapshot.actualStockBps / 100).toFixed(1)}%
+                  stocks
+                </CardDescription>
+              </CardHeader>
+              <CardContent className="space-y-2.5">
+                {hybridIndexSnapshot.stocks.map((addr, idx) => {
+                  const meta = catalog.find(
+                    (t) =>
+                      t.contractAddress.toLowerCase() === addr.toLowerCase()
+                  );
+                  const targetStockWeightBps =
+                    hybridIndexSnapshot.targetWeightsBps[idx] ?? 0;
+                  const targetOfVaultPct =
+                    (hybridIndexSnapshot.targetStockBps * targetStockWeightBps) /
+                    1_000_000;
+                  const actualOfVaultPct =
+                    hybridIndexSnapshot.totalVaultUsdWad > BigInt(0)
+                      ? Number(
+                          ((hybridIndexSnapshot.stockUsdValuesWad[idx] ??
+                            BigInt(0)) *
+                            BigInt(10_000)) /
+                            hybridIndexSnapshot.totalVaultUsdWad
+                        ) / 100
+                      : 0;
+                  const driftPct =
+                    Number(hybridIndexSnapshot.driftBps[idx] ?? BigInt(0)) /
+                    100;
+                  return (
+                    <div
+                      key={addr}
+                      className="flex items-center justify-between gap-3 rounded-lg border p-3 text-sm"
+                    >
+                      <div className="flex items-center gap-2.5 min-w-0">
+                        <StockAvatar
+                          iconUrl={meta?.iconUrl}
+                          symbol={meta?.symbol ?? addr.slice(0, 6)}
+                          name={meta?.name}
+                        />
+                        <div className="min-w-0">
+                          <div className="flex items-center gap-1.5 flex-wrap">
+                            <p className="font-medium text-sm">
+                              {meta?.symbol ?? addr.slice(0, 10)}
+                            </p>
+                            {targetStockWeightBps === 0 && (
+                              <Badge variant="secondary" className="text-[10px]">
+                                Off-basket
+                              </Badge>
+                            )}
+                          </div>
+                          <p className="text-xs text-muted-foreground">
+                            {targetStockWeightBps === 0
+                              ? `Actual ${actualOfVaultPct.toFixed(1)}% of vault`
+                              : `Target ${targetOfVaultPct.toFixed(1)}% of vault · Actual ${actualOfVaultPct.toFixed(1)}%`}
+                          </p>
+                        </div>
+                      </div>
+                      <Badge
+                        variant="outline"
+                        className="text-xs shrink-0 font-mono"
+                      >
+                        {driftPct >= 0 ? '+' : ''}
+                        {driftPct.toFixed(1)}%
+                      </Badge>
+                    </div>
+                  );
+                })}
+              </CardContent>
+            </Card>
+          )}
+
+        {/* Incomplete on-chain history notice (address-based recovery remains usable below) */}
+        {isFacetInstalled && inventoryHistoryIncomplete && (
+          <Alert>
+            <AlertTriangle className="h-4 w-4" />
+            <AlertTitle className="text-sm">
+              Incomplete holdings history
+            </AlertTitle>
+            <AlertDescription className="text-xs">
+              Could not load full on-chain stock history from the RPC. Showing
+              cached and known holdings — if an older off-basket stock is
+              missing, use Recover Unlisted Tokens below.
+            </AlertDescription>
+          </Alert>
+        )}
 
         {/* Held Stock Positions */}
         {isFacetInstalled && positions.length > 0 && (
@@ -783,8 +1081,19 @@ export function MeTokenStockVault({
                       <Button
                         variant="outline"
                         size="sm"
-                        disabled={isSubmitting || pos.rawBalance === BigInt(0)}
-                        onClick={() => withdrawStock(pos.stock, pos.rawBalance)}
+                        disabled={
+                          isSubmitting ||
+                          pos.rawBalance === BigInt(0) ||
+                          !defaultRecoveryDestination
+                        }
+                        onClick={() => {
+                          if (!defaultRecoveryDestination) return;
+                          withdrawStock(
+                            pos.stock,
+                            pos.rawBalance,
+                            defaultRecoveryDestination
+                          );
+                        }}
                       >
                         Withdraw
                       </Button>
@@ -797,6 +1106,7 @@ export function MeTokenStockVault({
         )}
 
         {/* Strategy & Basket Configurator */}
+        {isFacetInstalled && eligibility.authHeaders && (
         <Card>
           <CardHeader className="pb-3">
             <CardTitle className="text-base flex items-center gap-2">
@@ -818,7 +1128,7 @@ export function MeTokenStockVault({
                   content="Choose whether to simply accumulate stocks for yourself, or automatically route verified stock dividends back into your token's locked backing."
                 />
               </div>
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
                 <div
                   className={`relative rounded-lg border transition-colors ${
                     effectiveMode === StockStrategyMode.RETIREMENT_VAULT
@@ -888,6 +1198,44 @@ export function MeTokenStockVault({
                     />
                   </div>
                 </div>
+
+                <div
+                  className={`relative rounded-lg border transition-colors ${
+                    effectiveMode === StockStrategyMode.HYBRID_INDEX
+                      ? 'border-primary bg-primary/5'
+                      : 'border-border hover:bg-muted/40'
+                  } ${!isPhase3Installed ? 'opacity-60' : ''}`}
+                >
+                  <button
+                    type="button"
+                    disabled={!isPhase3Installed}
+                    onClick={() =>
+                      setSelectedMode(StockStrategyMode.HYBRID_INDEX)
+                    }
+                    className={`w-full p-3 pr-9 text-left ${
+                      !isPhase3Installed ? 'cursor-not-allowed' : ''
+                    }`}
+                  >
+                    <div className="flex items-center gap-1.5 flex-wrap">
+                      <span className="font-medium text-sm">Stock Index</span>
+                      {!isPhase3Installed && (
+                        <Badge variant="secondary" className="text-[10px]">
+                          Coming soon
+                        </Badge>
+                      )}
+                    </div>
+                    <p className="text-xs text-muted-foreground mt-1">
+                      Keep a balanced 2–5 stock index with keeper/CLI
+                      rebalancing.
+                    </p>
+                  </button>
+                  <div className="absolute top-2.5 right-2.5">
+                    <InfoTip
+                      label="About Stock Index"
+                      content="Choose 2 to 5 approved stocks and a target stock-vs-cash split. Authorized keepers or operator CLI rebalance only when weights drift past your threshold."
+                    />
+                  </div>
+                </div>
               </div>
             </div>
 
@@ -908,6 +1256,12 @@ export function MeTokenStockVault({
                   Total: {formattedTotalWeight}
                 </Badge>
               </div>
+
+              {isHybridIndexMode && basketDraft.length < 2 && (
+                <p className="text-xs text-destructive">
+                  Pick at least 2 approved stocks for a Stock Index.
+                </p>
+              )}
 
               {basketDraft.length > 0 &&
                 (totalWeightBps !== 10_000 || !hasAllPositiveWeights) && (
@@ -1002,33 +1356,90 @@ export function MeTokenStockVault({
                 <div className="space-y-0.5 min-w-0">
                   <div className="flex items-center gap-1.5">
                     <Label htmlFor="allow-keeper" className="text-sm">
-                      Auto-invest
+                      {isHybridIndexMode
+                        ? 'Allow keeper rebalancing'
+                        : 'Auto-invest'}
                     </Label>
                     <InfoTip
-                      label="About auto-invest"
+                      label={
+                        isHybridIndexMode
+                          ? 'About keeper rebalancing'
+                          : 'About auto-invest'
+                      }
                       content={
                         isFacetInstalled && !isHubAssetApprovedForKeeper
-                          ? `Auto-invest isn't enabled for ${
+                          ? `${
+                              isHybridIndexMode
+                                ? 'Keeper rebalancing'
+                                : 'Auto-invest'
+                            } isn't enabled for ${
                               hubAsset?.symbol ?? 'this token'
                             } yet. You can still convert fees manually.`
-                          : 'Lets an automated keeper buy your stocks (and harvest dividends in Dividend Buyback mode) using live price-protection limits so you do not have to run trades yourself.'
+                          : isHybridIndexMode
+                            ? 'Authorizes an opted-in keeper or operator CLI to execute index rebalances within your drift, cooldown, and price-protection limits. Automated background scheduling is not enabled yet.'
+                            : 'Lets an automated keeper buy your stocks (and harvest dividends in Dividend Buyback mode) using live price-protection limits so you do not have to run trades yourself.'
                       }
                     />
                   </div>
                   <p className="text-xs text-muted-foreground">
                     {isFacetInstalled && !isHubAssetApprovedForKeeper
                       ? `Not available for ${hubAsset?.symbol ?? 'this hub'}`
-                      : 'Buy stocks automatically as fees come in.'}
+                      : requiresLegacyBackfillForKeeper
+                        ? 'Legacy holdings backfill required before enabling keeper rebalancing.'
+                        : isHybridIndexMode
+                          ? 'Authorize opted-in keepers or operator CLI to rebalance within your limits.'
+                          : 'Buy stocks automatically as fees come in.'}
                   </p>
                 </div>
                 <Switch
                   id="allow-keeper"
                   checked={effectiveAllowKeeper}
-                  disabled={isFacetInstalled && !isHubAssetApprovedForKeeper}
+                  disabled={
+                    (isFacetInstalled && !isHubAssetApprovedForKeeper) ||
+                    requiresLegacyBackfillForKeeper
+                  }
                   onCheckedChange={setAllowKeeper}
                 />
               </div>
             </div>
+
+            {/* Phase 3: Target Stock vs. Cash Buffer Allocation */}
+            {isHybridIndexMode && (
+              <div className="rounded-lg border bg-muted/20 p-3 space-y-2">
+                <div className="flex items-center justify-between gap-2 flex-wrap">
+                  <div className="flex items-center gap-1.5">
+                    <Label htmlFor="target-stock-pct" className="text-sm">
+                      Target stock allocation (1–100%)
+                    </Label>
+                    <InfoTip
+                      label="About target stock allocation"
+                      content={`Percentage of your vault kept in your stock index; the remaining ${(
+                        100 - targetStockPct
+                      ).toFixed(0)}% stays as a ${
+                        hubAsset?.symbol ?? 'stablecoin'
+                      } cash buffer.`}
+                    />
+                  </div>
+                  <span className="text-xs text-muted-foreground">
+                    {targetStockPct}% stocks · {(100 - targetStockPct).toFixed(0)}
+                    % {hubAsset?.symbol ?? 'USDC'} buffer
+                  </span>
+                </div>
+                <Input
+                  id="target-stock-pct"
+                  type="number"
+                  min={1}
+                  max={100}
+                  step={5}
+                  value={targetStockPct}
+                  onChange={(e) =>
+                    setTargetStockPct(
+                      Math.max(1, Math.min(100, Number(e.target.value) || 80))
+                    )
+                  }
+                />
+              </div>
+            )}
 
             {/* Collapsible Advanced Settings */}
             <div>
@@ -1089,6 +1500,69 @@ export function MeTokenStockVault({
                         onChange={(e) => setBeneficiaryInput(e.target.value)}
                       />
                     </div>
+
+                    {isHybridIndexMode && (
+                      <>
+                        <div className="space-y-1.5">
+                          <div className="flex items-center gap-1.5">
+                            <Label
+                              htmlFor="index-drift-pct"
+                              className="text-xs"
+                            >
+                              Rebalance drift threshold (0.5–50%)
+                            </Label>
+                            <InfoTip
+                              label="About drift threshold"
+                              content="Minimum weight drift before auto-invest can rebalance your index."
+                            />
+                          </div>
+                          <Input
+                            id="index-drift-pct"
+                            type="number"
+                            min={0.5}
+                            max={50}
+                            step={0.5}
+                            value={driftThresholdPct}
+                            onChange={(e) =>
+                              setDriftThresholdPct(
+                                Math.max(
+                                  0.5,
+                                  Math.min(50, Number(e.target.value) || 5)
+                                )
+                              )
+                            }
+                          />
+                        </div>
+
+                        <div className="space-y-1.5">
+                          <div className="flex items-center gap-1.5">
+                            <Label
+                              htmlFor="index-cooldown-mins"
+                              className="text-xs"
+                            >
+                              Rebalance cooldown (minutes)
+                            </Label>
+                            <InfoTip
+                              label="About rebalance cooldown"
+                              content="Minimum wait time between automated keeper rebalances."
+                            />
+                          </div>
+                          <Input
+                            id="index-cooldown-mins"
+                            type="number"
+                            min={1}
+                            max={10080}
+                            step={15}
+                            value={rebalanceCooldownMins}
+                            onChange={(e) =>
+                              setRebalanceCooldownMins(
+                                Math.max(1, Number(e.target.value) || 60)
+                              )
+                            }
+                          />
+                        </div>
+                      </>
+                    )}
                   </div>
                 </div>
               )}
@@ -1117,23 +1591,99 @@ export function MeTokenStockVault({
               )}
             </div>
 
-            {/* Stock Catalog */}
+            {/* Stock Catalog with Discovery Filters & Pagination */}
             <div className="border-t pt-4 space-y-3">
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
                 <div className="flex items-center gap-1.5">
                   <Label className="text-sm font-medium">Browse Stocks</Label>
                   <InfoTip
                     label="About stock catalog"
-                    content="Live Coinbase Tokenized Stocks on Base. Only stocks marked Approved can be added to your vault."
+                    content="Live Coinbase Tokenized Stocks on Base. Filter by category or search by company name, ticker, or industry."
                   />
                 </div>
                 <Input
-                  placeholder="Search stocks (e.g. GOOGLc, TSLAc)"
+                  placeholder="Search stocks or industry (e.g. Tech, GOOGLc)"
                   value={searchQuery}
                   onChange={(e) => setSearchQuery(e.target.value)}
-                  className="w-full sm:w-64"
+                  className="w-full sm:w-72"
                 />
               </div>
+
+              {/* Horizontally scrollable category / sector filter pills */}
+              {!catalogLoading && !catalogError && catalog.length > 0 && (
+                <div className="space-y-2">
+                  <div
+                    role="tablist"
+                    aria-label="Stock categories"
+                    className="flex items-center gap-1.5 overflow-x-auto pb-1 -mx-1 px-1"
+                  >
+                    {availableCategories.map((cat) => {
+                      const active = selectedCategory === cat.id;
+                      return (
+                        <button
+                          key={cat.id}
+                          type="button"
+                          role="tab"
+                          aria-selected={active}
+                          onClick={() => setSelectedCategory(cat.id)}
+                          className={`px-3 py-1 rounded-full text-xs font-medium whitespace-nowrap border transition-colors shrink-0 ${
+                            active
+                              ? 'bg-primary text-primary-foreground border-primary'
+                              : 'bg-background text-muted-foreground border-border hover:bg-muted/50'
+                          }`}
+                        >
+                          {cat.label}
+                        </button>
+                      );
+                    })}
+                  </div>
+
+                  {/* Compact Available-now toggle + Sort selector */}
+                  <div className="flex items-center justify-between gap-2 flex-wrap">
+                    <div className="flex items-center gap-2">
+                      {isFacetInstalled && (
+                        <button
+                          type="button"
+                          aria-pressed={availableOnly}
+                          onClick={() => setAvailableOnly((prev) => !prev)}
+                          className={`px-2.5 py-1 rounded-md text-xs font-medium border transition-colors ${
+                            availableOnly
+                              ? 'bg-primary/10 text-primary border-primary'
+                              : 'bg-background text-muted-foreground border-border hover:bg-muted/50'
+                          }`}
+                        >
+                          Available now
+                        </button>
+                      )}
+                      <span className="text-xs text-muted-foreground">
+                        Showing {visibleCatalog.length} of{' '}
+                        {fullFilteredCatalog.length}
+                      </span>
+                    </div>
+
+                    <div className="flex items-center gap-1.5">
+                      <Label
+                        htmlFor="stock-catalog-sort"
+                        className="text-xs text-muted-foreground"
+                      >
+                        Sort
+                      </Label>
+                      <select
+                        id="stock-catalog-sort"
+                        value={sortBy}
+                        onChange={(e) =>
+                          setSortBy(e.target.value as StockSortOption)
+                        }
+                        className="h-7 rounded-md border border-input bg-background px-2 text-xs focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+                      >
+                        <option value="available-first">Available first</option>
+                        <option value="popular">Popular</option>
+                        <option value="a-z">A–Z</option>
+                      </select>
+                    </div>
+                  </div>
+                </div>
+              )}
 
               {catalogLoading ? (
                 <div className="flex items-center gap-2 text-sm text-muted-foreground py-4">
@@ -1144,84 +1694,107 @@ export function MeTokenStockVault({
                 <Alert variant="destructive">
                   <AlertDescription>{catalogError}</AlertDescription>
                 </Alert>
+              ) : visibleCatalog.length === 0 ? (
+                <p className="text-xs sm:text-sm text-muted-foreground rounded-lg border border-dashed p-4 text-center">
+                  No stocks match your current filters.
+                </p>
               ) : (
-                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
-                  {filteredCatalog.map((stock) => {
-                    const stockKey = stock.contractAddress.toLowerCase();
-                    const selected = basketDraft.some(
-                      (b) => b.address.toLowerCase() === stockKey
-                    );
-                    const isApprovedOnchain =
-                      !isFacetInstalled || approvedStockSet.has(stockKey);
-                    return (
-                      <div
-                        key={stock.contractAddress}
-                        className="flex items-center justify-between gap-2.5 rounded-lg border p-2.5 text-sm"
-                      >
-                        <div className="flex items-center gap-2.5 min-w-0">
-                          <StockAvatar
-                            iconUrl={stock.iconUrl}
-                            symbol={stock.symbol}
-                            name={stock.name}
-                          />
-                          <div className="min-w-0">
-                            <div className="flex items-center gap-1.5 flex-wrap">
-                              <p className="font-semibold text-sm leading-tight">
-                                {stock.symbol}
-                              </p>
-                              {isFacetInstalled && (
-                                <Badge
-                                  variant={
-                                    isApprovedOnchain ? 'default' : 'outline'
-                                  }
-                                  className="text-[10px] px-1.5 py-0"
-                                >
-                                  {isApprovedOnchain ? 'Approved' : 'Soon'}
-                                </Badge>
-                              )}
-                            </div>
-                            <p className="text-xs text-muted-foreground line-clamp-2 break-words leading-snug">
-                              {stock.name}
-                            </p>
-                          </div>
-                        </div>
-                        <Button
-                          size="sm"
-                          className="shrink-0 h-8 px-2.5"
-                          variant={selected ? 'secondary' : 'outline'}
-                          disabled={
-                            selected ||
-                            basketDraft.length >= 5 ||
-                            !isApprovedOnchain
-                          }
-                          onClick={() =>
-                            handleAddStock(
-                              stock.contractAddress,
-                              stock.symbol,
-                              stock.name,
-                              stock.iconUrl
-                            )
-                          }
+                <div className="space-y-3">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
+                    {visibleCatalog.map((stock) => {
+                      const stockKey = stock.contractAddress.toLowerCase();
+                      const selected = basketDraft.some(
+                        (b) => b.address.toLowerCase() === stockKey
+                      );
+                      const isApprovedOnchain =
+                        !isFacetInstalled || approvedStockSet.has(stockKey);
+                      return (
+                        <div
+                          key={stock.contractAddress}
+                          className="flex items-center justify-between gap-2.5 rounded-lg border p-2.5 text-sm"
                         >
-                          {selected ? (
-                            'Added'
-                          ) : !isApprovedOnchain ? (
-                            'Soon'
-                          ) : (
-                            <>
-                              <Plus className="h-3.5 w-3.5 mr-1" />
-                              Add
-                            </>
-                          )}
-                        </Button>
-                      </div>
-                    );
-                  })}
+                          <div className="flex items-center gap-2.5 min-w-0">
+                            <StockAvatar
+                              iconUrl={stock.iconUrl}
+                              symbol={stock.symbol}
+                              name={stock.name}
+                            />
+                            <div className="min-w-0">
+                              <div className="flex items-center gap-1.5 flex-wrap">
+                                <p className="font-semibold text-sm leading-tight">
+                                  {stock.symbol}
+                                </p>
+                                {isFacetInstalled && (
+                                  <Badge
+                                    variant={
+                                      isApprovedOnchain ? 'default' : 'outline'
+                                    }
+                                    className="text-[10px] px-1.5 py-0"
+                                  >
+                                    {isApprovedOnchain ? 'Approved' : 'Soon'}
+                                  </Badge>
+                                )}
+                              </div>
+                              <p className="text-xs text-muted-foreground line-clamp-2 break-words leading-snug">
+                                {stock.name}
+                              </p>
+                            </div>
+                          </div>
+                          <Button
+                            size="sm"
+                            className="shrink-0 h-8 px-2.5"
+                            variant={selected ? 'secondary' : 'outline'}
+                            disabled={
+                              selected ||
+                              basketDraft.length >= 5 ||
+                              !isApprovedOnchain
+                            }
+                            onClick={() =>
+                              handleAddStock(
+                                stock.contractAddress,
+                                stock.symbol,
+                                stock.name,
+                                stock.iconUrl
+                              )
+                            }
+                          >
+                            {selected ? (
+                              'Added'
+                            ) : !isApprovedOnchain ? (
+                              'Soon'
+                            ) : (
+                              <>
+                                <Plus className="h-3.5 w-3.5 mr-1" />
+                                Add
+                              </>
+                            )}
+                          </Button>
+                        </div>
+                      );
+                    })}
+                  </div>
+
+                  {visibleCatalog.length < fullFilteredCatalog.length && (
+                    <div className="flex justify-center">
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        onClick={() =>
+                          setVisibleCatalogCount((prev) => prev + 12)
+                        }
+                      >
+                        Show more ({fullFilteredCatalog.length - visibleCatalog.length}{' '}
+                        remaining)
+                      </Button>
+                    </div>
+                  )}
                 </div>
               )}
             </div>
           </CardContent>
         </Card>
+        )}
 
         {/* Collapsible Asset Recovery */}
         {isFacetInstalled && (

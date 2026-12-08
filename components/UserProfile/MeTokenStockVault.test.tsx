@@ -12,9 +12,15 @@ const mocks = vi.hoisted(() => ({
   lookupCustomStock: vi.fn(),
   lookupCustomPendingFee: vi.fn(),
   configureStrategy: vi.fn(),
+  configureHybridIndex: vi.fn(),
   disableStrategy: vi.fn(),
   refetch: vi.fn(),
   vaultOverride: {} as Record<string, any>,
+  eligibility: vi.fn(),
+}));
+
+vi.mock('@/lib/hooks/metokens/useStockVaultEligibility', () => ({
+  useStockVaultEligibility: mocks.eligibility,
 }));
 
 const MOCK_STOCKS = [
@@ -25,6 +31,28 @@ const MOCK_STOCKS = [
     decimals: 8,
     iconUrl: 'https://assets.coinbase.com/googlc.png',
     multiplier: 1.0,
+    isin: null,
+    totalSupply: 500,
+  },
+  {
+    contractAddress: '0xb20000000000000000000000000000000000aaaa',
+    symbol: 'AAPLc',
+    name: 'Apple Tokenized Stock',
+    decimals: 8,
+    iconUrl: null,
+    multiplier: 1.0,
+    isin: null,
+    totalSupply: 1000,
+  },
+  {
+    contractAddress: '0xb20000000000000000000000000000000000bbbb',
+    symbol: 'SPYc',
+    name: 'SPDR S&P 500 ETF',
+    decimals: 8,
+    iconUrl: null,
+    multiplier: 1.0,
+    isin: null,
+    totalSupply: 800,
   },
 ];
 
@@ -42,6 +70,7 @@ const DEFAULT_CONFIG = {
 
 const DEFAULT_APPROVED_SET = new Set<string>([
   '0xb2000000000000000000002d0ba3164cc74f58b7',
+  '0xb20000000000000000000000000000000000aaaa',
 ]);
 
 vi.mock('@/lib/hooks/metokens/useTokenizedStocks', () => ({
@@ -57,6 +86,7 @@ vi.mock('@/lib/hooks/metokens/useMeTokenStockVault', () => ({
   useMeTokenStockVault: () => ({
     isFacetInstalled: true,
     isPhase2Installed: true,
+    isPhase3Installed: true,
     isPaused: false,
     maxFeeToStockBps: 5000,
     meTokenOwner: '0x4444444444444444444444444444444444444444',
@@ -67,10 +97,13 @@ vi.mock('@/lib/hooks/metokens/useMeTokenStockVault', () => ({
     },
     isHubAssetApprovedForKeeper: true,
     config: DEFAULT_CONFIG,
+    hybridIndexConfig: null,
+    hybridIndexSnapshot: null,
     pendingFees: BigInt(0),
     pendingFeeBalances: [],
     approvedStockSet: DEFAULT_APPROVED_SET,
     positions: [],
+    inventoryHistoryIncomplete: false,
     dividendPositionsByStock: {},
     cumulativeDividendDonated: BigInt(0),
     loading: false,
@@ -78,6 +111,7 @@ vi.mock('@/lib/hooks/metokens/useMeTokenStockVault', () => ({
     error: null,
     refetch: mocks.refetch,
     configureStrategy: mocks.configureStrategy,
+    configureHybridIndex: mocks.configureHybridIndex,
     disableStrategy: mocks.disableStrategy,
     fundVault: vi.fn(),
     withdrawStock: mocks.withdrawStock,
@@ -117,13 +151,21 @@ function setInputValue(input: HTMLInputElement, value: string) {
   input.dispatchEvent(new Event('input', { bubbles: true }));
 }
 
-describe('MeTokenStockVault recovery UI', () => {
+describe('MeTokenStockVault', () => {
   let root: Root;
   let container: HTMLDivElement;
 
   beforeEach(() => {
     vi.resetAllMocks();
     mocks.vaultOverride = {};
+    mocks.eligibility.mockReturnValue({
+      authHeaders: { Authorization: 'Bearer test-token' },
+      isChecking: false,
+      canCheck: true,
+      error: null,
+      checkEligibility: vi.fn(),
+      authorizeExposure: vi.fn().mockResolvedValue(true),
+    });
     vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
     container = document.createElement('div');
     document.body.appendChild(container);
@@ -136,6 +178,72 @@ describe('MeTokenStockVault recovery UI', () => {
     });
     container.remove();
     vi.unstubAllGlobals();
+  });
+
+  it('keeps enrollment closed while leaving strategy disable and recovery available', async () => {
+    mocks.eligibility.mockReturnValue({
+      authHeaders: null,
+      isChecking: false,
+      canCheck: true,
+      error: null,
+      checkEligibility: vi.fn(),
+      authorizeExposure: vi.fn().mockResolvedValue(false),
+    });
+
+    mocks.vaultOverride = {
+      inventoryHistoryIncomplete: true,
+    };
+
+    await act(async () => {
+      root.render(<MeTokenStockVault meToken={METOKEN_A} />);
+    });
+
+    expect(container.textContent).toContain('Check eligibility');
+    expect(container.textContent).toContain('Incomplete holdings history');
+    expect(container.textContent).not.toContain('Set Up Your Vault');
+    expect(container.textContent).not.toContain('Save Stock Strategy');
+    expect(container.textContent).toContain('Recover Unlisted Tokens');
+    const disable = Array.from(container.querySelectorAll('button')).find(
+      (button) => button.textContent?.trim() === 'Disable Strategy'
+    );
+    expect(disable?.disabled).toBe(false);
+    await act(async () => disable?.click());
+    expect(mocks.disableStrategy).toHaveBeenCalledOnce();
+  });
+
+  it('shows the enrollment controls after a successful eligibility check', async () => {
+    const checkEligibility = vi.fn();
+    mocks.eligibility.mockReturnValue({
+      authHeaders: null,
+      isChecking: false,
+      canCheck: true,
+      error: null,
+      checkEligibility,
+      authorizeExposure: vi.fn(),
+    });
+    await act(async () => {
+      root.render(<MeTokenStockVault meToken={METOKEN_A} />);
+    });
+    const check = Array.from(container.querySelectorAll('button')).find(
+      (button) => button.textContent?.trim() === 'Check eligibility'
+    );
+    await act(async () => check?.click());
+    expect(checkEligibility).toHaveBeenCalledOnce();
+
+    mocks.eligibility.mockReturnValue({
+      authHeaders: { Authorization: 'Bearer test-access-token' },
+      isChecking: false,
+      canCheck: true,
+      error: null,
+      checkEligibility,
+      authorizeExposure: vi.fn(),
+    });
+    await act(async () => {
+      root.render(<MeTokenStockVault meToken={METOKEN_A} />);
+    });
+    expect(container.textContent).toContain('Set Up Your Vault');
+    expect(container.textContent).toContain('Save Stock Strategy');
+    expect(container.textContent).not.toContain('Check eligibility');
   });
 
   it('discards in-flight recovery results when meToken changes', async () => {
@@ -821,6 +929,253 @@ describe('MeTokenStockVault recovery UI', () => {
     expect(withdrawFeeBtn.disabled).toBe(true);
     expect(container.textContent).not.toContain(
       '0x4444444444444444444444444444444444444444'
+    );
+  });
+
+  it('enforces 2-stock minimum in Phase 3 Stock Index mode and submits configureHybridIndex', async () => {
+    mocks.vaultOverride = {
+      isPhase3Installed: true,
+      config: {
+        ...DEFAULT_CONFIG,
+        feeToStockBps: 2000,
+        beneficiary: ELIGIBLE_RECIPIENT,
+        basketStocks: [CUSTOM_STOCK],
+        basketWeightsBps: [10_000],
+      },
+    };
+
+    await act(async () => {
+      root.render(<MeTokenStockVault meToken={METOKEN_A} />);
+    });
+
+    const indexModeBtn = Array.from(container.querySelectorAll('button')).find(
+      (b) => b.textContent?.includes('Stock Index')
+    ) as HTMLButtonElement;
+    expect(indexModeBtn).toBeTruthy();
+
+    await act(async () => {
+      indexModeBtn.click();
+    });
+
+    // With only 1 stock, shows inline guidance and Save is disabled
+    expect(container.textContent).toContain(
+      'Pick at least 2 approved stocks for a Stock Index.'
+    );
+    const saveBtn = Array.from(container.querySelectorAll('button')).find((b) =>
+      b.textContent?.includes('Save Stock Strategy')
+    ) as HTMLButtonElement;
+    expect(saveBtn.disabled).toBe(true);
+
+    // Add AAPLc (2nd approved stock) -> weights auto-split 50/50 and Save unlocks
+    const addButtons = Array.from(container.querySelectorAll('button')).filter(
+      (b) => b.textContent?.trim() === 'Add'
+    ) as HTMLButtonElement[];
+    expect(addButtons.length).toBeGreaterThan(0);
+    await act(async () => {
+      addButtons[0].click();
+    });
+
+    expect(saveBtn.disabled).toBe(false);
+    await act(async () => {
+      saveBtn.click();
+    });
+
+    expect(mocks.configureHybridIndex).toHaveBeenCalledWith(
+      expect.objectContaining({
+        targetStockBps: 8000,
+        driftThresholdBps: 500,
+        rebalanceCooldown: 3600,
+        allowKeeperExecution: false,
+        basketWeightsBps: [5000, 5000],
+      })
+    );
+    expect(container.textContent).toContain(
+      'Legacy holdings backfill required before enabling keeper rebalancing.'
+    );
+  });
+
+  it('filters catalog by category pills and Available now toggle, and renders live Index Allocation', async () => {
+    mocks.vaultOverride = {
+      isPhase3Installed: true,
+      config: {
+        ...DEFAULT_CONFIG,
+        mode: StockStrategyMode.HYBRID_INDEX,
+        targetStockBps: 8000,
+        basketStocks: [
+          CUSTOM_STOCK,
+          '0xb20000000000000000000000000000000000aaaa',
+        ],
+        basketWeightsBps: [6000, 4000],
+      },
+      hybridIndexSnapshot: {
+        hubAsset: '0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913',
+        totalVaultUsdWad: BigInt('10000000000000000000000'),
+        stableCashUsdWad: BigInt('2000000000000000000000'),
+        totalStocksUsdWad: BigInt('8000000000000000000000'),
+        targetStockBps: 8000,
+        actualStockBps: 8000,
+        stocks: [
+          CUSTOM_STOCK,
+          '0xb20000000000000000000000000000000000aaaa',
+        ],
+        targetWeightsBps: [6000, 4000],
+        actualWeightsBps: [7000, 3000],
+        stockUsdValuesWad: [
+          BigInt('5600000000000000000000'),
+          BigInt('2400000000000000000000'),
+        ],
+        driftBps: [BigInt(800), BigInt(-800)],
+        needsRebalance: true,
+      },
+    };
+
+    await act(async () => {
+      root.render(<MeTokenStockVault meToken={METOKEN_A} />);
+    });
+
+    expect(container.textContent).toContain('Index Allocation');
+    expect(container.textContent).toContain('Rebalance ready');
+    expect(container.textContent).toContain('Allow keeper rebalancing');
+    expect(container.textContent).not.toContain('Auto-invest');
+    // Unified % of total vault base: 80% * 60% = 48.0% target vs 56.0% actual -> +8.0% drift
+    expect(container.textContent).toContain('Target 48.0% of vault · Actual 56.0%');
+    expect(container.textContent).toContain('+8.0%');
+
+    // Click ETFs & Indexes category pill -> shows SPYc (and hides GOOGLc/AAPLc from catalog)
+    const etfTab = Array.from(container.querySelectorAll('[role="tab"]')).find(
+      (b) => b.textContent?.includes('ETFs & Indexes')
+    ) as HTMLButtonElement;
+    expect(etfTab).toBeTruthy();
+    await act(async () => {
+      etfTab.click();
+    });
+    expect(container.textContent).toContain('Showing 1 of 1');
+
+    // Click Available now toggle while in ETFs -> SPYc is unapproved, so 0 shown
+    const availBtn = Array.from(container.querySelectorAll('button')).find(
+      (b) => b.textContent?.includes('Available now')
+    ) as HTMLButtonElement;
+    await act(async () => {
+      availBtn.click();
+    });
+    expect(container.textContent).toContain('No stocks match your current filters.');
+  });
+
+  it('resets beneficiary draft when switching from a configured vault A to an unconfigured vault B', async () => {
+    const VAULT_A_BENEFICIARY = '0x000000000000000000000000000000000000bE1e';
+    const ZERO_ADDR = '0x0000000000000000000000000000000000000000';
+
+    mocks.vaultOverride = {
+      config: {
+        ...DEFAULT_CONFIG,
+        enabled: true,
+        beneficiary: VAULT_A_BENEFICIARY,
+        basketStocks: [CUSTOM_STOCK],
+        basketWeightsBps: [10_000],
+      },
+    };
+
+    await act(async () => {
+      root.render(<MeTokenStockVault meToken={METOKEN_A} />);
+    });
+
+    // Switch to unconfigured vault B (beneficiary is zeroAddress, no basket)
+    mocks.vaultOverride = {
+      config: {
+        ...DEFAULT_CONFIG,
+        enabled: false,
+        beneficiary: ZERO_ADDR,
+        basketStocks: [],
+        basketWeightsBps: [],
+      },
+    };
+
+    await act(async () => {
+      root.render(<MeTokenStockVault meToken={METOKEN_B} />);
+    });
+
+    // Add GOOGLc to vault B and save without opening Advanced settings
+    const addButtons = Array.from(container.querySelectorAll('button')).filter(
+      (b) => b.textContent?.trim() === 'Add'
+    ) as HTMLButtonElement[];
+    expect(addButtons.length).toBeGreaterThan(0);
+    await act(async () => {
+      addButtons[0].click();
+    });
+
+    const saveBtn = Array.from(container.querySelectorAll('button')).find(
+      (b) => b.textContent?.trim() === 'Save Stock Strategy'
+    ) as HTMLButtonElement;
+    expect(saveBtn.disabled).toBe(false);
+    await act(async () => {
+      saveBtn.click();
+    });
+
+    // Vault B MUST NOT inherit vault A's beneficiary!
+    expect(mocks.configureStrategy).toHaveBeenCalledWith(
+      expect.objectContaining({
+        beneficiary: ZERO_ADDR,
+      })
+    );
+  });
+
+  it('shows off-hours market-closed fallback when HYBRID_INDEX valuation is unavailable while keeping stock withdrawals visible', async () => {
+    mocks.vaultOverride = {
+      isPhase3Installed: true,
+      config: {
+        ...DEFAULT_CONFIG,
+        enabled: true,
+        mode: StockStrategyMode.HYBRID_INDEX,
+        targetStockBps: 8000,
+        basketStocks: [
+          CUSTOM_STOCK,
+          '0xb20000000000000000000000000000000000aaaa',
+        ],
+        basketWeightsBps: [5000, 5000],
+      },
+      hybridIndexSnapshot: null,
+      positions: [
+        {
+          stock: CUSTOM_STOCK,
+          stockDecimals: 8,
+          inActiveBasket: true,
+          isApproved: true,
+          rawBalance: BigInt(100_000_000),
+          scaledBalance: BigInt(100_000_000),
+          currentMultiplier: BigInt('1000000000000000000'),
+          principalScaledBalance: BigInt(100_000_000),
+          costBasisAsset: '0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913',
+          costBasisSymbol: 'USDC',
+          costBasisDecimals: 6,
+          costBasis: BigInt(200_000_000),
+          multiplierDeltaRaw: BigInt(0),
+        },
+      ],
+    };
+
+    await act(async () => {
+      root.render(<MeTokenStockVault meToken={METOKEN_A} />);
+    });
+
+    expect(container.textContent).toContain('Valuation unavailable');
+    expect(container.textContent).toContain(
+      'Live USD valuation is temporarily unavailable'
+    );
+    expect(container.textContent).not.toContain('Market closed');
+
+    const withdrawBtn = Array.from(container.querySelectorAll('button')).find(
+      (b) => b.textContent?.trim() === 'Withdraw'
+    ) as HTMLButtonElement;
+    expect(withdrawBtn).toBeTruthy();
+    expect(withdrawBtn.disabled).toBe(false);
+
+    await act(async () => {
+      withdrawBtn.click();
+    });
+    expect(mocks.withdrawStock).toHaveBeenCalledWith(
+      CUSTOM_STOCK,
+      BigInt(100_000_000),
+      DEFAULT_CONFIG.beneficiary
     );
   });
 });
