@@ -260,6 +260,12 @@ export default function VideoDetails({
   const [thumbnailUrl, setThumbnailUrl] = useState<string | null>(
     () => initialThumbnailUrl ?? null,
   );
+  const [loadingThumbnailFailed, setLoadingThumbnailFailed] = useState(false);
+
+  // A new thumbnail URL gets a fresh load attempt in the loading placeholder.
+  useEffect(() => {
+    setLoadingThumbnailFailed(false);
+  }, [thumbnailUrl]);
 
   const containerRef = useRef<HTMLDivElement>(null);
   const playbackRequestRef = useRef<AbortController | null>(null);
@@ -978,10 +984,11 @@ export default function VideoDetails({
           ) : sourcesLoading ? (
             <div className="relative aspect-video w-full overflow-hidden rounded-lg bg-black">
               <Skeleton className="absolute inset-0 h-full w-full rounded-none" />
-              {thumbnailUrl ? (
+              {thumbnailUrl && !loadingThumbnailFailed ? (
                 <img
                   src={thumbnailUrl}
                   alt={videoTitle || asset?.name || "Video thumbnail"}
+                  onError={() => setLoadingThumbnailFailed(true)}
                   className="relative h-full w-full object-cover"
                 />
               ) : null}
