@@ -2,6 +2,12 @@ import { metric } from '@vercel/functions';
 import { NextRequest, NextResponse } from "next/server";
 import { checkBotIdDeep } from "@/lib/middleware/botIdGuard";
 import { rateLimiters } from "@/lib/middleware/rateLimit";
+import {
+  LivepeerCatalogAssetNotFoundError,
+  LivepeerCatalogForbiddenError,
+  PlaybackIdBindingConflictError,
+} from "@/lib/video-assets/catalog-errors";
+import { verifyLivepeerClipForCatalog } from "@/lib/video-assets/livepeer-catalog-ownership";
 import { createClipVideoAsset } from "@/lib/video-assets/server-catalog";
 import { getClipThumbnailUrl } from "@/services/livepeer-clips";
 import { getStreamByPlaybackId } from "@/services/streams";
@@ -36,7 +42,6 @@ async function handleClip(request: NextRequest) {
     playbackUrl,
     name,
     parentPlaybackId,
-    parentStoryIpId,
     clipStartMs,
     clipEndMs,
     clipperAddress,
@@ -71,20 +76,27 @@ async function handleClip(request: NextRequest) {
       if (!clip) return NextResponse.json({ error: 'Protected clip not found' }, { status: 404 });
       return NextResponse.json({ clip }, { headers: { 'Cache-Control': 'private, no-store' } });
     }
+    const verified = await verifyLivepeerClipForCatalog({
+      assetId,
+      playbackIdFromClient: playbackId,
+      parentPlaybackId,
+      clipperAddress: address,
+    });
+
     const [clipThumb, parentStream] = await Promise.all([
-      getClipThumbnailUrl(playbackId),
-      getStreamByPlaybackId(parentPlaybackId),
+      getClipThumbnailUrl(verified.asset.playbackId),
+      getStreamByPlaybackId(verified.parentPlaybackId),
     ]);
     const resolvedThumbnail = clipThumb ?? parentStream?.thumbnail_url ?? null;
 
     const row = await createClipVideoAsset({
-      assetId,
-      playbackId,
+      assetId: verified.asset.id,
+      playbackId: verified.asset.playbackId,
       playbackUrl: playbackUrl ?? null,
       thumbnailUrl: resolvedThumbnail,
       name: name ?? null,
-      parentPlaybackId,
-      parentStoryIpId: parentStoryIpId ?? null,
+      parentPlaybackId: verified.parentPlaybackId,
+      parentStoryIpId: verified.parentStoryIpId,
       clipStartMs: Number(clipStartMs),
       clipEndMs: Number(clipEndMs),
       clipperAddress: address,
@@ -92,6 +104,15 @@ async function handleClip(request: NextRequest) {
     return NextResponse.json({ clip: row });
   } catch (e: any) {
     if(e instanceof WalletAuthError) return NextResponse.json({error:e.message},{status:e.status});
+    if (e instanceof LivepeerCatalogAssetNotFoundError) {
+      return NextResponse.json({ error: e.message }, { status: 404 });
+    }
+    if (e instanceof LivepeerCatalogForbiddenError) {
+      return NextResponse.json({ error: e.message }, { status: 403 });
+    }
+    if (e instanceof PlaybackIdBindingConflictError) {
+      return NextResponse.json({ error: e.message }, { status: 409 });
+    }
     serverLogger.error("Failed to persist clip video asset");
     return NextResponse.json(
       { error: "Failed to persist clip" },

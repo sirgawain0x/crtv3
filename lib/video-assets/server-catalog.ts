@@ -4,6 +4,10 @@ import type { SupabaseClient } from "@supabase/supabase-js";
 import { createServiceClient } from "@/lib/sdk/supabase/service";
 import { resolveVideoProviderId } from "@/lib/video-provider/config";
 import { isVideoAssetId } from "@/lib/video-provider/asset-id";
+import {
+  isPostgresUniqueViolation,
+  PlaybackIdBindingConflictError,
+} from "@/lib/video-assets/catalog-errors";
 
 export interface CreateClipVideoAssetParams {
   assetId: string;
@@ -29,14 +33,15 @@ export interface CreateLivestreamVideoAssetParams {
   sessionId?: string | null;
 }
 
-async function assertNoConflictingPlaybackBinding(
+/** Defense in depth before unique index is applied in production. */
+async function assertPlaybackIdBindingAvailable(
   supabase: SupabaseClient,
   playbackId: string,
   assetId: string,
 ): Promise<void> {
   const { data, error } = await supabase
     .from("video_assets")
-    .select("id, asset_id")
+    .select("asset_id")
     .eq("playback_id", playbackId)
     .limit(2);
 
@@ -45,8 +50,79 @@ async function assertNoConflictingPlaybackBinding(
   }
 
   if (data?.some((row) => row.asset_id !== assetId)) {
-    throw new Error("Playback ID is already bound to a different asset");
+    throw new PlaybackIdBindingConflictError();
   }
+}
+
+async function resolvePlaybackBindingConflict(
+  supabase: SupabaseClient,
+  playbackId: string,
+  assetId: string,
+) {
+  const { data, error } = await supabase
+    .from("video_assets")
+    .select("*")
+    .eq("playback_id", playbackId)
+    .limit(2);
+
+  if (error) {
+    throw new Error("Could not verify playback binding");
+  }
+
+  if (data && data.length > 1) {
+    throw new PlaybackIdBindingConflictError();
+  }
+
+  if (data?.length === 1 && data[0].asset_id === assetId) {
+    return data[0];
+  }
+
+  throw new PlaybackIdBindingConflictError();
+}
+
+async function insertVideoAssetRow(
+  supabase: SupabaseClient,
+  payload: Record<string, unknown>,
+  assetId: string,
+  playbackId: string,
+) {
+  const { data, error } = await supabase
+    .from("video_assets")
+    .insert(payload)
+    .select()
+    .single();
+
+  if (!error) {
+    return data;
+  }
+
+  if (isPostgresUniqueViolation(error)) {
+    const { data: byAsset, error: byAssetError } = await supabase
+      .from("video_assets")
+      .select("*")
+      .eq("asset_id", assetId)
+      .maybeSingle();
+
+    if (!byAssetError && byAsset) {
+      if (byAsset.playback_id !== playbackId) {
+        throw new PlaybackIdBindingConflictError(
+          "Playback ID does not match existing asset binding",
+        );
+      }
+      return byAsset;
+    }
+
+    const recovered = await resolvePlaybackBindingConflict(
+      supabase,
+      playbackId,
+      assetId,
+    );
+    if (recovered) {
+      return recovered;
+    }
+  }
+
+  throw new Error(`Failed to create video asset: ${error.message}`);
 }
 
 export async function createLivestreamVideoAsset(
@@ -69,16 +145,12 @@ export async function createLivestreamVideoAsset(
   }
   if (existing) {
     if (existing.playback_id !== params.playbackId) {
-      throw new Error("Playback ID does not match existing asset binding");
+      throw new PlaybackIdBindingConflictError(
+        "Playback ID does not match existing asset binding",
+      );
     }
     return existing;
   }
-
-  await assertNoConflictingPlaybackBinding(
-    supabase,
-    params.playbackId,
-    params.assetId,
-  );
 
   const sessionSuffix = params.sessionId?.slice(0, 8);
   const defaultTitle = sessionSuffix
@@ -86,9 +158,11 @@ export async function createLivestreamVideoAsset(
     : `Livestream recording ${new Date().toISOString().slice(0, 10)}`;
   const title = params.title?.trim() || defaultTitle;
 
-  const { data, error } = await supabase
-    .from("video_assets")
-    .insert({
+  await assertPlaybackIdBindingAvailable(supabase, params.playbackId, params.assetId);
+
+  return insertVideoAssetRow(
+    supabase,
+    {
       title,
       asset_id: params.assetId,
       playback_id: params.playbackId,
@@ -105,15 +179,10 @@ export async function createLivestreamVideoAsset(
       thumbnail_url: params.thumbnailUrl ?? null,
       source_type: "Livestream",
       parent_playback_id: params.parentPlaybackId,
-    })
-    .select()
-    .single();
-
-  if (error) {
-    throw new Error(`Failed to create livestream video asset: ${error.message}`);
-  }
-
-  return data;
+    },
+    params.assetId,
+    params.playbackId,
+  );
 }
 
 export async function createClipVideoAsset(params: CreateClipVideoAssetParams) {
@@ -140,16 +209,12 @@ export async function createClipVideoAsset(params: CreateClipVideoAssetParams) {
   }
   if (existing) {
     if (existing.playback_id !== params.playbackId) {
-      throw new Error("Playback ID does not match existing asset binding");
+      throw new PlaybackIdBindingConflictError(
+        "Playback ID does not match existing asset binding",
+      );
     }
     return existing;
   }
-
-  await assertNoConflictingPlaybackBinding(
-    supabase,
-    params.playbackId,
-    params.assetId,
-  );
 
   const title =
     params.name?.trim() || `Clip of ${params.parentPlaybackId.slice(0, 8)}`;
@@ -158,9 +223,11 @@ export async function createClipVideoAsset(params: CreateClipVideoAssetParams) {
     Math.round((params.clipEndMs - params.clipStartMs) / 1000),
   );
 
-  const { data, error } = await supabase
-    .from("video_assets")
-    .insert({
+  await assertPlaybackIdBindingAvailable(supabase, params.playbackId, params.assetId);
+
+  return insertVideoAssetRow(
+    supabase,
+    {
       title,
       asset_id: params.assetId,
       playback_id: params.playbackId,
@@ -181,13 +248,8 @@ export async function createClipVideoAsset(params: CreateClipVideoAssetParams) {
       clip_start_ms: params.clipStartMs,
       clip_end_ms: params.clipEndMs,
       clipper_address: params.clipperAddress.toLowerCase(),
-    })
-    .select()
-    .single();
-
-  if (error) {
-    throw new Error(`Failed to create clip video asset: ${error.message}`);
-  }
-
-  return data;
+    },
+    params.assetId,
+    params.playbackId,
+  );
 }

@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { warnLivepeerWebhookSecretAtStartup } from "@/lib/livepeer/livepeer-webhook-secret";
 import { serverLogger } from "@/lib/utils/logger";
 import { getAlchemyApiKey } from "@/lib/web3/alchemy-key";
 
@@ -20,6 +21,7 @@ const configSchema = z.object({
   alchemyPaymasterPolicyId: z.string().optional(),
   storyPaymasterPolicyId: z.string().optional(),
   livepeerWebhookId: z.string().optional(),
+  livepeerWebhookSecret: z.string().optional(),
   coinbaseCdpApiKeyId: z.string().optional(),
   coinbaseCdpApiKeySecret: z.string().optional(),
 });
@@ -36,6 +38,7 @@ export const config: Config = {
   alchemyPaymasterPolicyId: process.env.NEXT_PUBLIC_ALCHEMY_PAYMASTER_POLICY_ID,
   storyPaymasterPolicyId: process.env.NEXT_PUBLIC_STORY_POLICY_ID,
   livepeerWebhookId: process.env.LIVEPEER_WEBHOOK_ID,
+  livepeerWebhookSecret: process.env.LIVEPEER_WEBHOOK_SECRET,
   coinbaseCdpApiKeyId: process.env.COINBASE_CDP_API_KEY_ID,
   coinbaseCdpApiKeySecret: process.env.COINBASE_CDP_API_KEY_SECRET,
 };
@@ -58,4 +61,8 @@ if (!validationResult.success) {
     serverLogger.warn('Environment variable validation warning:', errorMessage);
     serverLogger.warn('Some features may not work correctly. Please check your .env.local file.');
   }
+}
+
+if (isServerRuntime) {
+  warnLivepeerWebhookSecretAtStartup();
 }

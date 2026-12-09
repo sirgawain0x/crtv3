@@ -70,6 +70,14 @@ async function studioGetStream(streamId: string): Promise<StreamSummary | null> 
   const data = (await res.json()) as Record<string, unknown>;
   const stream = (data.stream as Record<string, unknown> | undefined) ?? data;
   const id = typeof stream.id === "string" ? stream.id : safeId;
+  const creatorIdRaw = stream.creatorId;
+  const creatorId =
+    creatorIdRaw &&
+    typeof creatorIdRaw === "object" &&
+    !Array.isArray(creatorIdRaw)
+      ? (creatorIdRaw as { type?: string; value?: string })
+      : undefined;
+
   return {
     id,
     playbackId:
@@ -79,6 +87,7 @@ async function studioGetStream(streamId: string): Promise<StreamSummary | null> 
     name: typeof stream.name === "string" ? stream.name : undefined,
     isActive:
       typeof stream.isActive === "boolean" ? stream.isActive : undefined,
+    creatorId,
   };
 }
 
@@ -250,7 +259,22 @@ export const livepeerVideoProvider: VideoProvider = {
         `${baseUrl()}/api/asset/${encodeURIComponent(safeAssetId)}`,
         { headers: authHeaders() },
       );
-      if (!res.ok) return null;
+      if (res.status === 404) return null;
+      if (!res.ok) {
+        const text = await res.text().catch(() => "");
+        if (res.status === 429 || res.status >= 500) {
+          throw new Error(
+            `Failed to fetch Livepeer asset (transient): ${res.status} ${text}`,
+          );
+        }
+        if (res.status === 400 || res.status === 410) {
+          const lower = text.toLowerCase();
+          if (lower.includes("not found") || lower.includes("does not exist")) {
+            return null;
+          }
+        }
+        throw new Error(`Failed to fetch Livepeer asset: ${res.status} ${text}`);
+      }
       const data = await res.json();
       return (data?.asset ?? data) as AssetSummary;
     },

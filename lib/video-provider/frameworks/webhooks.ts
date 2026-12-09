@@ -1,4 +1,5 @@
 import { createHmac, timingSafeEqual } from "crypto";
+import { logFrameworksWebhookSecretMissingOnce } from "@/lib/video-provider/frameworks/frameworks-webhook-secret";
 
 const WEBHOOK_TIMESTAMP_TOLERANCE_SEC = 5 * 60;
 
@@ -34,7 +35,10 @@ export function verifyFrameworksWebhookSignature(
   headers: Record<string, string | null | undefined>,
 ): boolean {
   const secret = process.env.FRAMEWORKS_WEBHOOK_SECRET?.trim();
-  if (!secret) return false;
+  if (!secret) {
+    logFrameworksWebhookSecretMissingOnce();
+    return false;
+  }
 
   const msgId = headers["webhook-id"] ?? headers["Webhook-Id"];
   const timestamp = headers["webhook-timestamp"] ?? headers["Webhook-Timestamp"];

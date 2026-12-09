@@ -1,6 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
 import {
-  extractAssetFromWebhook,
   extractAssetIdFromWebhook,
   extractStreamIdFromWebhook,
   type LivepeerWebhookPayload,
@@ -23,6 +22,8 @@ import {
   handleFrameworksWebhookEvent,
   type FrameworksWebhookEvent,
 } from "@/lib/video-provider/frameworks/handle-frameworks-webhook";
+import { FrameworksWebhookRetryableError } from "@/lib/video-provider/frameworks/webhook-errors";
+import { finalizeFrameworksWebhookEvent } from "@/lib/video-provider/frameworks/webhook-finalize";
 
 function headerRecord(request: NextRequest): Record<string, string | null> {
   const out: Record<string, string | null> = {};
@@ -41,15 +42,26 @@ async function handleLivepeerWebhook(
 
   try {
     if (event === "asset.ready") {
-      let asset = extractAssetFromWebhook(payload);
-      if (!asset?.id) {
-        const assetId = extractAssetIdFromWebhook(payload);
-        if (assetId) {
-          asset = (await getLivepeerAsset(assetId)) ?? undefined;
+      const assetId = extractAssetIdFromWebhook(payload);
+      if (assetId) {
+        const asset = await getLivepeerAsset(assetId);
+        if (asset?.id) {
+          const result = await persistRecordingAsset(asset, {
+            provenance: "livepeer-studio",
+          });
+          if (result.outcome === "skipped") {
+            serverLogger.warn("asset.ready recording was not cataloged", {
+              assetId: asset.id,
+              streamId,
+              reason: result.reason,
+            });
+          }
+        } else {
+          serverLogger.warn("asset.ready: Studio asset not available for refetch", {
+            assetId,
+            streamId,
+          });
         }
-      }
-      if (asset?.id) {
-        await persistRecordingAsset(asset, { streamId });
       }
     } else if (event === "stream.started") {
       if (streamId) {
@@ -90,6 +102,9 @@ async function handleFrameworksWebhook(
 
   try {
     const result = await handleFrameworksWebhookEvent(event);
+    if (result !== "ignored") {
+      await finalizeFrameworksWebhookEvent(event);
+    }
     if (result === "duplicate") {
       return new NextResponse(null, { status: 204 });
     }
@@ -100,6 +115,9 @@ async function handleFrameworksWebhook(
       eventId: event.id,
       err,
     });
+    if (err instanceof FrameworksWebhookRetryableError) {
+      return NextResponse.json({ error: "Handler failed" }, { status: 500 });
+    }
     return NextResponse.json({ error: "Handler failed" }, { status: 500 });
   }
 }

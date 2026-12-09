@@ -1,11 +1,17 @@
 /** Shared DTOs across Livepeer Studio and FrameWorks providers. */
 
+export type CreatorIdRef = {
+  type?: string;
+  value?: string;
+};
+
 export type StreamSummary = {
   id: string;
   playbackId?: string;
   streamKey?: string;
   name?: string;
   isActive?: boolean;
+  creatorId?: CreatorIdRef;
 };
 
 export type CreateStreamParams = {
@@ -24,6 +30,7 @@ export type CreatedStream = {
 
 export type StreamSession = {
   id: string;
+  /** Livepeer session.parentId — parent stream id (OpenAPI Session schema). */
   parentId?: string;
   recordingStatus?: string;
   recordingUrl?: string;
@@ -32,10 +39,18 @@ export type StreamSession = {
   createdAt?: number;
 };
 
+/**
+ * Subset of Livepeer Studio asset source (api/studio.yaml / SDK Asset3 + recording).
+ * Clip sources: type clip + optional sourceId, sessionId, playbackId, assetId, requesterId.
+ */
 export type AssetSource = {
   type?: string;
   sessionId?: string;
   streamId?: string;
+  sourceId?: string;
+  playbackId?: string;
+  assetId?: string;
+  requesterId?: string;
 };
 
 export type AssetSummary = {
@@ -46,6 +61,7 @@ export type AssetSummary = {
   source?: AssetSource;
   videoSpec?: { duration?: number };
   status?: { phase?: string; errorMessage?: string };
+  creatorId?: CreatorIdRef;
   /** Raw provider processing status before phase normalization (safe to persist when sanitized). */
   providerProcessingStatus?: string;
 };

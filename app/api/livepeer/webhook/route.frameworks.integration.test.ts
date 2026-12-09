@@ -9,7 +9,10 @@ import {
   markStreamLiveByStreamId,
   markStreamOfflineByStreamId,
 } from "@/services/streams";
-import { persistRecordingAsset } from "@/services/livestream-recordings";
+import {
+  finalizeStreamRecordings,
+  persistRecordingAsset,
+} from "@/services/livestream-recordings";
 
 // Keep the real route, selector, HMAC verifier and handler; replace the durable database boundary.
 // Only the external provider and persistence boundaries are replaced.
@@ -88,7 +91,11 @@ describe("FrameWorks signed webhook route (#409)", () => {
     expect(markStreamLiveByStreamId).not.toHaveBeenCalled();
     expect(markStreamOfflineByStreamId).not.toHaveBeenCalled();
     expect(persistRecordingAsset).not.toHaveBeenCalled();
+    expect(finalizeStreamRecordings).not.toHaveBeenCalled();
   }
+
+  const streamUuid = "550e8400-e29b-41d4-a716-446655440000";
+  const streamNodeId = Buffer.from(`Stream:${streamUuid}`, "utf8").toString("base64");
 
   it("accepts the signed provider test event without contacting a provider or database", async () => {
     const response = await POST(signedRequest(eventBody("webhook.test", { endpointId: "endpoint-local" })));
@@ -123,14 +130,84 @@ describe("FrameWorks signed webhook route (#409)", () => {
     expectNoExternalWork();
   });
 
-  it.each(['stream.live','stream.idle'])("verifies %s before durable persistence", async (type) => {
-    vi.mocked(commitFrameworksWebhook).mockResolvedValueOnce('processed').mockResolvedValueOnce('duplicate');
-    const body=eventBody(type,{streamId:'stream-local'});
+  it("does not finalize ignored recording.ready when replay is disabled", async () => {
+    vi.stubEnv("FRAMEWORKS_NATIVE_REPLAY_ENABLED", undefined);
+    const body = eventBody("recording.ready", {
+      artifact: { artifactHash: "hash" },
+    });
+    expect((await POST(signedRequest(body))).status).toBe(200);
+    expect(finalizeStreamRecordings).not.toHaveBeenCalled();
+    expect(commitFrameworksWebhook).not.toHaveBeenCalled();
+  });
+
+  it("verifies stream.live before durable persistence without finalize", async () => {
+    vi.mocked(commitFrameworksWebhook).mockResolvedValueOnce("processed").mockResolvedValueOnce("duplicate");
+    const body = eventBody("stream.live", { streamId: "stream-local" });
     expect((await POST(signedRequest(body))).status).toBe(200);
     expect((await POST(signedRequest(body))).status).toBe(204);
     expect(commitFrameworksWebhook).toHaveBeenCalledTimes(2);
-    expect(commitFrameworksWebhook).toHaveBeenCalledWith(expect.objectContaining({streamId:'stream-local',type}));
-    expect(getVideoProvider).not.toHaveBeenCalled();
+    expect(finalizeStreamRecordings).not.toHaveBeenCalled();
+  });
+
+  it("stream.idle maps v1 UUID to node id, finalizes, and re-finalizes on duplicate", async () => {
+    vi.mocked(commitFrameworksWebhook).mockResolvedValueOnce("processed").mockResolvedValueOnce("duplicate");
+    vi.mocked(finalizeStreamRecordings).mockResolvedValue({ created: 1, skipped: 0 });
+    const body = eventBody("stream.idle", { streamId: streamUuid });
+    expect((await POST(signedRequest(body))).status).toBe(200);
+    expect((await POST(signedRequest(body))).status).toBe(204);
+    expect(finalizeStreamRecordings).toHaveBeenCalledTimes(2);
+    expect(finalizeStreamRecordings).toHaveBeenCalledWith(streamNodeId);
+    expect(commitFrameworksWebhook).toHaveBeenCalledWith(
+      expect.objectContaining({ streamId: streamNodeId, type: "stream.idle" }),
+    );
+  });
+
+  it("returns 500 when stream.idle finalize fails and succeeds on duplicate retry", async () => {
+    vi.mocked(commitFrameworksWebhook)
+      .mockResolvedValueOnce("processed")
+      .mockResolvedValueOnce("duplicate");
+    vi.mocked(finalizeStreamRecordings)
+      .mockRejectedValueOnce(new Error("upstream_recording_unavailable"))
+      .mockResolvedValueOnce({ created: 1, skipped: 0 });
+    const body = eventBody("stream.idle", { streamId: streamUuid });
+    expect((await POST(signedRequest(body))).status).toBe(500);
+    expect((await POST(signedRequest(body))).status).toBe(204);
+    expect(finalizeStreamRecordings).toHaveBeenCalledTimes(2);
+  });
+
+  it("returns 500 when finalize cannot resolve catalog stream", async () => {
+    vi.mocked(commitFrameworksWebhook).mockResolvedValue("processed");
+    vi.mocked(finalizeStreamRecordings).mockResolvedValue({
+      created: 0,
+      skipped: 0,
+      error: "Stream not found",
+    });
+    const body = eventBody("stream.idle", { streamId: streamUuid });
+    expect((await POST(signedRequest(body))).status).toBe(500);
+  });
+
+  it("returns 401 when webhook-signature header is missing", async () => {
+    const body = eventBody();
+    const response = await POST(
+      new NextRequest(webhookUrl, {
+        method: "POST",
+        body,
+        headers: {
+          "Content-Type": "application/json",
+          "webhook-id": "evt-local-verification",
+          "webhook-timestamp": String(Math.floor(now.getTime() / 1000)),
+        },
+      }),
+    );
+    expect(response.status).toBe(401);
+    expectNoExternalWork();
+  });
+
+  it("returns 401 when FRAMEWORKS_WEBHOOK_SECRET is unset", async () => {
+    vi.stubEnv("FRAMEWORKS_WEBHOOK_SECRET", "");
+    const response = await POST(signedRequest(eventBody()));
+    expect(response.status).toBe(401);
+    expectNoExternalWork();
   });
   it('does not acknowledge failed storage and retries the durable transaction',async()=>{
     vi.mocked(commitFrameworksWebhook).mockRejectedValueOnce(new Error('Storage unavailable')).mockResolvedValueOnce('processed');

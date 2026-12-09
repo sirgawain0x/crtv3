@@ -15,6 +15,7 @@ vi.mock("@/lib/hooks/livepeer/useDetailPlaybackSources", () => ({ getDetailPlayb
 vi.mock("@/components/Player/CreativeBrandOverlay", () => ({ CreativeBrandOverlay: () => null }));
 vi.mock("@/components/Live/FloatingTipHearts", () => ({ FloatingTipHearts: () => null }));
 vi.mock("@/lib/utils/logger", () => ({ logger: { info: vi.fn(), debug: vi.fn(), warn: vi.fn(), error: vi.fn() } }));
+vi.mock("sonner", () => ({ toast: { error: vi.fn(), success: vi.fn() } }));
 import { Broadcast, createStreamViaProxy } from "./Broadcast";
 const owner = "0x1111111111111111111111111111111111111111";
 describe("Broadcast local session status", () => {
@@ -51,6 +52,73 @@ describe("Broadcast local session status", () => {
     expect(mocks.update).toHaveBeenLastCalledWith(owner, { is_live: false }, expect.anything());
     await act(async () => vi.advanceTimersByTimeAsync(130_000));
     expect(mocks.fetch).toHaveBeenCalledTimes(recording ? 3 : 0);
+    if (recording) {
+      const finalizeCalls = mocks.fetch.mock.calls.filter(
+        (call) => call[0] === "/api/streams/recordings/finalize",
+      );
+      expect(finalizeCalls).toHaveLength(3);
+      for (const [, init] of finalizeCalls) {
+        expect(init).toEqual(
+          expect.objectContaining({
+            method: "POST",
+            headers: expect.objectContaining({ "x-wallet-address": owner }),
+          }),
+        );
+      }
+    }
+  });
+
+  it("does not keep retrying finalize after wallet auth is denied, and resets for a new broadcast", async () => {
+    await render(true);
+    mocks.status = "live";
+    await render(true);
+    mocks.status = "idle";
+    await render(true);
+    mocks.fetch.mockResolvedValue({
+      ok: false,
+      status: 401,
+      statusText: "Unauthorized",
+      json: async () => ({ error: "Unauthorized" }),
+    });
+    await act(async () => vi.advanceTimersByTimeAsync(130_000));
+    expect(mocks.fetch).toHaveBeenCalledTimes(1);
+
+    // Starting a new broadcast on the same stream clears the auth-blocked state
+    mocks.fetch.mockClear();
+    mocks.fetch.mockResolvedValue({ ok: true });
+    mocks.status = "live";
+    await render(true);
+    mocks.status = "idle";
+    await render(true);
+    await act(async () => vi.advanceTimersByTimeAsync(130_000));
+    expect(mocks.fetch).toHaveBeenCalledTimes(3);
+  });
+
+  it("ignores stale 401 finalize responses after a new broadcast starts", async () => {
+    const { toast } = await import("sonner");
+    let resolveStaleFinalize!: (value: unknown) => void;
+    mocks.fetch.mockImplementationOnce(() => new Promise((resolve) => { resolveStaleFinalize = resolve; }));
+
+    await render(true);
+    mocks.status = "live";
+    await render(true);
+    mocks.status = "idle";
+    await render(true);
+    await act(async () => vi.advanceTimersByTimeAsync(15_000));
+    expect(mocks.fetch).toHaveBeenCalledTimes(1);
+
+    // Start a new broadcast before the stale finalize resolves
+    mocks.status = "live";
+    await render(true);
+    await act(async () => {
+      resolveStaleFinalize({
+        ok: false,
+        status: 401,
+        statusText: "Unauthorized",
+        json: async () => ({ error: "Unauthorized" }),
+      });
+    });
+    expect(toast.error).not.toHaveBeenCalled();
   });
   it("cancels stale live synchronization after stopping while authentication is pending", async () => {
     await render(false);

@@ -1,17 +1,21 @@
 import { createHmac, timingSafeEqual } from "crypto";
 import { parseSignatureHeader } from "@/lib/livepeer/parse-webhook-event";
 import { normalizeEnvSecret } from "@/lib/sdk/livepeer/studioAuth";
+import { logLivepeerWebhookSecretMissingOnce } from "@/lib/livepeer/livepeer-webhook-secret";
 
 /**
  * Verifies Livepeer webhook signatures (`Livepeer-Signature: t=...,v1=...`).
- * Returns true when no secret is configured (dev) or signature matches.
+ * Fails closed when `LIVEPEER_WEBHOOK_SECRET` is unset.
  */
 export function verifyLivepeerWebhookSignature(
   rawBody: string,
-  signatureHeader: string | null
+  signatureHeader: string | null,
 ): boolean {
   const secret = normalizeEnvSecret(process.env.LIVEPEER_WEBHOOK_SECRET);
-  if (!secret) return true;
+  if (!secret) {
+    logLivepeerWebhookSecretMissingOnce();
+    return false;
+  }
   if (!signatureHeader) return false;
 
   const parts = parseSignatureHeader(signatureHeader);
