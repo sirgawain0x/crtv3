@@ -3,13 +3,13 @@
 import { NextRequest, NextResponse } from "next/server";
 import { checkBotIdDeep } from "@/lib/middleware/botIdGuard";
 import { createPublicClient, Address } from "viem";
-import { alchemy, base } from "@account-kit/infra";
+import { base } from "@account-kit/infra";
 import type { Chain } from "viem";
 import { generateAccessKey, validateAccessKey } from "@/lib/access-key";
 import { getSmartAccountClient } from "@account-kit/core";
 import { config } from "@/config";
 import { serverLogger } from "@/lib/utils/logger";
-import { getAlchemyApiKey } from "@/lib/web3/alchemy-key";
+import { getAlchemyTransport } from "@/lib/web3/alchemy-key";
 
 // Import ERC1155 ABI
 const erc1155ABI = [
@@ -295,9 +295,7 @@ async function checkUserTokenBalances(
     // Get a public client for the chain
     const publicClient = createPublicClient({
       chain,
-      transport: alchemy({
-        apiKey: getAlchemyApiKey() as string,
-      }),
+      transport: getAlchemyTransport(),
     });
 
     // Check the user token balance
