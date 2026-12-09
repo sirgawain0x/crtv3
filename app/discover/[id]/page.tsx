@@ -18,7 +18,7 @@ import { Metadata } from "next";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import Link from "next/link";
-import { Suspense } from "react";
+import { cache, Suspense } from "react";
 import { VideoShareButton } from "@/components/Videos/VideoShareButton";
 import { VideoHeartBitSection } from "@/components/heartbit/VideoHeartBitSection";
 import { BuyIPButton } from "@/components/Videos/BuyIPButton";
@@ -32,11 +32,14 @@ import { ActivePredictionsStripServer } from "./ActivePredictionsStripServer";
 import { NewsletterSignupStrip } from "@/components/dear-creative/NewsletterSignupStrip";
 import { logger } from '@/lib/utils/logger';
 import { resolveVideoProviderId } from "@/lib/video-provider/config";
+import { convertFailingGateway } from "@/lib/utils/image-gateway";
 import {
   getSiteOrigin,
   getVideoOgImageUrl,
   DEFAULT_VIDEO_OG_IMAGE_ALT,
 } from "@/lib/utils/og-image";
+
+export const dynamic = "force-dynamic";
 
 type VideoDetailsPageProps = {
   params: Promise<{
@@ -57,7 +60,21 @@ function assetFromVideoRow(
   } as Asset;
 }
 
-async function loadVideoPageData(id: string): Promise<{
+const VALID_DB_STATUSES = ["draft", "published", "minted", "archived"] as const;
+type DbStatus = (typeof VALID_DB_STATUSES)[number];
+
+function parseDbStatus(status: string | null | undefined): DbStatus | null {
+  return status && (VALID_DB_STATUSES as readonly string[]).includes(status)
+    ? (status as DbStatus)
+    : null;
+}
+
+// NOTE: Viewer JWTs are intentionally never minted or serialized here. Playback
+// sessions must be acquired client-side through the gated signing endpoint
+// (BotID/paid access + rate limiting in app/api/internal/sign-jwt). Minting a
+// token during page render would hand every unauthenticated GET — including
+// bots — an extractable one-hour JWT and bypass that gate.
+const loadVideoPageData = cache(async function loadVideoPageData(id: string): Promise<{
   assetData: Asset | null;
   videoAsset: VideoAssetRow | null;
 }> {
@@ -95,7 +112,7 @@ async function loadVideoPageData(id: string): Promise<{
   }
 
   return { assetData, videoAsset };
-}
+});
 
 export default async function VideoDetailsPage({
   params,
@@ -108,6 +125,10 @@ export default async function VideoDetailsPage({
   }
 
   const creatorAddress = videoAsset?.creator_id || null;
+  const initialThumbnailUrl = videoAsset.thumbnail_url?.trim()
+    ? convertFailingGateway(videoAsset.thumbnail_url)
+    : null;
+  const initialDbStatus = parseDbStatus(videoAsset.status);
 
   return (
     <div className="container max-w-7xl mx-auto px-4">
@@ -160,6 +181,8 @@ export default async function VideoDetailsPage({
               storyLicenseTermsId={videoAsset?.story_license_terms_id ?? null}
               contractAddress={videoAsset?.contract_address ?? null}
               tokenId={videoAsset?.token_id ?? null}
+              initialThumbnailUrl={initialThumbnailUrl}
+              initialDbStatus={initialDbStatus}
             />
             <div className="mt-4">
               <NewsletterSignupStrip variant="compact" />

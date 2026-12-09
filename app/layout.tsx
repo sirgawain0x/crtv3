@@ -65,6 +65,11 @@ export default async function RootLayout({
     <html lang="en" suppressHydrationWarning>
       <head>
         <link rel="manifest" href="/manifest.json" />
+        <link
+          rel="preconnect"
+          href="https://bridge.frameworks.network"
+          crossOrigin=""
+        />
         <meta name="theme-color" content="#000000" />
         <link
           rel="apple-touch-icon"

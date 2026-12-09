@@ -214,6 +214,10 @@ type VideoDetailsProps = {
   /** Optional: NFT contract and token ID for Story/IP links. */
   contractAddress?: string | null;
   tokenId?: string | null;
+  /** Optional SSR-resolved poster thumbnail URL. */
+  initialThumbnailUrl?: string | null;
+  /** Optional SSR-resolved video status badge. */
+  initialDbStatus?: "draft" | "published" | "minted" | "archived" | null;
 };
 
 export default function VideoDetails({
@@ -230,9 +234,18 @@ export default function VideoDetails({
   storyLicenseTermsId,
   contractAddress,
   tokenId,
+  initialThumbnailUrl = null,
+  initialDbStatus = null,
 }: VideoDetailsProps) {
   const isVideoAdmin = useIsVideoAdmin();
   const { getAuthHeaders, getCachedAuthHeaders, isReady: walletAuthReady } = useWalletAuth();
+  const useFrameworksPlayer =
+    videoProvider === "frameworks" ||
+    (!videoProvider && isFrameworksPlaybackUrl(asset?.playbackUrl));
+  const isTokenGated = isMeTokenGateActive(requiresMeToken, meTokenPrice);
+  // Playback sessions are always acquired client-side through the gated
+  // signing endpoint — never SSR-minted — so bots cannot extract viewer JWTs
+  // from the page response (see app/discover/[id]/page.tsx).
   const [playbackSources, setPlaybackSources] = useState<Src[] | null>(null);
   const [frameworksSession, setFrameworksSession] =
     useState<FrameworksPlaybackSession | null>(null);
@@ -241,8 +254,12 @@ export default function VideoDetails({
   const [authRequired, setAuthRequired] = useState(false);
   const [currentTime, setCurrentTime] = useState(0);
   const [conditionalProps, setConditionalProps] = useState<any>({});
-  const [dbStatus, setDbStatus] = useState<"draft" | "published" | "minted" | "archived" | null>(null);
-  const [thumbnailUrl, setThumbnailUrl] = useState<string | null>(null);
+  const [dbStatus, setDbStatus] = useState<
+    "draft" | "published" | "minted" | "archived" | null
+  >(() => initialDbStatus ?? null);
+  const [thumbnailUrl, setThumbnailUrl] = useState<string | null>(
+    () => initialThumbnailUrl ?? null,
+  );
 
   const containerRef = useRef<HTMLDivElement>(null);
   const playbackRequestRef = useRef<AbortController | null>(null);
@@ -263,10 +280,6 @@ export default function VideoDetails({
   userAddressRef.current = user?.address;
   getAuthHeadersRef.current = getAuthHeaders;
   getCachedAuthHeadersRef.current = getCachedAuthHeaders;
-  const useFrameworksPlayer =
-    videoProvider === "frameworks" ||
-    (!videoProvider && isFrameworksPlaybackUrl(asset?.playbackUrl));
-  const isTokenGated = isMeTokenGateActive(requiresMeToken, meTokenPrice);
   const gatedWalletKey = isTokenGated
     ? isConnected
       ? user?.address ?? "connected"
@@ -627,11 +640,15 @@ export default function VideoDetails({
         setThumbnailUrl("/Creative_TV.png");
       }
     };
-    fetchDbStatus();
-    // Wrap in try-catch to prevent unhandled promise rejection
-    fetchThumbnail().catch(() => {
-      // Silently handle - thumbnail is optional
-    });
+    if (!initialDbStatus) {
+      void fetchDbStatus();
+    }
+    if (!initialThumbnailUrl) {
+      // Wrap in try-catch to prevent unhandled promise rejection
+      fetchThumbnail().catch(() => {
+        // Silently handle - thumbnail is optional
+      });
+    }
     const conProps: Record<string, unknown> = {
       ...(asset.playbackPolicy && {
         accessKey: generateAccessKey(
@@ -648,7 +665,7 @@ export default function VideoDetails({
         return prev;
       return conProps;
     });
-  }, [account, asset]);
+  }, [account, asset, initialDbStatus, initialThumbnailUrl]);
 
   const Seek = forwardRef<HTMLButtonElement, Player.SeekProps>(
     ({ children, ...props }, forwardedRef) => (

@@ -6,6 +6,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 const mocks = vi.hoisted(() => ({
   renderedProps: [] as Array<Record<string, unknown>>,
   retryFn: vi.fn(),
+  playFn: vi.fn(),
+  omitVideo: false,
   latestOnStateChange: null as ((state: string, ctx?: Record<string, unknown>) => void) | null,
 }));
 
@@ -20,12 +22,13 @@ vi.mock('@livepeer-frameworks/player-react', () => {
 
       React.useImperativeHandle(ref, () => ({
         retry: mocks.retryFn,
-        getVideoElement: () => videoRef.current,
+        play: mocks.playFn,
+        getVideoElement: () => (mocks.omitVideo ? null : videoRef.current),
       }));
 
       return (
         <div data-testid="mock-fw-sdk-player">
-          <video ref={videoRef} data-testid="mock-fw-video" />
+          {!mocks.omitVideo ? <video ref={videoRef} data-testid="mock-fw-video" /> : null}
         </div>
       );
     },
@@ -43,6 +46,8 @@ beforeEach(() => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
   mocks.renderedProps.length = 0;
   mocks.retryFn.mockReset();
+  mocks.playFn.mockReset();
+  mocks.omitVideo = false;
   mocks.latestOnStateChange = null;
   container = document.createElement('div');
   document.body.append(container);
@@ -144,5 +149,131 @@ describe('CreativeFrameworksPlayer POC wrapper', () => {
       retryBtn.click();
     });
     expect(onRetry).toHaveBeenCalledTimes(1);
+  });
+
+  it('renders a center play button when paused/idle, calls controller.play(), and hides once playback starts', async () => {
+    await act(async () => {
+      root.render(
+        <CreativeFrameworksPlayer
+          contentId="soORC6JjEknpRMw1"
+          viewerJwt="es256.viewer.jwt"
+        />,
+      );
+    });
+
+    const playBtn = container.querySelector('button[aria-label="Play video"]') as HTMLButtonElement;
+    expect(playBtn).not.toBeNull();
+
+    // Even if clicked before ready state, attached video allows immediate play() attempt
+    await act(async () => {
+      playBtn.click();
+    });
+    expect(mocks.playFn).toHaveBeenCalledTimes(1);
+
+    const video = container.querySelector('[data-testid="mock-fw-video"]') as HTMLVideoElement;
+    await act(async () => {
+      video.dispatchEvent(new Event('play'));
+    });
+
+    expect(container.querySelector('button[aria-label="Play video"]')).toBeNull();
+
+    await act(async () => {
+      video.dispatchEvent(new Event('ended'));
+    });
+    expect(container.querySelector('button[aria-label="Replay video"]')).not.toBeNull();
+  });
+
+  it('queues play intent clicked while booting and triggers play() once player reaches paused state', async () => {
+    mocks.omitVideo = true;
+
+    await act(async () => {
+      root.render(
+        <CreativeFrameworksPlayer
+          contentId="soORC6JjEknpRMw1"
+          viewerJwt="es256.viewer.jwt"
+        />,
+      );
+    });
+
+    const playBtn = container.querySelector('button[aria-label="Play video"]') as HTMLButtonElement;
+    await act(async () => {
+      playBtn.click();
+    });
+    expect(mocks.playFn).not.toHaveBeenCalled();
+
+    await act(async () => {
+      mocks.latestOnStateChange?.('paused');
+    });
+    expect(mocks.playFn).toHaveBeenCalledTimes(1);
+  });
+
+  it('stops the spinner and allows retry when play() rejects instead of spinning forever', async () => {
+    mocks.playFn.mockRejectedValueOnce(new Error('play() failed: NotAllowedError'));
+
+    await act(async () => {
+      root.render(
+        <CreativeFrameworksPlayer
+          contentId="soORC6JjEknpRMw1"
+          viewerJwt="es256.viewer.jwt"
+        />,
+      );
+    });
+
+    const playBtn = container.querySelector('button[aria-label="Play video"]') as HTMLButtonElement;
+    await act(async () => {
+      playBtn.click();
+    });
+    expect(mocks.playFn).toHaveBeenCalledTimes(1);
+
+    // Flush the rejection handler: spinner must clear, Play button stays clickable.
+    await act(async () => {});
+    const stillThere = container.querySelector('button[aria-label="Play video"]') as HTMLButtonElement;
+    expect(stillThere).not.toBeNull();
+    expect(stillThere.querySelector('.animate-spin')).toBeNull();
+
+    // Clicking again dispatches a fresh play() attempt.
+    mocks.playFn.mockResolvedValueOnce(undefined);
+    await act(async () => {
+      stillThere.click();
+    });
+    expect(mocks.playFn).toHaveBeenCalledTimes(2);
+  });
+
+  it('keeps the Replay button visible until playback actually restarts', async () => {
+    await act(async () => {
+      root.render(
+        <CreativeFrameworksPlayer
+          contentId="soORC6JjEknpRMw1"
+          viewerJwt="es256.viewer.jwt"
+        />,
+      );
+    });
+
+    const video = container.querySelector('[data-testid="mock-fw-video"]') as HTMLVideoElement;
+    await act(async () => {
+      video.dispatchEvent(new Event('play'));
+    });
+    expect(container.querySelector('button[aria-label="Play video"]')).toBeNull();
+
+    await act(async () => {
+      video.dispatchEvent(new Event('ended'));
+    });
+    const replayBtn = container.querySelector('button[aria-label="Replay video"]') as HTMLButtonElement;
+    expect(replayBtn).not.toBeNull();
+
+    // Clicking Replay must not unmount the button before playback resumes.
+    await act(async () => {
+      replayBtn.click();
+    });
+    const replayWhileRestarting = container.querySelector(
+      'button[aria-label="Replay video"]',
+    ) as HTMLButtonElement;
+    expect(replayWhileRestarting).not.toBeNull();
+    expect(replayWhileRestarting.querySelector('.animate-spin')).not.toBeNull();
+
+    await act(async () => {
+      video.dispatchEvent(new Event('play'));
+    });
+    expect(container.querySelector('button[aria-label="Replay video"]')).toBeNull();
   });
 });
