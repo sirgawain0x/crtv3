@@ -122,11 +122,17 @@ export interface UseVideoTipReturn {
   isLoadingPrice: boolean;
 }
 
+export interface UseVideoTipOptions {
+  /** Whether to fetch token USD prices immediately on mount (default: true). */
+  autoFetchPrices?: boolean;
+}
+
 /**
  * Hook for sending tips to video creators
  * Supports ETH, USDC, DAI, USDS, GHO, and creator meTokens
  */
-export function useVideoTip(): UseVideoTipReturn {
+export function useVideoTip(options: UseVideoTipOptions = {}): UseVideoTipReturn {
+  const { autoFetchPrices = true } = options;
   const [isTipping, setIsTipping] = useState(false);
   const [error, setError] = useState<Error | null>(null);
   const [balances, setBalances] = useState<Record<TokenSymbol, string>>({
@@ -377,10 +383,11 @@ export function useVideoTip(): UseVideoTipReturn {
     [client, address, fetchBalances, getGasContext]
   );
 
-  // Fetch balances and prices on mount and when address changes
+  // Fetch prices on mount when autoFetchPrices is enabled
   useEffect(() => {
+    if (!autoFetchPrices) return;
     fetchPrices();
-  }, [fetchPrices]);
+  }, [autoFetchPrices, fetchPrices]);
 
   return {
     sendTip,

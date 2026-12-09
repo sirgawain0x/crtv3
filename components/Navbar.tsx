@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import Image from "next/image";
-import { useState, useEffect, useRef } from "react";
+import { useState, useEffect, useRef, useCallback } from "react";
 import {
   SITE_LOGO,
   SITE_NAME,
@@ -40,6 +40,7 @@ import type { User as AccountUser } from "@account-kit/signer";
 import { useSmartWalletDisplayAddress } from "@/lib/hooks/accountkit/useSmartWalletDisplayAddress";
 import { base } from "@account-kit/infra";
 import { TokenBalance } from "./wallet/balance/TokenBalance";
+import { ZeroBalanceFundingNudge } from "./wallet/funding/ZeroBalanceFundingNudge";
 import { MeTokenBalances } from "./wallet/balance/MeTokenBalances";
 import { EarnSection } from "./wallet/earn/EarnSection";
 import type { Chain as ViemChain } from "viem";
@@ -198,16 +199,47 @@ export default function Navbar() {
   const accountDropdownRef = useRef<AccountDropdownHandle>(null);
   const [copySuccess, setCopySuccess] = useState(false);
 
+  const openAccountAction = useCallback(
+    (
+      action: "buy" | "send" | "swap" | "session-keys",
+      options?: { recipientAddress?: string; token?: "ETH" | "USDC" | "DAI" | "USDS" | "GHO" },
+    ) => {
+      if (accountDropdownRef.current) {
+        accountDropdownRef.current.openAction(action, options);
+        setIsMenuOpen(false);
+      }
+    },
+    [],
+  );
+
   useEffect(() => {
     const openMobileMenu = () => setIsMenuOpen(true);
     const closeMobileMenu = () => setIsMenuOpen(false);
+    const handleOpenAccountAction = (event: Event) => {
+      const detail = (
+        event as CustomEvent<{
+          action?: "buy" | "send" | "swap" | "session-keys";
+          options?: {
+            recipientAddress?: string;
+            token?: "ETH" | "USDC" | "DAI" | "USDS" | "GHO";
+          };
+        }>
+      ).detail;
+      if (!detail?.action) return;
+      openAccountAction(detail.action, detail.options);
+    };
     window.addEventListener("crtv:open-mobile-menu", openMobileMenu);
     window.addEventListener("crtv:close-mobile-menu", closeMobileMenu);
+    window.addEventListener("crtv:open-account-action", handleOpenAccountAction);
     return () => {
       window.removeEventListener("crtv:open-mobile-menu", openMobileMenu);
       window.removeEventListener("crtv:close-mobile-menu", closeMobileMenu);
+      window.removeEventListener(
+        "crtv:open-account-action",
+        handleOpenAccountAction,
+      );
     };
-  }, []);
+  }, [openAccountAction]);
 
   // Close menu when viewport grows past mobile (e.g. rotate tablet) so scroll lock cannot stick
   useEffect(() => {
@@ -273,16 +305,6 @@ export default function Navbar() {
 
   const handleLinkClick = () => {
     setIsMenuOpen(false);
-  };
-
-  const openAccountAction = (
-    action: "buy" | "send" | "swap" | "session-keys",
-    options?: { recipientAddress?: string; token?: "ETH" | "USDC" | "DAI" | "USDS" | "GHO" },
-  ) => {
-    if (accountDropdownRef.current) {
-      accountDropdownRef.current.openAction(action, options);
-      setIsMenuOpen(false);
-    }
   };
 
   const copyToClipboard = async () => {
@@ -398,6 +420,16 @@ export default function Navbar() {
         </div>
       </div>
     </header>
+
+    <HydrationSafe>
+      {user ? (
+        <ZeroBalanceFundingNudge
+          address={primaryAddress}
+          chainId={currentChain?.id}
+          onFund={() => openAccountAction("buy")}
+        />
+      ) : null}
+    </HydrationSafe>
 
     <Sheet open={isMenuOpen} onOpenChange={setIsMenuOpen}>
       <SheetContent
