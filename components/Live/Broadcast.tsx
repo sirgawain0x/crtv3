@@ -281,7 +281,6 @@ function BroadcastWithControls({
   });
 
   const finalizeTimeoutsRef = useRef<ReturnType<typeof setTimeout>[]>([]);
-  const finalizeAuthBlockedRef = useRef(false);
   const broadcastSessionRef = useRef({ identity: "", reachedLive: false });
 
   // Sync is_live with DB only after Livepeer playback is ready (or warm-up budget expires).
@@ -292,7 +291,6 @@ function BroadcastWithControls({
     const identity = `${creatorAddress}:${activeStreamId}`;
     if (broadcastSessionRef.current.identity !== identity) {
       broadcastSessionRef.current = { identity, reachedLive: false };
-      finalizeAuthBlockedRef.current = false;
     }
     if (status === "live") broadcastSessionRef.current.reachedLive = true;
     // A fresh studio, failed camera setup, or failed connection is not a stop.
@@ -329,16 +327,19 @@ function BroadcastWithControls({
           if (status === 'idle' && activeStreamId && saveRecording) {
             // Recording assets may take a minute to process; retry a few times.
             const delays = [15_000, 45_000, 120_000];
+            let finalizeAuthBlocked = false;
             finalizeTimeoutsRef.current = delays.map((delay) =>
               setTimeout(() => {
                 void (async () => {
-                  if (finalizeAuthBlockedRef.current) return;
+                  if (abort.signal.aborted || finalizeAuthBlocked) return;
                   try {
                     const authHeaders = await getAuthHeaders();
+                    if (abort.signal.aborted || finalizeAuthBlocked) return;
                     const result = await requestFinalizeStreamRecordings(
                       activeStreamId,
                       authHeaders,
                     );
+                    if (abort.signal.aborted) return;
                     if (result.ok) return;
                     logger.error("Stream recording finalize failed", {
                       streamId: activeStreamId,
@@ -346,10 +347,11 @@ function BroadcastWithControls({
                       message: result.message,
                     });
                     if (result.status === 401 || result.status === 403) {
-                      finalizeAuthBlockedRef.current = true;
+                      finalizeAuthBlocked = true;
                       toast.error("Recording finalize was denied. Sign in and try again from your library.");
                     }
                   } catch (err) {
+                    if (abort.signal.aborted) return;
                     logger.error("Stream recording finalize request failed", {
                       streamId: activeStreamId,
                       err,
