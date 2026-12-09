@@ -64,8 +64,8 @@ function diagTime(): string {
 
 function redactDiagValue(key: string, value: unknown): unknown {
   if (/jwt|token|auth|secret|key|sig|password/i.test(key)) return "[redacted]";
-  if (typeof value === "string" && value.length > 220) {
-    return `${value.slice(0, 220)}…`;
+  if (typeof value === "string" && value.length > 1200) {
+    return `${value.slice(0, 1200)}…`;
   }
   return value;
 }
@@ -137,6 +137,7 @@ export function CreativeFrameworksPlayer({
     diagRef.current = new URLSearchParams(window.location.search).has("fwdebug");
   }
   const [diagLog, setDiagLog] = useState<FrameworksDiagEntry[]>([]);
+  const diagTracksLoggedRef = useRef(false);
   const [diagCaps, setDiagCaps] = useState<string | null>(null);
   const [diagHidden, setDiagHidden] = useState(false);
   const [diagCopied, setDiagCopied] = useState(false);
@@ -344,10 +345,12 @@ export function CreativeFrameworksPlayer({
     if (!diagRef.current || typeof window === "undefined") return;
     const unsubs: Array<() => void> = [];
     let tries = 0;
+    diagTracksLoggedRef.current = false;
     const timer = window.setInterval(() => {
       tries += 1;
       const controller = controllerRef.current as unknown as {
         on?: (event: string, cb: (payload: unknown) => void) => unknown;
+        playerManager?: { lastStreamInfo?: { meta?: { tracks?: unknown } } };
       } | null;
       if (controller?.on) {
         for (const name of ["playerSelected", "error", "autoplayResult", "ready"]) {
@@ -355,7 +358,7 @@ export function CreativeFrameworksPlayer({
             const off = controller.on(name, (payload: unknown) => {
               let detail: string;
               try {
-                detail = JSON.stringify(payload, redactDiagValue)?.slice(0, 300) ?? "(empty)";
+                detail = JSON.stringify(payload, redactDiagValue)?.slice(0, 1200) ?? "(empty)";
               } catch {
                 detail = "(unstringifiable)";
               }
@@ -363,6 +366,29 @@ export function CreativeFrameworksPlayer({
                 ...prev.slice(-29),
                 { t: diagTime(), state: `(ev:${name})`, event: name, detail },
               ]);
+              // The SDK's codec verdict runs against Mist track metadata that
+              // no event carries, so snapshot it once for the codec readout.
+              if (!diagTracksLoggedRef.current) {
+                try {
+                  const tracks = controller.playerManager?.lastStreamInfo?.meta?.tracks;
+                  if (Array.isArray(tracks) && tracks.length > 0) {
+                    diagTracksLoggedRef.current = true;
+                    let tracksDetail = "(unstringifiable)";
+                    try {
+                      tracksDetail =
+                        JSON.stringify(tracks, redactDiagValue)?.slice(0, 1200) ?? "(empty)";
+                    } catch {
+                      /* keep placeholder */
+                    }
+                    setDiagLog((prev) => [
+                      ...prev.slice(-29),
+                      { t: diagTime(), state: "(tracks)", detail: tracksDetail },
+                    ]);
+                  }
+                } catch {
+                  /* manager internals unavailable */
+                }
+              }
             });
             if (typeof off === "function") unsubs.push(off as () => void);
           } catch {
