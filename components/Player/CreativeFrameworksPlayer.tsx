@@ -91,9 +91,20 @@ export function CreativeFrameworksPlayer({
   const [playRequested, setPlayRequested] = useState(false);
   const [videoReady, setVideoReady] = useState(false);
   const [posterLoaded, setPosterLoaded] = useState(false);
+  const [posterFailed, setPosterFailed] = useState(false);
+  const posterImgRef = useRef<HTMLImageElement | null>(null);
+  const prevThumbnailUrlRef = useRef(thumbnailUrl);
 
   useEffect(() => {
-    setPosterLoaded(false);
+    if (prevThumbnailUrlRef.current !== thumbnailUrl) {
+      prevThumbnailUrlRef.current = thumbnailUrl;
+      setPosterLoaded(false);
+      setPosterFailed(false);
+    }
+    const img = posterImgRef.current;
+    if (img && img.complete && img.naturalWidth > 0) {
+      setPosterLoaded(true);
+    }
   }, [thumbnailUrl]);
 
   const resolvedMode: PlaybackMode =
@@ -377,7 +388,7 @@ export function CreativeFrameworksPlayer({
 
       {/* Keep the crisp thumbnail visible until the user hits Play and playback actually starts,
           preventing the FrameWorks SDK from swapping in a low-res/blurred initial video frame. */}
-      {!autoplay && !hasStarted && !hasFatalState && thumbnailUrl ? (
+      {!autoplay && !hasStarted && !hasFatalState && thumbnailUrl && !posterFailed ? (
         <div
           className="pointer-events-none absolute inset-0 z-10 overflow-hidden bg-black"
           aria-hidden="true"
@@ -386,10 +397,11 @@ export function CreativeFrameworksPlayer({
             <Skeleton className="absolute inset-0 h-full w-full rounded-none" />
           ) : null}
           <img
+            ref={posterImgRef}
             src={thumbnailUrl}
             alt=""
             onLoad={() => setPosterLoaded(true)}
-            onError={() => setPosterLoaded(true)}
+            onError={() => setPosterFailed(true)}
             className={cn(
               "h-full w-full object-cover transition-opacity duration-300",
               posterLoaded ? "opacity-100" : "opacity-0",

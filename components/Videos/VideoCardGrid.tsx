@@ -80,7 +80,7 @@ const VideoCardGrid: React.FC<VideoCardGridProps> = ({
   const [totalAssets, setTotalAssets] = useState<number>(0);
   const [hasNextPage, setHasNextPage] = useState<boolean>(false);
   const [validVideosCount, setValidVideosCount] = useState<number>(0);
-  const [videoProvider, setVideoProvider] = useState<VideoProviderId>("livepeer");
+  const [videoProvider, setVideoProvider] = useState<VideoProviderId | undefined>(undefined);
 
   // Server-selected video backend, fetched once; cards hover-preview with the new player under frameworks.
   useEffect(() => {

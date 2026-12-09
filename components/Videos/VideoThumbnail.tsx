@@ -63,6 +63,9 @@ const VideoThumbnail: React.FC<VideoThumbnailProps> = ({
   const [isMuted, setIsMuted] = useState(true);
   const [retryCount, setRetryCount] = useState(0);
   const showPlayerRef = React.useRef(showPlayer);
+  const isMutedRef = React.useRef(isMuted);
+  isMutedRef.current = isMuted;
+  const prevThumbnailUrlRef = useRef(thumbnailUrl);
   const observerRef = React.useRef<IntersectionObserver | null>(null);
   const previewVideoRef = useRef<HTMLVideoElement | null>(null);
   const thumbnailCacheRef = useRef<Map<string, string>>(new Map());
@@ -74,7 +77,7 @@ const VideoThumbnail: React.FC<VideoThumbnailProps> = ({
     previewLoopCleanupRef.current = null;
     previewVideoRef.current = video;
     if (!video) return;
-    video.muted = true;
+    video.muted = isMutedRef.current;
     const handleTimeUpdate = () => {
       if (video.currentTime >= 10) {
         video.currentTime = 0;
@@ -194,10 +197,14 @@ const VideoThumbnail: React.FC<VideoThumbnailProps> = ({
     fetchThumbnail();
   }, [playbackId, hasInitial, initialThumbnailUrl]);
 
-  // Reset imageLoading whenever the resolved thumbnailUrl changes so the skeleton pulse shows cleanly
+  // Reset imageLoading only when thumbnailUrl actually changes (not on initial mount,
+  // where a browser-cached image may have already fired onLoad before passive effects flush).
   useEffect(() => {
-    if (thumbnailUrl) {
-      setImageLoading(true);
+    if (prevThumbnailUrlRef.current !== thumbnailUrl) {
+      prevThumbnailUrlRef.current = thumbnailUrl;
+      if (thumbnailUrl) {
+        setImageLoading(true);
+      }
     }
   }, [thumbnailUrl]);
 

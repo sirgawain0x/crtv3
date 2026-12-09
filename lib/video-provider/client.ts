@@ -15,13 +15,14 @@ export function getClientVideoProvider(): Promise<VideoProviderId> {
     .then(async (res): Promise<VideoProviderId> => {
       if (!res.ok) return "livepeer";
       const data = (await res.json()) as { provider?: unknown };
-      return data.provider === "frameworks" ? "frameworks" : "livepeer";
+      const provider: VideoProviderId =
+        data.provider === "frameworks" ? "frameworks" : "livepeer";
+      cachedProvider = provider;
+      return provider;
     })
     .catch(() => "livepeer" as VideoProviderId)
-    .then((provider) => {
-      cachedProvider = provider;
+    .finally(() => {
       inflightRequest = null;
-      return provider;
     });
   return inflightRequest;
 }

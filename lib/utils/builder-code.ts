@@ -10,7 +10,7 @@
 import { Attribution } from "ox/erc8021";
 import type { Hex } from "viem";
 
-const BUILDER_CODE = process.env.NEXT_PUBLIC_BASE_BUILDER_CODE;
+const BUILDER_CODE = process.env.NEXT_PUBLIC_BASE_BUILDER_CODE?.trim();
 
 /**
  * ERC-8021 data suffix generated from the builder code.

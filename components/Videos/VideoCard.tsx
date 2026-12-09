@@ -88,14 +88,15 @@ const VideoCard: React.FC<VideoCardProps> = ({
     () => Math.max(0, Number(asset.views_count) || 0),
   );
 
-  // Reset deferred playback when the card's video changes (pagination / filter)
+  // Reset deferred playback when the card's video or active videoProvider changes
   useEffect(() => {
-    playbackFetchedRef.current = Boolean(playbackSources?.length);
+    playbackFetchedRef.current =
+      videoProvider === "frameworks" ? false : Boolean(playbackSources?.length);
     setLazySrc(playbackSources);
     setFrameworksSession(null);
     setNearViewport(false);
     setSyncedViewsCount(Math.max(0, Number(asset.views_count) || 0));
-  }, [asset.playbackId, asset.views_count, playbackSources]);
+  }, [asset.playbackId, asset.views_count, playbackSources, videoProvider]);
 
   const isDesktop = useMediaQuery("(min-width: 768px)");
   const rootMargin = isDesktop ? "400px" : "200px";
@@ -114,8 +115,8 @@ const VideoCard: React.FC<VideoCardProps> = ({
   );
 
   const ensurePlaybackSources = useCallback(async () => {
-    if (!asset?.playbackId || playbackFetchedRef.current) return;
-    if (lazySrc?.length || frameworksSession) {
+    if (!asset?.playbackId || !videoProvider || playbackFetchedRef.current) return;
+    if (useFrameworksPlayer ? frameworksSession : lazySrc?.length) {
       playbackFetchedRef.current = true;
       return;
     }
@@ -133,7 +134,7 @@ const VideoCard: React.FC<VideoCardProps> = ({
       logger.warn("Deferred playback fetch failed:", e);
       playbackFetchedRef.current = false;
     }
-  }, [asset?.playbackId, lazySrc?.length, frameworksSession, useFrameworksPlayer]);
+  }, [asset?.playbackId, videoProvider, lazySrc?.length, frameworksSession, useFrameworksPlayer]);
 
   // Near-viewport / prefetch playback
   useEffect(() => {
@@ -145,9 +146,9 @@ const VideoCard: React.FC<VideoCardProps> = ({
         for (const entry of entries) {
           if (entry.isIntersecting) {
             setNearViewport(true);
-            // FrameWorks sessions come from a rate-limited signing endpoint,
-            // so fetch them on hover intent only — not for every visible card.
-            if (!useFrameworksPlayer) {
+            // Wait until videoProvider resolves; FrameWorks sessions come from a
+            // rate-limited signing endpoint, so fetch them on hover intent only.
+            if (videoProvider === "livepeer") {
               void ensurePlaybackSources();
             }
           }
@@ -158,7 +159,7 @@ const VideoCard: React.FC<VideoCardProps> = ({
 
     observer.observe(el);
     return () => observer.disconnect();
-  }, [ensurePlaybackSources, rootMargin]);
+  }, [ensurePlaybackSources, rootMargin, videoProvider]);
 
   // Prefer list payload; only hit API when Discover didn't supply metadata
   useEffect(() => {

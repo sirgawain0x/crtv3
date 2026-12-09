@@ -140,6 +140,7 @@ function FrameworksHeroPlayer({
       onMouseMove={resetFadeTimeout}
       onMouseEnter={() => setControlsVisible(true)}
       onTouchStart={resetFadeTimeout}
+      onFocusCapture={resetFadeTimeout}
     >
       <CreativeFrameworksPlayer
         contentId={session.contentId}
