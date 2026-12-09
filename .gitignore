@@ -96,3 +96,7 @@ frameworks-id-map*.json
 cutover-*/
 *.dump
 *.dump.gz
+
+# Foundry test-project build artifacts (generated; never commit)
+tests/metoken-stock-fork/out/
+tests/metoken-stock-fork/cache/
