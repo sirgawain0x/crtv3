@@ -276,4 +276,68 @@ describe('CreativeFrameworksPlayer POC wrapper', () => {
     });
     expect(container.querySelector('button[aria-label="Replay video"]')).toBeNull();
   });
+
+  it('resets poster loading on thumbnail change without getting stuck on the skeleton', async () => {
+    const renderPlayer = (thumbnailUrl: string) =>
+      act(async () => {
+        root.render(
+          <CreativeFrameworksPlayer
+            contentId="soORC6JjEknpRMw1"
+            viewerJwt="es256.viewer.jwt"
+            thumbnailUrl={thumbnailUrl}
+          />,
+        );
+      });
+
+    await renderPlayer('https://cdn.example/poster-a.jpg');
+
+    const overlay = () =>
+      container.querySelector('div[aria-hidden="true"].z-10') as HTMLElement;
+    expect(overlay()).not.toBeNull();
+    expect(overlay().querySelector('.animate-pulse')).not.toBeNull();
+
+    // Cached image loads immediately.
+    await act(async () => {
+      overlay().querySelector('img')!.dispatchEvent(new Event('load'));
+    });
+    expect(overlay().querySelector('.animate-pulse')).toBeNull();
+    expect(overlay().querySelector('img')?.className).toContain('opacity-100');
+
+    // New thumbnail URL resets to loading (skeleton), then loads cleanly —
+    // never stuck, even if load fires before passive effects.
+    await renderPlayer('https://cdn.example/poster-b.jpg');
+    expect(overlay()).not.toBeNull();
+    expect(overlay().querySelector('.animate-pulse')).not.toBeNull();
+    expect(overlay().querySelector('img')?.className).toContain('opacity-0');
+
+    await act(async () => {
+      overlay().querySelector('img')!.dispatchEvent(new Event('load'));
+    });
+    expect(overlay().querySelector('.animate-pulse')).toBeNull();
+    expect(overlay().querySelector('img')?.className).toContain('opacity-100');
+  });
+
+  it('removes the poster overlay when the thumbnail fails to load', async () => {
+    await act(async () => {
+      root.render(
+        <CreativeFrameworksPlayer
+          contentId="soORC6JjEknpRMw1"
+          viewerJwt="es256.viewer.jwt"
+          thumbnailUrl="https://cdn.example/broken.jpg"
+        />,
+      );
+    });
+
+    const overlay = () =>
+      container.querySelector('div[aria-hidden="true"].z-10');
+    expect(overlay()).not.toBeNull();
+
+    await act(async () => {
+      overlay()!.querySelector('img')!.dispatchEvent(new Event('error'));
+    });
+
+    // No broken-image icon or black box left covering the player.
+    expect(container.querySelector('div[aria-hidden="true"].z-10')).toBeNull();
+    expect(container.querySelector('[data-testid="mock-fw-sdk-player"]')).not.toBeNull();
+  });
 });

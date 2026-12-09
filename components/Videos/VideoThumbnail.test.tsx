@@ -30,9 +30,28 @@ vi.mock("@/components/Player/CreativeFrameworksPlayer", () => ({
 }));
 
 vi.mock("@/components/ui/gateway-image", () => ({
-  GatewayImage: ({ src, alt }: { src: string; alt: string }) => (
+  GatewayImage: ({
+    src,
+    alt,
+    onLoad,
+    onError,
+    className,
+  }: {
+    src: string;
+    alt: string;
+    onLoad?: () => void;
+    onError?: () => void;
+    className?: string;
+  }) => (
     // eslint-disable-next-line @next/next/no-img-element
-    <img data-testid="gateway-image" src={src} alt={alt} />
+    <img
+      data-testid="gateway-image"
+      src={src}
+      alt={alt}
+      onLoad={onLoad}
+      onError={onError}
+      className={className}
+    />
   ),
 }));
 
@@ -194,6 +213,45 @@ describe("VideoThumbnail hover preview provider", () => {
     ).toBeNull();
     expect(container.querySelector("video")).toBeNull();
     expect(container.querySelector('[data-testid="gateway-image"]')).not.toBeNull();
+  });
+
+  it("resets image loading on thumbnail change without getting stuck on the skeleton", async () => {
+    const renderUrl = (initialThumbnailUrl: string) =>
+      act(async () => {
+        root.render(
+          <VideoThumbnail
+            playbackId="pb-1"
+            src={null}
+            title="Test Video"
+            initialThumbnailUrl={initialThumbnailUrl}
+          />,
+        );
+      });
+
+    await renderUrl("https://cdn.example/thumb-a.jpg");
+    const image = () =>
+      container.querySelector('[data-testid="gateway-image"]') as HTMLElement;
+    expect(image().className).toContain("opacity-0");
+    expect(container.querySelector(".animate-pulse")).not.toBeNull();
+
+    // Cached image loads immediately.
+    await act(async () => {
+      image().dispatchEvent(new Event("load"));
+    });
+    expect(image().className).toContain("opacity-100");
+    expect(container.querySelector(".animate-pulse")).toBeNull();
+
+    // New thumbnail URL resets to loading (skeleton), then loads cleanly —
+    // never stuck, even if load fires before passive effects.
+    await renderUrl("https://cdn.example/thumb-b.jpg");
+    expect(image().className).toContain("opacity-0");
+    expect(container.querySelector(".animate-pulse")).not.toBeNull();
+
+    await act(async () => {
+      image().dispatchEvent(new Event("load"));
+    });
+    expect(image().className).toContain("opacity-100");
+    expect(container.querySelector(".animate-pulse")).toBeNull();
   });
 
   it("keeps the MP4 hover preview on the livepeer path", async () => {
