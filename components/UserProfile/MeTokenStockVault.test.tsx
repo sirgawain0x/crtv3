@@ -1297,4 +1297,42 @@ describe('MeTokenStockVault', () => {
       "won't generate dividends for Dividend Buyback"
     );
   });
+
+  it('shows onchain distribution evidence in the Dividend badge tooltip', async () => {
+    // GOOGLc reads a boosted multiplier (distributions observed); AAPLc reads 1.0x.
+    const googEntry = MOCK_STOCKS.find((s) => s.symbol === 'GOOGLc')!;
+    const prevMultiplier = googEntry.multiplier;
+    googEntry.multiplier = 1.00054;
+    try {
+      await act(async () => {
+        root.render(<MeTokenStockVault meToken={METOKEN_A} />);
+      });
+
+      const badgeForSymbol = (symbol: string) => {
+        const symbolEl = Array.from(container.querySelectorAll('p')).find(
+          (p) => p.textContent === symbol
+        );
+        expect(symbolEl).toBeTruthy();
+        return Array.from(symbolEl!.parentElement!.children).find(
+          (c) => c.textContent === 'Dividend'
+        ) as HTMLElement;
+      };
+
+      await act(async () => {
+        badgeForSymbol('GOOGLc').click();
+      });
+      expect(document.body.textContent).toContain(
+        'onchain distributions already flowing (1.00054×)'
+      );
+
+      await act(async () => {
+        badgeForSymbol('AAPLc').click();
+      });
+      expect(document.body.textContent).toContain(
+        'no onchain distribution recorded yet'
+      );
+    } finally {
+      googEntry.multiplier = prevMultiplier;
+    }
+  });
 });

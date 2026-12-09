@@ -49,6 +49,10 @@ import {
   type StockCategoryId,
   type StockSortOption,
 } from '@/lib/metokens/stockCatalogFilters';
+import {
+  formatDistributionMultiplier,
+  hasObservedDistribution,
+} from '@/lib/metokens/stockDividendMetadata';
 import type { MeTokenData } from '@/lib/hooks/metokens/useMeTokensSupabase';
 
 interface MeTokenStockVaultProps {
@@ -83,6 +87,57 @@ function InfoTip({ label, content }: { label: string; content: string }) {
         >
           <Info className="h-3.5 w-3.5" />
         </button>
+      </TooltipTrigger>
+      <TooltipContent
+        side="top"
+        className="max-w-[260px] text-xs leading-relaxed font-normal"
+      >
+        {content}
+      </TooltipContent>
+    </Tooltip>
+  );
+}
+
+/**
+ * Dividend badge with a tap/hover tooltip showing onchain distribution evidence.
+ * Rendered only for curated payers; the multiplier hint never classifies by itself,
+ * so splits on non-payers can't produce false distribution claims.
+ */
+function DividendBadgeTip({
+  observed,
+  multiplier,
+}: {
+  observed: boolean;
+  multiplier?: number;
+}) {
+  const [open, setOpen] = useState(false);
+  const content =
+    observed && typeof multiplier === 'number'
+      ? `Pays dividends — onchain distributions already flowing (${formatDistributionMultiplier(multiplier)}×)`
+      : 'Pays dividends — no onchain distribution recorded yet';
+  return (
+    <Tooltip open={open} onOpenChange={setOpen}>
+      <TooltipTrigger asChild>
+        <span
+          role="button"
+          tabIndex={0}
+          aria-label="About this stock's dividends"
+          onClick={(e) => {
+            e.stopPropagation();
+            setOpen((prev) => !prev);
+          }}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter' || e.key === ' ') {
+              e.preventDefault();
+              setOpen((prev) => !prev);
+            }
+          }}
+          className="inline-flex cursor-pointer rounded-full focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+        >
+          <Badge variant="secondary" className="text-[10px] px-1.5 py-0">
+            Dividend
+          </Badge>
+        </span>
       </TooltipTrigger>
       <TooltipContent
         side="top"
@@ -1870,12 +1925,12 @@ export function MeTokenStockVault({
                                   </Badge>
                                 )}
                                 {paysDiv ? (
-                                  <Badge
-                                    variant="secondary"
-                                    className="text-[10px] px-1.5 py-0"
-                                  >
-                                    Dividend
-                                  </Badge>
+                                  <DividendBadgeTip
+                                    observed={hasObservedDistribution(
+                                      stock.multiplier
+                                    )}
+                                    multiplier={stock.multiplier}
+                                  />
                                 ) : isDividendBuybackMode ? (
                                   <Badge
                                     variant="outline"

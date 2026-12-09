@@ -160,3 +160,8 @@ export function stockPaysDividend(stock: {
 export function hasObservedDistribution(multiplier?: number): boolean {
   return typeof multiplier === 'number' && Number.isFinite(multiplier) && multiplier > 1;
 }
+
+/** Format an ERC-8056 multiplier for display (e.g. 1.00054), trimming float noise. */
+export function formatDistributionMultiplier(multiplier: number): string {
+  return `${Number(multiplier.toFixed(5))}`;
+}
