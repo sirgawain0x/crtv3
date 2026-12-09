@@ -10,13 +10,17 @@ import { useAuthStateMonitor } from '@/lib/hooks/accountkit/useAuthStateMonitor'
 import DearCreativePublications from "./DearCreativePublications";
 import { NewsletterSignupStrip } from "@/components/dear-creative/NewsletterSignupStrip";
 
-const NonLoggedInView: React.FC = () => {
+type NonLoggedInViewProps = {
+  videoProvider?: "livepeer" | "frameworks";
+};
+
+const NonLoggedInView: React.FC<NonLoggedInViewProps> = ({ videoProvider }) => {
   // Monitor auth state for logout/timeout scenarios
   useAuthStateMonitor();
 
   return (
     <div>
-      <HeroSection />
+      <HeroSection videoProvider={videoProvider} />
       <NewsletterSignupStrip variant="full-width" />
       <div className="w-full max-w-7xl mx-auto py-3 px-4 sm:px-6">
         <ChannelBannersCarousel />

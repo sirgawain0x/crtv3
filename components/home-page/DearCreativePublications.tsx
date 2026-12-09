@@ -1,8 +1,8 @@
 "use client";
 
 import { useEffect, useState, type MouseEvent } from "react";
-import Image from "next/image";
 import Link from "next/link";
+import { GatewayImage } from "@/components/ui/gateway-image";
 import { NewsletterModal } from "./NewsletterModal";
 import {
     getDearCreativeActiveSubscriberCount,
@@ -144,10 +144,11 @@ export default function DearCreativePublications() {
                         <div className="relative flex h-full flex-col overflow-hidden rounded-xl bg-card border border-border/50 shadow-sm transition-all duration-300 hover:scale-[1.02] hover:shadow-md">
                             <div className="relative aspect-video w-full overflow-hidden bg-muted">
                                 {post.coverImage ? (
-                                    <Image
+                                    <GatewayImage
                                         src={post.coverImage}
                                         alt={post.title}
                                         fill
+                                        showSkeleton
                                         className="object-cover transition-transform duration-500 group-hover:scale-110"
                                     />
                                 ) : (

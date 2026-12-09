@@ -165,6 +165,13 @@ const VideoThumbnail: React.FC<VideoThumbnailProps> = ({
     fetchThumbnail();
   }, [playbackId, hasInitial, initialThumbnailUrl]);
 
+  // Reset imageLoading whenever the resolved thumbnailUrl changes so the skeleton pulse shows cleanly
+  useEffect(() => {
+    if (thumbnailUrl) {
+      setImageLoading(true);
+    }
+  }, [thumbnailUrl]);
+
   // Reset showPlayer when playbackId changes or component unmounts
   useEffect(() => {
     setShowPlayer(false);

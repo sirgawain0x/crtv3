@@ -1,39 +1,245 @@
 "use client";
-import React, { useEffect, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
+import { Pause, Play, Volume2, VolumeX } from "lucide-react";
 import {
   HERO_NAME,
   HERO_DESCRIPTION,
   HERO_BUTTONS,
   HERO_VIDEO_TITLE,
+  LIVEPEER_HERO_PLAYBACK_ID,
 } from "../../context/context";
 import { Src } from "@livepeer/react";
 import { HeroPlayer } from "../Player/HeroPlayer";
 import { PlayerLoading } from "../Player/Player";
+import { CreativeFrameworksPlayer } from "../Player/CreativeFrameworksPlayer";
+import { CreativeBrandOverlay } from "../Player/CreativeBrandOverlay";
 import { getHeroPlaybackSource } from "../../lib/hooks/livepeer/useHeroPlaybackSource";
-import { logger } from '@/lib/utils/logger';
+import {
+  fetchFrameworksPlaybackSession,
+  type FrameworksPlaybackSession,
+} from "@/lib/video-provider/frameworks/playback-session";
+import { useVideo } from "@/context/VideoContext";
+import { safelyPauseVideo } from "@/lib/utils/video-controls";
+import { logger } from "@/lib/utils/logger";
 
-const HeroSection: React.FC = () => {
+type HeroSectionProps = {
+  videoProvider?: "livepeer" | "frameworks";
+};
+
+function FrameworksHeroPlayer({
+  session,
+  onRetry,
+}: {
+  session: FrameworksPlaybackSession;
+  onRetry: () => void;
+}) {
+  const videoRef = useRef<HTMLVideoElement | null>(null);
+  const cleanupListenersRef = useRef<(() => void) | null>(null);
+  const fadeTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const [controlsVisible, setControlsVisible] = useState(true);
+  const [isPlaying, setIsPlaying] = useState(true);
+  const [isMuted, setIsMuted] = useState(true);
+  const { currentPlayingId, setCurrentPlayingId } = useVideo();
+  const playerId = useRef(`hero-fw-${Math.random().toString(36).slice(2, 9)}`).current;
+
+  const resetFadeTimeout = useCallback(() => {
+    if (fadeTimeoutRef.current) {
+      clearTimeout(fadeTimeoutRef.current);
+    }
+    setControlsVisible(true);
+    fadeTimeoutRef.current = setTimeout(() => {
+      setControlsVisible(false);
+    }, 2500);
+  }, []);
+
+  useEffect(() => {
+    resetFadeTimeout();
+    return () => {
+      if (fadeTimeoutRef.current) {
+        clearTimeout(fadeTimeoutRef.current);
+      }
+    };
+  }, [resetFadeTimeout, session.contentId]);
+
+  useEffect(() => {
+    if (currentPlayingId && currentPlayingId !== playerId) {
+      const video = videoRef.current;
+      if (video && !video.paused) {
+        void safelyPauseVideo(video);
+      }
+    }
+  }, [currentPlayingId, playerId]);
+
+  const handleVideoElementChange = useCallback(
+    (video: HTMLVideoElement | null) => {
+      cleanupListenersRef.current?.();
+      cleanupListenersRef.current = null;
+      videoRef.current = video;
+      if (!video) return;
+
+      video.playsInline = true;
+      video.loop = true;
+
+      const syncState = () => {
+        setIsPlaying(!video.paused && !video.ended);
+        setIsMuted(video.muted || video.volume === 0);
+      };
+
+      syncState();
+      video.addEventListener("play", syncState);
+      video.addEventListener("pause", syncState);
+      video.addEventListener("volumechange", syncState);
+      video.addEventListener("ended", syncState);
+
+      cleanupListenersRef.current = () => {
+        video.removeEventListener("play", syncState);
+        video.removeEventListener("pause", syncState);
+        video.removeEventListener("volumechange", syncState);
+        video.removeEventListener("ended", syncState);
+      };
+    },
+    [],
+  );
+
+  useEffect(() => {
+    return () => {
+      cleanupListenersRef.current?.();
+      cleanupListenersRef.current = null;
+    };
+  }, []);
+
+  const handleTogglePlay = useCallback(() => {
+    resetFadeTimeout();
+    const video = videoRef.current;
+    if (!video) return;
+    if (video.paused || video.ended) {
+      void video.play().catch((err) => {
+        logger.warn("Hero video play failed:", err);
+      });
+    } else {
+      void safelyPauseVideo(video);
+    }
+  }, [resetFadeTimeout]);
+
+  const handleToggleMute = useCallback(() => {
+    resetFadeTimeout();
+    const video = videoRef.current;
+    if (!video) return;
+    const nextMuted = !(video.muted || video.volume === 0);
+    video.muted = nextMuted;
+    if (!nextMuted && video.volume === 0) {
+      video.volume = 1;
+    }
+    setIsMuted(nextMuted);
+  }, [resetFadeTimeout]);
+
+  return (
+    <div
+      className="relative touch-none"
+      onMouseMove={resetFadeTimeout}
+      onMouseEnter={() => setControlsVisible(true)}
+      onTouchStart={resetFadeTimeout}
+    >
+      <CreativeFrameworksPlayer
+        contentId={session.contentId}
+        contentType="vod"
+        viewerJwt={session.viewerJwt}
+        autoplay
+        muted
+        controls={false}
+        className="rounded-2xl"
+        onPlay={() => {
+          setIsPlaying(true);
+          setCurrentPlayingId(playerId);
+        }}
+        onVideoElementChange={handleVideoElementChange}
+        onRetry={onRetry}
+        overlayChildren={
+          <>
+            <CreativeBrandOverlay />
+            <div
+              className={`pointer-events-none absolute inset-0 bg-gradient-to-t from-black/60 via-transparent to-black/40 transition-opacity duration-300 ${
+                controlsVisible || !isPlaying ? "opacity-100" : "opacity-0"
+              }`}
+            />
+            <div
+              className={`absolute inset-0 z-30 flex items-center justify-center transition-opacity duration-300 ${
+                controlsVisible || !isPlaying
+                  ? "opacity-100"
+                  : "pointer-events-none opacity-0"
+              }`}
+            >
+              <div className="flex items-center gap-6">
+                <button
+                  type="button"
+                  onClick={handleTogglePlay}
+                  aria-label={isPlaying ? "Pause hero video" : "Play hero video"}
+                  className="flex h-16 w-16 cursor-pointer items-center justify-center rounded-full bg-black/55 text-white backdrop-blur-sm transition hover:scale-105 hover:bg-black/75 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white"
+                >
+                  {isPlaying ? (
+                    <Pause className="h-8 w-8 fill-current" aria-hidden />
+                  ) : (
+                    <Play className="ml-1 h-8 w-8 fill-current" aria-hidden />
+                  )}
+                </button>
+                <button
+                  type="button"
+                  onClick={handleToggleMute}
+                  aria-label={isMuted ? "Unmute hero video" : "Mute hero video"}
+                  className="flex h-14 w-14 cursor-pointer items-center justify-center rounded-full bg-black/55 text-white backdrop-blur-sm transition hover:scale-105 hover:bg-black/75 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white"
+                >
+                  {isMuted ? (
+                    <VolumeX className="h-7 w-7" aria-hidden />
+                  ) : (
+                    <Volume2 className="h-7 w-7" aria-hidden />
+                  )}
+                </button>
+              </div>
+            </div>
+          </>
+        }
+      />
+    </div>
+  );
+}
+
+const HeroSection: React.FC<HeroSectionProps> = ({ videoProvider }) => {
+  const useFrameworks = videoProvider === "frameworks";
   const [src, setSrc] = useState<Src[] | null>(null);
   const [heroPlaybackId, setHeroPlaybackId] = useState<string | undefined>(
     undefined,
   );
+  const [frameworksSession, setFrameworksSession] =
+    useState<FrameworksPlaybackSession | null>(null);
   const [loading, setLoading] = useState<boolean>(true);
   const [error, setError] = useState<string | null>(null);
+  const [reloadNonce, setReloadNonce] = useState(0);
 
   useEffect(() => {
     let isMounted = true;
-    let abortController: AbortController | null = null;
+    const abortController = new AbortController();
+    const signal = abortController.signal;
 
     const fetchSource = async () => {
       if (!isMounted) return;
-
-      abortController = new AbortController();
-      const signal = abortController.signal;
+      setLoading(true);
+      setError(null);
 
       try {
-        const playbackSource = await getHeroPlaybackSource();
+        if (useFrameworks) {
+          const session = await fetchFrameworksPlaybackSession(
+            LIVEPEER_HERO_PLAYBACK_ID,
+            { signal },
+          );
+          if (!isMounted || signal.aborted) return;
+          setFrameworksSession(session);
+          setSrc(null);
+          setHeroPlaybackId(session.contentId);
+          return;
+        }
 
+        const playbackSource = await getHeroPlaybackSource();
         if (!isMounted || signal.aborted) return;
 
         const hasSource =
@@ -48,14 +254,14 @@ const HeroSection: React.FC = () => {
       } catch (err) {
         if (!isMounted || signal.aborted) return;
 
-        // Check if it's an abort error
-        if (err instanceof Error && (
-          err.name === 'AbortError' ||
-          err.message.includes('aborted') ||
-          err.message.includes('signal is aborted')
-        )) {
-          logger.warn('Hero video fetch was aborted:', err.message);
-          return; // Don't set error for abort signals
+        if (
+          err instanceof Error &&
+          (err.name === "AbortError" ||
+            err.message.includes("aborted") ||
+            err.message.includes("signal is aborted"))
+        ) {
+          logger.warn("Hero video fetch was aborted:", err.message);
+          return;
         }
 
         logger.error("Error fetching playback source:", err);
@@ -67,15 +273,13 @@ const HeroSection: React.FC = () => {
       }
     };
 
-    fetchSource();
+    void fetchSource();
 
     return () => {
       isMounted = false;
-      if (abortController) {
-        abortController.abort();
-      }
+      abortController.abort();
     };
-  }, []);
+  }, [useFrameworks, reloadNonce]);
 
   if (error) {
     return <div className="text-center p-4 bg-red-100 rounded-lg">{error}</div>;
@@ -151,6 +355,11 @@ const HeroSection: React.FC = () => {
           <div className="relative w-full overflow-hidden rounded-2xl bg-black shadow-2xl">
             {loading ? (
               <PlayerLoading title="Loading..." />
+            ) : useFrameworks && frameworksSession ? (
+              <FrameworksHeroPlayer
+                session={frameworksSession}
+                onRetry={() => setReloadNonce((n) => n + 1)}
+              />
             ) : (
               <div className="relative touch-none">
                 {src ? (

@@ -199,7 +199,7 @@ export function GatewayImage({
   return (
     <div className={`relative ${fill ? 'w-full h-full' : ''}`}>
       {showSkeleton && isLoading && (
-        <Skeleton className={className || "w-full h-full absolute inset-0"} />
+        <Skeleton className="absolute inset-0 h-full w-full" />
       )}
       <Image
         src={imageSrc}
