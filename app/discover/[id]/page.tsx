@@ -32,12 +32,7 @@ import { ActivePredictionsStripServer } from "./ActivePredictionsStripServer";
 import { NewsletterSignupStrip } from "@/components/dear-creative/NewsletterSignupStrip";
 import { logger } from '@/lib/utils/logger';
 import { resolveVideoProviderId } from "@/lib/video-provider/config";
-import { isMeTokenGateActive } from "@/lib/utils/metoken-access";
 import { convertFailingGateway } from "@/lib/utils/image-gateway";
-import { createServiceClient } from "@/lib/sdk/supabase/service";
-import { signAuthorizedFrameworksPlaybackToken } from "@/lib/video-provider/frameworks/playback";
-import { resolveFrameworksPlaybackAlias } from "@/lib/video-provider/frameworks/playback-alias";
-import type { FrameworksPlaybackSession } from "@/lib/video-provider/frameworks/playback-session";
 import {
   getSiteOrigin,
   getVideoOgImageUrl,
@@ -74,52 +69,11 @@ function parseDbStatus(status: string | null | undefined): DbStatus | null {
     : null;
 }
 
-async function resolveInitialPublicFrameworksSession(
-  videoAsset: NonNullable<VideoAssetRow>,
-): Promise<FrameworksPlaybackSession | null> {
-  if (resolveVideoProviderId() !== "frameworks") return null;
-  const rawPlaybackId = videoAsset.playback_id?.trim();
-  if (!rawPlaybackId) return null;
-  if (!videoAsset.status || !["published", "minted"].includes(videoAsset.status)) {
-    return null;
-  }
-  if (isMeTokenGateActive(videoAsset.requires_metoken, videoAsset.metoken_price)) {
-    return null;
-  }
-
-  try {
-    const canonicalPlaybackId = await resolveFrameworksPlaybackAlias(rawPlaybackId);
-    const { data: accessRow, error } = await createServiceClient()
-      .from("frameworks_vod_access")
-      .select("status, requires_metoken, metoken_price")
-      .eq("playback_id", canonicalPlaybackId)
-      .maybeSingle();
-
-    if (
-      error ||
-      !accessRow ||
-      !["published", "minted"].includes(accessRow.status ?? "") ||
-      isMeTokenGateActive(accessRow.requires_metoken, accessRow.metoken_price)
-    ) {
-      return null;
-    }
-
-    const token = signAuthorizedFrameworksPlaybackToken({
-      playbackId: canonicalPlaybackId,
-      subject: "anonymous",
-      expiresInSeconds: 3600,
-    });
-    if (!token) return null;
-
-    return {
-      contentId: canonicalPlaybackId,
-      viewerJwt: token,
-    };
-  } catch {
-    return null;
-  }
-}
-
+// NOTE: Viewer JWTs are intentionally never minted or serialized here. Playback
+// sessions must be acquired client-side through the gated signing endpoint
+// (BotID/paid access + rate limiting in app/api/internal/sign-jwt). Minting a
+// token during page render would hand every unauthenticated GET — including
+// bots — an extractable one-hour JWT and bypass that gate.
 const loadVideoPageData = cache(async function loadVideoPageData(id: string): Promise<{
   assetData: Asset | null;
   videoAsset: VideoAssetRow | null;
@@ -171,8 +125,6 @@ export default async function VideoDetailsPage({
   }
 
   const creatorAddress = videoAsset?.creator_id || null;
-  const initialFrameworksSession =
-    await resolveInitialPublicFrameworksSession(videoAsset);
   const initialThumbnailUrl = videoAsset.thumbnail_url?.trim()
     ? convertFailingGateway(videoAsset.thumbnail_url)
     : null;
@@ -229,7 +181,6 @@ export default async function VideoDetailsPage({
               storyLicenseTermsId={videoAsset?.story_license_terms_id ?? null}
               contractAddress={videoAsset?.contract_address ?? null}
               tokenId={videoAsset?.token_id ?? null}
-              initialFrameworksSession={initialFrameworksSession}
               initialThumbnailUrl={initialThumbnailUrl}
               initialDbStatus={initialDbStatus}
             />

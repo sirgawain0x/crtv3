@@ -456,25 +456,26 @@ describe("VideoDetails native FrameWorks player migration", () => {
     ).toBe("connected-viewer-jwt");
   });
 
-  it("hydrates SSR-pre-signed FrameWorks session and thumbnail immediately with zero client sign-jwt waterfall", async () => {
+  it("hydrates SSR thumbnail/status with zero metadata waterfall but always fetches the session client-side", async () => {
     mockUseUser.mockReturnValue(null);
 
     await renderVideoDetails({
       requiresMeToken: false,
-      initialFrameworksSession: {
-        contentId: "Mxeb7ZTszj45ebci",
-        viewerJwt: "ssr-viewer-jwt",
-      },
       initialThumbnailUrl: "https://cdn.example/ssr-thumb.jpg",
       initialDbStatus: "published",
     });
 
-    expect(mockFetchFrameworksSession).not.toHaveBeenCalled();
+    // SSR thumbnail/status skip the metadata lookups ...
     expect(mockFetchVideoAssetByPlaybackId).not.toHaveBeenCalled();
+
+    // ... but viewer JWTs are never SSR-minted: the session must come from
+    // the gated client signing endpoint so bots cannot extract tokens from
+    // the page response.
+    expect(mockFetchFrameworksSession).toHaveBeenCalledTimes(1);
 
     const player = container.querySelector('[data-testid="discover-frameworks-player"]');
     expect(player).not.toBeNull();
-    expect(player?.getAttribute("data-viewer-jwt")).toBe("ssr-viewer-jwt");
+    expect(player?.getAttribute("data-viewer-jwt")).toBe("es256-viewer-jwt");
     expect(player?.getAttribute("data-thumbnail-url")).toBe(
       "https://cdn.example/ssr-thumb.jpg",
     );
@@ -485,7 +486,7 @@ describe("VideoDetails native FrameWorks player migration", () => {
       viewerJwt: "fresh-retry-jwt",
     });
     await clickButton("Trigger Retry");
-    expect(mockFetchFrameworksSession).toHaveBeenCalledTimes(1);
+    expect(mockFetchFrameworksSession).toHaveBeenCalledTimes(2);
     expect(
       container
         .querySelector('[data-testid="discover-frameworks-player"]')

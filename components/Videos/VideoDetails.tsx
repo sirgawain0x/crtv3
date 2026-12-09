@@ -214,8 +214,6 @@ type VideoDetailsProps = {
   /** Optional: NFT contract and token ID for Story/IP links. */
   contractAddress?: string | null;
   tokenId?: string | null;
-  /** Optional SSR-pre-signed public FrameWorks session to avoid client sign-jwt waterfall. */
-  initialFrameworksSession?: FrameworksPlaybackSession | null;
   /** Optional SSR-resolved poster thumbnail URL. */
   initialThumbnailUrl?: string | null;
   /** Optional SSR-resolved video status badge. */
@@ -236,7 +234,6 @@ export default function VideoDetails({
   storyLicenseTermsId,
   contractAddress,
   tokenId,
-  initialFrameworksSession = null,
   initialThumbnailUrl = null,
   initialDbStatus = null,
 }: VideoDetailsProps) {
@@ -246,20 +243,13 @@ export default function VideoDetails({
     videoProvider === "frameworks" ||
     (!videoProvider && isFrameworksPlaybackUrl(asset?.playbackUrl));
   const isTokenGated = isMeTokenGateActive(requiresMeToken, meTokenPrice);
-  const hasInitialFrameworksSession = Boolean(
-    useFrameworksPlayer &&
-      !isTokenGated &&
-      initialFrameworksSession?.contentId &&
-      initialFrameworksSession?.viewerJwt,
-  );
+  // Playback sessions are always acquired client-side through the gated
+  // signing endpoint — never SSR-minted — so bots cannot extract viewer JWTs
+  // from the page response (see app/discover/[id]/page.tsx).
   const [playbackSources, setPlaybackSources] = useState<Src[] | null>(null);
   const [frameworksSession, setFrameworksSession] =
-    useState<FrameworksPlaybackSession | null>(() =>
-      hasInitialFrameworksSession ? initialFrameworksSession : null,
-    );
-  const [sourcesLoading, setSourcesLoading] = useState(
-    () => !hasInitialFrameworksSession,
-  );
+    useState<FrameworksPlaybackSession | null>(null);
+  const [sourcesLoading, setSourcesLoading] = useState(true);
   const [sourcesError, setSourcesError] = useState<string | null>(null);
   const [authRequired, setAuthRequired] = useState(false);
   const [currentTime, setCurrentTime] = useState(0);
@@ -273,9 +263,6 @@ export default function VideoDetails({
 
   const containerRef = useRef<HTMLDivElement>(null);
   const playbackRequestRef = useRef<AbortController | null>(null);
-  const hydratedInitialPlaybackIdRef = useRef<string | null>(
-    hasInitialFrameworksSession ? (asset?.playbackId ?? null) : null,
-  );
   const incrementedPlaybackIdsRef = useRef<Set<string>>(new Set());
   const incrementingRef = useRef(false);
   const queryClient = useQueryClient();
@@ -574,7 +561,6 @@ export default function VideoDetails({
 
   useEffect(() => {
     if (isTokenGated && gatedWalletKey === "disconnected") {
-      hydratedInitialPlaybackIdRef.current = null;
       playbackRequestRef.current?.abort();
       setPlaybackSources(null);
       setFrameworksSession(null);
@@ -584,21 +570,11 @@ export default function VideoDetails({
       return;
     }
 
-    if (
-      !isTokenGated &&
-      useFrameworksPlayer &&
-      hydratedInitialPlaybackIdRef.current &&
-      hydratedInitialPlaybackIdRef.current === asset?.playbackId
-    ) {
-      hydratedInitialPlaybackIdRef.current = null;
-      return;
-    }
-
     void loadPlaybackSources();
     return () => {
       playbackRequestRef.current?.abort();
     };
-  }, [isTokenGated, gatedWalletKey, useFrameworksPlayer, asset?.playbackId, loadPlaybackSources]);
+  }, [isTokenGated, gatedWalletKey, loadPlaybackSources]);
 
   const prevConnectedForAuthRetryRef = useRef(isConnected);
   const prevAddressForAuthRetryRef = useRef(user?.address);
