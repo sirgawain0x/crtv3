@@ -91,10 +91,16 @@ export function CreativeFrameworksPlayer({
   const [playRequested, setPlayRequested] = useState(false);
   const [videoReady, setVideoReady] = useState(false);
   const [posterLoaded, setPosterLoaded] = useState(false);
+  const [posterFailed, setPosterFailed] = useState(false);
+  const [posterUrl, setPosterUrl] = useState(thumbnailUrl);
 
-  useEffect(() => {
+  // Reset loading state during render — not in an effect — so a cached image
+  // firing onLoad before passive effects run can't get stuck on the skeleton.
+  if (posterUrl !== thumbnailUrl) {
+    setPosterUrl(thumbnailUrl);
     setPosterLoaded(false);
-  }, [thumbnailUrl]);
+    setPosterFailed(false);
+  }
 
   const resolvedMode: PlaybackMode =
     playbackMode ?? (contentType === "vod" || contentType === "clip" ? "quality" : "auto");
@@ -377,7 +383,7 @@ export function CreativeFrameworksPlayer({
 
       {/* Keep the crisp thumbnail visible until the user hits Play and playback actually starts,
           preventing the FrameWorks SDK from swapping in a low-res/blurred initial video frame. */}
-      {!autoplay && !hasStarted && !hasFatalState && thumbnailUrl ? (
+      {!autoplay && !hasStarted && !hasFatalState && thumbnailUrl && !posterFailed ? (
         <div
           className="pointer-events-none absolute inset-0 z-10 overflow-hidden bg-black"
           aria-hidden="true"
@@ -389,7 +395,7 @@ export function CreativeFrameworksPlayer({
             src={thumbnailUrl}
             alt=""
             onLoad={() => setPosterLoaded(true)}
-            onError={() => setPosterLoaded(true)}
+            onError={() => setPosterFailed(true)}
             className={cn(
               "h-full w-full object-cover transition-opacity duration-300",
               posterLoaded ? "opacity-100" : "opacity-0",

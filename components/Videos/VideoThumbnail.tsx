@@ -60,6 +60,17 @@ const VideoThumbnail: React.FC<VideoThumbnailProps> = ({
   const [showPlayer, setShowPlayer] = useState(false);
   const [isPreviewing, setIsPreviewing] = useState(false);
   const [imageLoading, setImageLoading] = useState(true);
+  const [trackedThumbnailUrl, setTrackedThumbnailUrl] =
+    useState<string | null>(thumbnailUrl);
+
+  // Reset loading state during render — not in an effect — so a cached image
+  // firing onLoad before passive effects run can't get stuck on the skeleton.
+  if (trackedThumbnailUrl !== thumbnailUrl) {
+    setTrackedThumbnailUrl(thumbnailUrl);
+    if (thumbnailUrl) {
+      setImageLoading(true);
+    }
+  }
   const [isMuted, setIsMuted] = useState(true);
   const [retryCount, setRetryCount] = useState(0);
   const showPlayerRef = React.useRef(showPlayer);
@@ -193,13 +204,6 @@ const VideoThumbnail: React.FC<VideoThumbnailProps> = ({
 
     fetchThumbnail();
   }, [playbackId, hasInitial, initialThumbnailUrl]);
-
-  // Reset imageLoading whenever the resolved thumbnailUrl changes so the skeleton pulse shows cleanly
-  useEffect(() => {
-    if (thumbnailUrl) {
-      setImageLoading(true);
-    }
-  }, [thumbnailUrl]);
 
   // Reset showPlayer when playbackId changes or component unmounts
   useEffect(() => {
