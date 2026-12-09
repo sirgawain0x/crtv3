@@ -108,5 +108,11 @@ describe("VideoCard equal-height layout", () => {
 
     const viewsRow = container.querySelector(".min-h-5");
     expect(viewsRow).not.toBeNull();
+
+    // Only the content area may grow: if the header wrapper also grew, extra
+    // space would split above the thumbnail and misalign thumbnails in a row.
+    const headerWrapper = card.firstElementChild as HTMLElement;
+    expect(headerWrapper.className).not.toMatch(/(^|\s)flex-1(\s|$)/);
+    expect(viewsRow?.parentElement?.className).toContain("flex-1");
   });
 });

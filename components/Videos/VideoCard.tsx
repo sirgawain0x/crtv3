@@ -271,7 +271,7 @@ const VideoCard: React.FC<VideoCardProps> = ({
   return (
     <div className="h-full w-full" ref={cardRef}>
       <Card key={asset?.id} className={cn("flex h-full w-full flex-col overflow-hidden")}>
-        <div className="mx-auto flex-1 flex-wrap">
+        <div className="mx-auto flex-wrap">
           <CardHeader>
             <Link
               href={`/creator/${address}`}

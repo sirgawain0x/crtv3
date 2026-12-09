@@ -206,4 +206,74 @@ describe('CreativeFrameworksPlayer POC wrapper', () => {
     });
     expect(mocks.playFn).toHaveBeenCalledTimes(1);
   });
+
+  it('stops the spinner and allows retry when play() rejects instead of spinning forever', async () => {
+    mocks.playFn.mockRejectedValueOnce(new Error('play() failed: NotAllowedError'));
+
+    await act(async () => {
+      root.render(
+        <CreativeFrameworksPlayer
+          contentId="soORC6JjEknpRMw1"
+          viewerJwt="es256.viewer.jwt"
+        />,
+      );
+    });
+
+    const playBtn = container.querySelector('button[aria-label="Play video"]') as HTMLButtonElement;
+    await act(async () => {
+      playBtn.click();
+    });
+    expect(mocks.playFn).toHaveBeenCalledTimes(1);
+
+    // Flush the rejection handler: spinner must clear, Play button stays clickable.
+    await act(async () => {});
+    const stillThere = container.querySelector('button[aria-label="Play video"]') as HTMLButtonElement;
+    expect(stillThere).not.toBeNull();
+    expect(stillThere.querySelector('.animate-spin')).toBeNull();
+
+    // Clicking again dispatches a fresh play() attempt.
+    mocks.playFn.mockResolvedValueOnce(undefined);
+    await act(async () => {
+      stillThere.click();
+    });
+    expect(mocks.playFn).toHaveBeenCalledTimes(2);
+  });
+
+  it('keeps the Replay button visible until playback actually restarts', async () => {
+    await act(async () => {
+      root.render(
+        <CreativeFrameworksPlayer
+          contentId="soORC6JjEknpRMw1"
+          viewerJwt="es256.viewer.jwt"
+        />,
+      );
+    });
+
+    const video = container.querySelector('[data-testid="mock-fw-video"]') as HTMLVideoElement;
+    await act(async () => {
+      video.dispatchEvent(new Event('play'));
+    });
+    expect(container.querySelector('button[aria-label="Play video"]')).toBeNull();
+
+    await act(async () => {
+      video.dispatchEvent(new Event('ended'));
+    });
+    const replayBtn = container.querySelector('button[aria-label="Replay video"]') as HTMLButtonElement;
+    expect(replayBtn).not.toBeNull();
+
+    // Clicking Replay must not unmount the button before playback resumes.
+    await act(async () => {
+      replayBtn.click();
+    });
+    const replayWhileRestarting = container.querySelector(
+      'button[aria-label="Replay video"]',
+    ) as HTMLButtonElement;
+    expect(replayWhileRestarting).not.toBeNull();
+    expect(replayWhileRestarting.querySelector('.animate-spin')).not.toBeNull();
+
+    await act(async () => {
+      video.dispatchEvent(new Event('play'));
+    });
+    expect(container.querySelector('button[aria-label="Replay video"]')).toBeNull();
+  });
 });

@@ -210,22 +210,37 @@ export function CreativeFrameworksPlayer({
   );
 
   const attemptPlay = useCallback(() => {
-    const controller = controllerRef.current;
-    if (controller?.play) {
-      void Promise.resolve(controller.play()).catch(() => {});
-      return true;
+    let playPromise: unknown;
+    try {
+      const controller = controllerRef.current;
+      if (controller?.play) {
+        playPromise = controller.play();
+      } else {
+        const video = videoElementRef.current;
+        if (!video?.play) return false;
+        playPromise = video.play();
+      }
+    } catch {
+      return false;
     }
-    const video = videoElementRef.current;
-    if (video?.play) {
-      void Promise.resolve(video.play()).catch(() => {});
-      return true;
-    }
-    return false;
+    // A rejected play() (autoplay policy, player not ready yet) must not latch
+    // the dispatched flag or leave the spinner on: release both so the queued
+    // effect can retry on the next state change and the user can click again.
+    void Promise.resolve(playPromise).then(
+      () => {},
+      () => {
+        playDispatchedForAttemptRef.current = false;
+        setPlayRequested(false);
+      },
+    );
+    return true;
   }, []);
 
   const handleCenterPlayClick = useCallback(() => {
     setPlayRequested(true);
-    setHasEnded(false);
+    // Keep hasEnded until playback actually restarts (playing state / video
+    // play event clears it). Clearing it here would unmount the Replay button
+    // and make the queued-play effect exit early before playback resumes.
     if (videoReady || playerState === "paused" || playerState === "ended") {
       playDispatchedForAttemptRef.current = attemptPlay();
     } else {
