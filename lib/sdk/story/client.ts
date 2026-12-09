@@ -9,11 +9,11 @@
 import { StoryClient, StoryConfig } from "@story-protocol/core-sdk";
 import { http, createPublicClient, createWalletClient } from "viem";
 import { story } from "viem/chains";
-import { alchemy, base } from "@account-kit/infra";
+import { base } from "@account-kit/infra";
 import { privateKeyToAccount } from "viem/accounts";
 import type { Address } from "viem";
 import { serverLogger } from '@/lib/utils/logger';
-import { getAlchemyApiKey } from "@/lib/web3/alchemy-key";
+import { getAlchemyTransport } from "@/lib/web3/alchemy-key";
 
 
 /**
@@ -411,9 +411,7 @@ function createProxyTransport(proxyUrl: string) {
 export function createBasePublicClient() {
   return createPublicClient({
     chain: base,
-    transport: alchemy({
-      apiKey: getAlchemyApiKey() as string,
-    }),
+    transport: getAlchemyTransport(),
   });
 }
 
@@ -481,9 +479,7 @@ export function createStoryPublicClient() {
 export function createBaseWalletClient(account: Address) {
   return createWalletClient({
     chain: base,
-    transport: alchemy({
-      apiKey: getAlchemyApiKey() as string,
-    }),
+    transport: getAlchemyTransport(),
     account: account as any, // Type assertion for viem compatibility
   });
 }

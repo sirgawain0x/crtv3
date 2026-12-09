@@ -1,7 +1,7 @@
 import { useState, useMemo } from 'react';
 import { useSmartAccountClient } from '@/lib/wallet/react';
 import { createPublicClient, encodeFunctionData, parseEther } from 'viem';
-import { alchemy, base } from '@account-kit/infra';
+import { base } from '@account-kit/infra';
 import { useToast } from '@/components/ui/use-toast';
 import { METOKEN_FACTORY_ABI, METOKEN_FACTORY_ADDRESSES } from '@/lib/contracts/MeTokenFactory';
 import { METOKEN_ABI } from '@/lib/contracts/MeToken';
@@ -9,7 +9,7 @@ import { parseBundlerError } from '@/lib/utils/bundlerErrorParser';
 import { logger } from '@/lib/utils/logger';
 import { appendBuilderCode } from "@/lib/utils/builder-code";
 import { METOKEN_DIAMOND_BASE } from '@/lib/contracts/metokens/deployments';
-import { getAlchemyApiKey } from "@/lib/web3/alchemy-key";
+import { getAlchemyTransport } from "@/lib/web3/alchemy-key";
 
 
 // Diamond Address (Hardcoded for Base as per previous files)
@@ -27,9 +27,7 @@ export function useContentCoin() {
     const publicClient = useMemo(() => {
         return createPublicClient({
             chain: base,
-            transport: alchemy({
-                apiKey: getAlchemyApiKey() as string,
-            }),
+            transport: getAlchemyTransport(),
         });
     }, []);
 
