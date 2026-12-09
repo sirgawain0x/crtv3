@@ -1,10 +1,21 @@
-import { describe, expect, it } from "vitest";
 import {
   decodeFunctionData, encodeAbiParameters, encodeEventTopics, zeroAddress, type TransactionReceipt,
 } from "viem";
+import { describe, expect, it } from "vitest";
 import { getUsdcTokenContract } from "@/lib/contracts/USDCToken";
 import {
-  buildCommentTipTransfer, getCommentTipRecipient, hasCommentTipTransfer, getCommentTipCents, getCommentTipAmount,
+  buildCommentTipTransfer,
+  COMMENT_TIP_PENDING_TTL_MS,
+  commentTipStillPendingMessage,
+  createCommentTipReservationId,
+  getCommentTipAmount,
+  getCommentTipCents,
+  getCommentTipRecipient,
+  getCommentTipReservationCreatedAt,
+  hasCommentTipTransfer,
+  isCommentTipPendingExpired,
+  isCommentTipReservationAgeExpired,
+  isLegacyV4UnsubmittedReservation,
 } from "./comment-tip";
 
 const sender = "0x1111111111111111111111111111111111111111";
@@ -55,5 +66,50 @@ describe("comment tips", () => {
     expect(hasCommentTipTransfer({
       ...check, logs: [{ ...log, address: other }],
     }, sender, author, 1_230_000n)).toBe(false);
+  });
+});
+
+describe("comment tip reservations", () => {
+  it("treats fresh v7 reservations as active and expired ones as reclaimable", () => {
+    const now = Date.now();
+    const freshId = createCommentTipReservationId(now);
+    const staleId = createCommentTipReservationId(now - COMMENT_TIP_PENDING_TTL_MS - 1);
+    const base = { tx_hash: null as const, operation_id: null as const };
+
+    expect(getCommentTipReservationCreatedAt(freshId)).toBe(now);
+    expect(isCommentTipPendingExpired({ ...base, reservation_id: freshId }, now)).toBe(false);
+    expect(isCommentTipPendingExpired({ ...base, reservation_id: staleId }, now)).toBe(true);
+    expect(isCommentTipReservationAgeExpired(staleId, now)).toBe(true);
+    expect(isCommentTipReservationAgeExpired(freshId, now)).toBe(false);
+  });
+
+  it("does not TTL-expire v7 reservations after an operation hash is recorded", () => {
+    const now = Date.now();
+    const staleId = createCommentTipReservationId(now - COMMENT_TIP_PENDING_TTL_MS - 1);
+    expect(isCommentTipPendingExpired({
+      reservation_id: staleId, tx_hash: null, operation_id: `0x${"bb".repeat(32)}`,
+    }, now)).toBe(false);
+  });
+
+  it("never TTL-expires legacy v4 reservations but flags them for cross-comment replace", () => {
+    const legacyId = "4eb3e226-f5a1-4eb1-bcf2-039960fd8c54";
+    const nullOp = { reservation_id: legacyId, tx_hash: null as const, operation_id: null as const };
+    expect(isCommentTipPendingExpired(nullOp)).toBe(false);
+    expect(isLegacyV4UnsubmittedReservation(nullOp)).toBe(true);
+    expect(isLegacyV4UnsubmittedReservation({
+      reservation_id: legacyId, tx_hash: null, operation_id: "batch-id",
+    })).toBe(false);
+    const freshV7 = createCommentTipReservationId(Date.now());
+    expect(isLegacyV4UnsubmittedReservation({
+      reservation_id: freshV7, tx_hash: null, operation_id: null,
+    })).toBe(false);
+  });
+
+  it("describes in-flight wallet status without implying TTL auto-release while a calls ID is recorded", () => {
+    const message = commentTipStillPendingMessage();
+    expect(message).toBe(
+      "This tip is still processing in the wallet. Check status again soon. The hold stays in place until the wallet reports a final result.",
+    );
+    expect(message).not.toContain("released automatically");
   });
 });
