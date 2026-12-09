@@ -50,6 +50,8 @@ type FrameworksDiagEntry = {
   state: string;
   context?: PlayerStateContext | null;
   videoError?: string | null;
+  event?: string;
+  detail?: string;
 };
 
 function diagTime(): string {
@@ -257,6 +259,14 @@ export function CreativeFrameworksPlayer({
             ? { ...context, endpointUrl: summarizeEndpoint(context.endpointUrl) }
             : null,
         };
+        if (ERROR_STATES.has(nextState)) {
+          const video = videoElementRef.current;
+          entry.detail = video
+            ? `video rs=${video.readyState} ns=${video.networkState} err=${
+                video.error ? `code=${video.error.code}` : "(none)"
+              }`
+            : "video=(none yet)";
+        }
         setDiagLog((prev) => [...prev.slice(-29), entry]);
       }
       setPlayerState(nextState);
@@ -325,6 +335,59 @@ export function CreativeFrameworksPlayer({
     setHasEnded(false);
     setPlayRequested(false);
     setVideoReady(Boolean(videoElementRef.current));
+  }, [contentId, viewerJwt]);
+
+  // TEMPORARY incident diagnostics: the React binding drops state context
+  // (it calls onStateChange with the state only), so subscribe to the
+  // controller's own events for the selected player and the real error text.
+  useEffect(() => {
+    if (!diagRef.current || typeof window === "undefined") return;
+    const unsubs: Array<() => void> = [];
+    let tries = 0;
+    const timer = window.setInterval(() => {
+      tries += 1;
+      const controller = controllerRef.current as unknown as {
+        on?: (event: string, cb: (payload: unknown) => void) => unknown;
+      } | null;
+      if (controller?.on) {
+        for (const name of ["playerSelected", "error", "autoplayResult", "ready"]) {
+          try {
+            const off = controller.on(name, (payload: unknown) => {
+              let detail: string;
+              try {
+                detail = JSON.stringify(payload, redactDiagValue)?.slice(0, 300) ?? "(empty)";
+              } catch {
+                detail = "(unstringifiable)";
+              }
+              setDiagLog((prev) => [
+                ...prev.slice(-29),
+                { t: diagTime(), state: `(ev:${name})`, event: name, detail },
+              ]);
+            });
+            if (typeof off === "function") unsubs.push(off as () => void);
+          } catch {
+            /* ignore per-event subscribe failures */
+          }
+        }
+        window.clearInterval(timer);
+      } else if (tries >= 30) {
+        window.clearInterval(timer);
+        setDiagLog((prev) => [
+          ...prev.slice(-29),
+          { t: diagTime(), state: "(diag)", detail: "controller never exposed .on" },
+        ]);
+      }
+    }, 400);
+    return () => {
+      window.clearInterval(timer);
+      for (const off of unsubs) {
+        try {
+          off();
+        } catch {
+          /* ignore */
+        }
+      }
+    };
   }, [contentId, viewerJwt]);
 
   // TEMPORARY incident diagnostics: capability snapshot, taken once.
@@ -588,6 +651,7 @@ export function CreativeFrameworksPlayer({
                 ? ` sel=${entry.context.selectedPlayer ?? "(none)"} proto=${entry.context.selectedProtocol ?? "(none)"} gw=${entry.context.gatewayStatus ?? "(none)"} err=${entry.context.error ?? entry.context.reason ?? "(none)"}`
                 : ""}
               {entry.videoError ? ` videoError=${entry.videoError}` : ""}
+              {entry.detail ? ` ${entry.detail}` : ""}
             </div>
           ))}
         </div>
