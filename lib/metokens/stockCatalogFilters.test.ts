@@ -90,4 +90,42 @@ describe('stockCatalogFilters', () => {
     });
     expect(byPopular[0].symbol).toBe('AAPLc');
   });
+
+  it('exposes the Dividends category pill, filters dividend payers, and sorts dividends-first', () => {
+    const dividendCatalog: TokenizedStockRecord[] = [
+      makeStock('TSLAc', 'Tesla, Inc.', '0xaaaa', 1000),
+      makeStock('MSFTc', 'Microsoft Corp', '0xbbbb', 900),
+      makeStock('NVDAc', 'NVIDIA Corp', '0xcccc', 800),
+      makeStock('INTCc', 'Intel Corp', '0xdddd', 700),
+      makeStock('COINc', 'Coinbase Global', '0xeeee', 600),
+    ];
+
+    const categoryIds = getAvailableCategories(dividendCatalog).map((c) => c.id);
+    expect(categoryIds).toContain('dividends');
+
+    const onlyDividends = filterAndSortStockCatalog({
+      catalog: dividendCatalog,
+      approvedStockSet: new Set(['0xbbbb', '0xcccc']),
+      isFacetInstalled: true,
+      category: 'dividends',
+      availableOnly: false,
+      searchQuery: '',
+      sortBy: 'a-z',
+    });
+    expect(onlyDividends.map((s) => s.symbol)).toEqual(['MSFTc', 'NVDAc']);
+
+    const dividendsFirst = filterAndSortStockCatalog({
+      catalog: dividendCatalog,
+      approvedStockSet: new Set(['0xbbbb']),
+      isFacetInstalled: true,
+      category: 'all',
+      availableOnly: false,
+      searchQuery: '',
+      sortBy: 'dividends-first',
+    });
+    expect(dividendsFirst.slice(0, 2).map((s) => s.symbol)).toEqual([
+      'MSFTc',
+      'NVDAc',
+    ]);
+  });
 });

@@ -45,6 +45,7 @@ import {
 import {
   filterAndSortStockCatalog,
   getAvailableCategories,
+  stockPaysDividend,
   type StockCategoryId,
   type StockSortOption,
 } from '@/lib/metokens/stockCatalogFilters';
@@ -538,8 +539,54 @@ export function MeTokenStockVault({
         ? StockStrategyMode.DIVIDEND_BUYBACK
         : StockStrategyMode.RETIREMENT_VAULT;
 
+  const isDividendBuybackMode =
+    effectiveMode === StockStrategyMode.DIVIDEND_BUYBACK;
   const isHybridIndexMode = effectiveMode === StockStrategyMode.HYBRID_INDEX;
   const minBasketSize = isHybridIndexMode ? 2 : 1;
+
+  // Resolve dividend eligibility for each basket item using catalog metadata when present,
+  // falling back to curated ticker lookup (never inferred from onchain multiplier > 1).
+  const isBasketItemDividendPayer = (item: BasketDraftItem): boolean => {
+    const match = catalog.find(
+      (s) => s.contractAddress.toLowerCase() === item.address.toLowerCase()
+    );
+    return stockPaysDividend(match ?? { symbol: item.symbol });
+  };
+
+  const nonDividendBasketItems = useMemo(
+    () => basketDraft.filter((item) => !isBasketItemDividendPayer(item)),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [basketDraft, catalog]
+  );
+
+  const handleRemoveNonDividendStocks = () => {
+    const remaining = basketDraft.filter((item) => isBasketItemDividendPayer(item));
+    if (remaining.length === 0) {
+      setBasketDraft([]);
+      return;
+    }
+    const baseWeight = Math.floor(100 / remaining.length);
+    const remainder = 100 - baseWeight * remaining.length;
+    setBasketDraft(
+      remaining.map((item, idx) => ({
+        ...item,
+        weightPct: baseWeight + (idx === 0 ? remainder : 0),
+      }))
+    );
+  };
+
+  const handleSelectMode = (mode: StockStrategyMode) => {
+    setSelectedMode(mode);
+    if (mode === StockStrategyMode.DIVIDEND_BUYBACK) {
+      if (availableCategories.some((c) => c.id === 'dividends')) {
+        setSelectedCategory('dividends');
+      }
+      setSortBy('dividends-first');
+    } else {
+      setSelectedCategory((prev) => (prev === 'dividends' ? 'all' : prev));
+      setSortBy((prev) => (prev === 'dividends-first' ? 'available-first' : prev));
+    }
+  };
 
   const canSubmitStrategy =
     isFacetInstalled &&
@@ -1168,7 +1215,7 @@ export function MeTokenStockVault({
                   <button
                     type="button"
                     onClick={() =>
-                      setSelectedMode(StockStrategyMode.RETIREMENT_VAULT)
+                      handleSelectMode(StockStrategyMode.RETIREMENT_VAULT)
                     }
                     className="w-full p-3 pr-9 text-left"
                   >
@@ -1198,7 +1245,7 @@ export function MeTokenStockVault({
                     type="button"
                     disabled={!isPhase2Installed}
                     onClick={() =>
-                      setSelectedMode(StockStrategyMode.DIVIDEND_BUYBACK)
+                      handleSelectMode(StockStrategyMode.DIVIDEND_BUYBACK)
                     }
                     className={`w-full p-3 pr-9 text-left ${
                       !isPhase2Installed ? 'cursor-not-allowed' : ''
@@ -1239,7 +1286,7 @@ export function MeTokenStockVault({
                     type="button"
                     disabled={!isPhase3Installed}
                     onClick={() =>
-                      setSelectedMode(StockStrategyMode.HYBRID_INDEX)
+                      handleSelectMode(StockStrategyMode.HYBRID_INDEX)
                     }
                     className={`w-full p-3 pr-9 text-left ${
                       !isPhase3Installed ? 'cursor-not-allowed' : ''
@@ -1286,6 +1333,41 @@ export function MeTokenStockVault({
                 </Badge>
               </div>
 
+              {isDividendBuybackMode && (
+                <p className="text-xs text-muted-foreground">
+                  Dividend Buyback requires dividend-paying stocks — look for the{' '}
+                  <span className="font-medium text-foreground">Dividend</span>{' '}
+                  badge in the picker below.
+                </p>
+              )}
+
+              {isDividendBuybackMode && nonDividendBasketItems.length > 0 && (
+                <Alert variant="destructive" className="py-2.5">
+                  <AlertTriangle className="h-4 w-4" />
+                  <AlertDescription className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 text-xs">
+                    <span>
+                      Non-dividend{' '}
+                      {nonDividendBasketItems.length === 1 ? 'stock' : 'stocks'}{' '}
+                      in your basket (
+                      {nonDividendBasketItems.map((i) => i.symbol).join(', ')})
+                      {' '}won&apos;t generate dividends for Dividend Buyback.
+                      Remove{' '}
+                      {nonDividendBasketItems.length === 1 ? 'it' : 'them'} or
+                      switch to Save Stocks.
+                    </span>
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      className="h-7 text-xs shrink-0"
+                      onClick={handleRemoveNonDividendStocks}
+                    >
+                      Remove non-dividend
+                    </Button>
+                  </AlertDescription>
+                </Alert>
+              )}
+
               {isHybridIndexMode && basketDraft.length < 2 && (
                 <p className="text-xs text-destructive">
                   Pick at least 2 approved stocks for a Stock Index.
@@ -1322,9 +1404,27 @@ export function MeTokenStockVault({
                           name={item.name}
                         />
                         <div className="min-w-0">
-                          <p className="font-medium text-sm leading-tight">
-                            {item.symbol}
-                          </p>
+                          <div className="flex items-center gap-1.5 flex-wrap">
+                            <p className="font-medium text-sm leading-tight">
+                              {item.symbol}
+                            </p>
+                            {isDividendBuybackMode &&
+                              (isBasketItemDividendPayer(item) ? (
+                                <Badge
+                                  variant="secondary"
+                                  className="text-[10px] px-1.5 py-0"
+                                >
+                                  Dividend
+                                </Badge>
+                              ) : (
+                                <Badge
+                                  variant="destructive"
+                                  className="text-[10px] px-1.5 py-0"
+                                >
+                                  No dividend
+                                </Badge>
+                              ))}
+                          </div>
                           <p className="text-xs text-muted-foreground truncate">
                             {item.name}
                           </p>
@@ -1706,6 +1806,7 @@ export function MeTokenStockVault({
                         className="h-7 rounded-md border border-input bg-background px-2 text-xs focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
                       >
                         <option value="available-first">Available first</option>
+                        <option value="dividends-first">Dividends first</option>
                         <option value="popular">Popular</option>
                         <option value="a-z">A–Z</option>
                       </select>
@@ -1737,10 +1838,15 @@ export function MeTokenStockVault({
                       );
                       const isApprovedOnchain =
                         !isFacetInstalled || approvedStockSet.has(stockKey);
+                      const paysDiv = stockPaysDividend(stock);
                       return (
                         <div
                           key={stock.contractAddress}
-                          className="flex items-center justify-between gap-2.5 rounded-lg border p-2.5 text-sm"
+                          className={`flex items-center justify-between gap-2.5 rounded-lg border p-2.5 text-sm ${
+                            isDividendBuybackMode && paysDiv
+                              ? 'border-primary/40 bg-primary/5'
+                              : ''
+                          }`}
                         >
                           <div className="flex items-center gap-2.5 min-w-0">
                             <StockAvatar
@@ -1763,6 +1869,21 @@ export function MeTokenStockVault({
                                     {isApprovedOnchain ? 'Approved' : 'Soon'}
                                   </Badge>
                                 )}
+                                {paysDiv ? (
+                                  <Badge
+                                    variant="secondary"
+                                    className="text-[10px] px-1.5 py-0"
+                                  >
+                                    Dividend
+                                  </Badge>
+                                ) : isDividendBuybackMode ? (
+                                  <Badge
+                                    variant="outline"
+                                    className="text-[10px] px-1.5 py-0 text-muted-foreground"
+                                  >
+                                    No dividend
+                                  </Badge>
+                                ) : null}
                               </div>
                               <p className="text-xs text-muted-foreground line-clamp-2 break-words leading-snug">
                                 {stock.name}

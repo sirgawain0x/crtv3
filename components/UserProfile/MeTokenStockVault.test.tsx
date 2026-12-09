@@ -1222,4 +1222,79 @@ describe('MeTokenStockVault', () => {
       DEFAULT_CONFIG.beneficiary
     );
   });
+
+  it('shows Dividend badges and Dividends filter pill while keeping Save Stocks uncluttered', async () => {
+    await act(async () => {
+      root.render(<MeTokenStockVault meToken={METOKEN_A} />);
+    });
+
+    // Dividend badge appears on dividend payers (GOOGLc, AAPLc, SPYc)
+    expect(container.textContent).toContain('Dividend');
+    const dividendsTab = Array.from(
+      container.querySelectorAll('[role="tab"]')
+    ).find((el) => el.textContent?.trim() === 'Dividends');
+    expect(dividendsTab).toBeTruthy();
+
+    // Save Stocks (RETIREMENT_VAULT) stays clutter-free: no Phase 2 requirement copy or warning
+    expect(container.textContent).not.toContain(
+      'Dividend Buyback requires dividend-paying stocks'
+    );
+    expect(container.textContent).not.toContain('Remove non-dividend');
+  });
+
+  it('guides Dividend Buyback mode, selects Dividends filter, and warns + removes non-dividend basket stocks', async () => {
+    const NON_DIVIDEND_ADDR = '0xb2000000000000000000001e800a7f5189430cd0';
+    mocks.vaultOverride = {
+      approvedStockSet: new Set([
+        ...DEFAULT_APPROVED_SET,
+        NON_DIVIDEND_ADDR,
+      ]),
+      config: {
+        ...DEFAULT_CONFIG,
+        mode: StockStrategyMode.RETIREMENT_VAULT,
+        basketStocks: [CUSTOM_STOCK, NON_DIVIDEND_ADDR],
+        basketWeightsBps: [5000, 5000],
+      },
+    };
+
+    await act(async () => {
+      root.render(<MeTokenStockVault meToken={METOKEN_A} />);
+    });
+
+    // Click Dividend Buyback mode button
+    const dividendModeBtn = Array.from(
+      container.querySelectorAll('button')
+    ).find((b) => b.textContent?.includes('Dividend Buyback')) as HTMLButtonElement;
+    expect(dividendModeBtn).toBeTruthy();
+
+    await act(async () => {
+      dividendModeBtn.click();
+    });
+
+    // Dividends tab is now active, guidance copy + non-dividend warning appear
+    const dividendsTab = Array.from(
+      container.querySelectorAll('[role="tab"]')
+    ).find((el) => el.textContent?.trim() === 'Dividends');
+    expect(dividendsTab?.getAttribute('aria-selected')).toBe('true');
+    expect(container.textContent).toContain(
+      'Dividend Buyback requires dividend-paying stocks'
+    );
+    expect(container.textContent).toContain(
+      "won't generate dividends for Dividend Buyback"
+    );
+
+    // One-click removal clears non-dividend stock and hides the warning
+    const removeBtn = Array.from(container.querySelectorAll('button')).find(
+      (b) => b.textContent?.trim() === 'Remove non-dividend'
+    ) as HTMLButtonElement;
+    expect(removeBtn).toBeTruthy();
+
+    await act(async () => {
+      removeBtn.click();
+    });
+
+    expect(container.textContent).not.toContain(
+      "won't generate dividends for Dividend Buyback"
+    );
+  });
 });
