@@ -27,7 +27,7 @@ const NonLoggedInView: React.FC<NonLoggedInViewProps> = ({ videoProvider }) => {
       </div>
       {/* <TopChart /> */}
       {/* <FeaturedVideo /> */}
-      <TopVideos />
+      <TopVideos videoProvider={videoProvider} />
       <DearCreativePublications />
     </div>
   );

@@ -7,7 +7,14 @@ import {
   CarouselNext,
   CarouselPrevious,
 } from "@/components/ui/carousel";
-import { getDetailPlaybackSource } from "@/lib/hooks/livepeer/useDetailPlaybackSources";
+import {
+  getDetailPlaybackSource,
+  PlaybackAuthorizationError,
+} from "@/lib/hooks/livepeer/useDetailPlaybackSources";
+import {
+  fetchFrameworksPlaybackSession,
+  type FrameworksPlaybackSession,
+} from "@/lib/video-provider/frameworks/playback-session";
 import { fetchPublishedVideos } from "@/lib/utils/published-videos-client";
 import type { VideoAsset } from "@/lib/types/video-asset";
 import { Src } from "@livepeer/react";
@@ -18,10 +25,18 @@ import VideoThumbnail from "@/components/Videos/VideoThumbnail";
 import { HERO_VIDEO_ASSET_ID, LIVEPEER_HERO_PLAYBACK_ID } from "@/context/context";
 import { logger } from "@/lib/utils/logger";
 
-export function TopVideos() {
+type TopVideosProps = {
+  videoProvider?: "livepeer" | "frameworks";
+};
+
+export function TopVideos({ videoProvider }: TopVideosProps = {}) {
+  const useFrameworksPlayer = videoProvider === "frameworks";
   const [videos, setVideos] = React.useState<VideoAsset[]>([]);
   const [playbackSources, setPlaybackSources] = React.useState<
     Record<string, Src[] | null>
+  >({});
+  const [frameworksSessions, setFrameworksSessions] = React.useState<
+    Record<string, FrameworksPlaybackSession | null>
   >({});
   const [loadingPlaybackIds, setLoadingPlaybackIds] = React.useState<
     Record<string, boolean>
@@ -46,8 +61,15 @@ export function TopVideos() {
     inFlightPlaybackRef.current.add(video.asset_id);
     setLoadingPlaybackIds((prev) => ({ ...prev, [video.asset_id]: true }));
     setPlaybackSources((prev) => ({ ...prev, [video.asset_id]: null }));
+    setFrameworksSessions((prev) => ({ ...prev, [video.asset_id]: null }));
 
     try {
+      if (useFrameworksPlayer) {
+        const session = await fetchFrameworksPlaybackSession(video.playback_id);
+        if (!isMountedRef.current) return;
+        setFrameworksSessions((prev) => ({ ...prev, [video.asset_id]: session }));
+        return;
+      }
       const src = await getDetailPlaybackSource(video.playback_id);
       if (!isMountedRef.current) return;
       if (!src?.length) {
@@ -63,15 +85,24 @@ export function TopVideos() {
         `Error fetching playback source for ${video.playback_id}:`,
         err,
       );
-      toast.error("Unable to load video right now. Please try again.");
+      if (err instanceof PlaybackAuthorizationError) {
+        toast.error(
+          err.status === 401
+            ? "Wallet verification is required to watch this video."
+            : "You do not have permission to view this video.",
+        );
+      } else {
+        toast.error("Unable to load video right now. Please try again.");
+      }
       setPlaybackSources((prev) => ({ ...prev, [video.asset_id]: null }));
+      setFrameworksSessions((prev) => ({ ...prev, [video.asset_id]: null }));
     } finally {
       inFlightPlaybackRef.current.delete(video.asset_id);
       if (isMountedRef.current) {
         setLoadingPlaybackIds((prev) => ({ ...prev, [video.asset_id]: false }));
       }
     }
-  }, []);
+  }, [useFrameworksPlayer]);
 
   React.useEffect(() => {
     let isMounted = true;
@@ -104,6 +135,7 @@ export function TopVideos() {
           logger.warn("No trending videos found");
           setVideos([]);
           setPlaybackSources({});
+          setFrameworksSessions({});
           setLoading(false);
           return;
         }
@@ -119,6 +151,7 @@ export function TopVideos() {
           logger.warn("No trending videos found after filtering hero video");
           setVideos([]);
           setPlaybackSources({});
+          setFrameworksSessions({});
           setLoading(false);
           return;
         }
@@ -243,6 +276,10 @@ export function TopVideos() {
                           src={playbackSources[video.asset_id] ?? null}
                           title={video.title}
                           assetId={video.asset_id}
+                          videoProvider={videoProvider}
+                          frameworksSession={
+                            frameworksSessions[video.asset_id] ?? null
+                          }
                           initialThumbnailUrl={
                             video.thumbnailUri ||
                             (video as { thumbnail_url?: string | null }).thumbnail_url ||

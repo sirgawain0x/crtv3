@@ -1,0 +1,216 @@
+// @vitest-environment jsdom
+/* global globalThis */
+import React, { act } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+vi.mock("@/components/Player/Player", () => ({
+  Player: ({ playbackId }: { playbackId?: string }) => (
+    <div data-testid="legacy-player" data-playback-id={playbackId ?? ""} />
+  ),
+  PlayerLoading: ({ title }: { title?: string }) => (
+    <div data-testid="player-loading">{title ?? ""}</div>
+  ),
+}));
+
+vi.mock("@/components/Player/CreativeFrameworksPlayer", () => ({
+  CreativeFrameworksPlayer: ({
+    contentId,
+    viewerJwt,
+  }: {
+    contentId: string;
+    viewerJwt?: string | null;
+  }) => (
+    <div
+      data-testid="frameworks-player"
+      data-content-id={contentId}
+      data-viewer-jwt={viewerJwt ?? ""}
+    />
+  ),
+}));
+
+vi.mock("@/components/ui/gateway-image", () => ({
+  GatewayImage: ({ src, alt }: { src: string; alt: string }) => (
+    // eslint-disable-next-line @next/next/no-img-element
+    <img data-testid="gateway-image" src={src} alt={alt} />
+  ),
+}));
+
+vi.mock("@/lib/utils/video-assets-client", () => ({
+  fetchVideoAssetByPlaybackId: vi.fn().mockResolvedValue(null),
+}));
+
+vi.mock("@/lib/utils/thumbnail", () => ({
+  getThumbnailUrl: vi.fn().mockResolvedValue(null),
+}));
+
+import VideoThumbnail from "./VideoThumbnail";
+
+let root: Root;
+let container: HTMLDivElement;
+
+beforeEach(() => {
+  (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT =
+    true;
+  container = document.createElement("div");
+  document.body.append(container);
+  root = createRoot(container);
+
+  vi.stubGlobal(
+    "IntersectionObserver",
+    class {
+      observe() {}
+      disconnect() {}
+      unobserve() {}
+    },
+  );
+
+  // jsdom does not implement media playback; the preview loop calls play()/pause().
+  window.HTMLMediaElement.prototype.play = vi
+    .fn()
+    .mockResolvedValue(undefined) as never;
+  window.HTMLMediaElement.prototype.pause = vi.fn() as never;
+});
+
+afterEach(() => {
+  act(() => root.unmount());
+  container.remove();
+  vi.unstubAllGlobals();
+});
+
+async function renderThumbnail(
+  props: Partial<React.ComponentProps<typeof VideoThumbnail>> = {},
+) {
+  await act(async () => {
+    root.render(
+      <VideoThumbnail
+        playbackId="pb-1"
+        src={null}
+        title="Test Video"
+        initialThumbnailUrl="https://cdn.example/thumb.jpg"
+        {...props}
+      />,
+    );
+  });
+}
+
+async function clickThumbnail() {
+  const thumb = container.firstElementChild as HTMLElement;
+  await act(async () => {
+    thumb.click();
+  });
+}
+
+async function hoverThumbnail(enter: boolean) {
+  const thumb = container.firstElementChild as HTMLElement;
+  await act(async () => {
+    thumb.dispatchEvent(
+      new MouseEvent(enter ? "mouseover" : "mouseout", { bubbles: true }),
+    );
+  });
+}
+
+describe("VideoThumbnail click-to-play provider", () => {
+  it("renders the FrameWorks player when provider is frameworks with a session", async () => {
+    await renderThumbnail({
+      videoProvider: "frameworks",
+      frameworksSession: { contentId: "fw-1", viewerJwt: "jwt-1" },
+    });
+
+    await clickThumbnail();
+
+    const player = container.querySelector('[data-testid="frameworks-player"]');
+    expect(player).not.toBeNull();
+    expect(player?.getAttribute("data-content-id")).toBe("fw-1");
+    expect(player?.getAttribute("data-viewer-jwt")).toBe("jwt-1");
+    expect(container.querySelector('[data-testid="legacy-player"]')).toBeNull();
+  });
+
+  it("renders the legacy Livepeer player by default with src", async () => {
+    await renderThumbnail({
+      src: [{ type: "hls", src: "https://livepeercdn.studio/hls/abc/index.m3u8" } as never],
+    });
+
+    await clickThumbnail();
+
+    expect(
+      container.querySelector('[data-testid="legacy-player"]'),
+    ).not.toBeNull();
+    expect(
+      container.querySelector('[data-testid="frameworks-player"]'),
+    ).toBeNull();
+  });
+
+  it("shows the loading indicator while a frameworks session is being fetched", async () => {
+    await renderThumbnail({
+      videoProvider: "frameworks",
+      frameworksSession: null,
+      playbackLoading: true,
+    });
+
+    await clickThumbnail();
+
+    expect(
+      container.querySelector('[data-testid="player-loading"]'),
+    ).not.toBeNull();
+  });
+});
+
+describe("VideoThumbnail hover preview provider", () => {
+  it("plays the FrameWorks player on hover when a session is present", async () => {
+    const onRequestPlayback = vi.fn();
+    await renderThumbnail({
+      enablePreview: true,
+      videoProvider: "frameworks",
+      frameworksSession: { contentId: "fw-1", viewerJwt: "jwt-1" },
+      onRequestPlayback,
+    });
+
+    await hoverThumbnail(true);
+
+    expect(onRequestPlayback).toHaveBeenCalledTimes(1);
+    const player = container.querySelector('[data-testid="frameworks-player"]');
+    expect(player).not.toBeNull();
+    expect(player?.getAttribute("data-content-id")).toBe("fw-1");
+    expect(container.querySelector("video")).toBeNull();
+
+    await hoverThumbnail(false);
+    expect(
+      container.querySelector('[data-testid="frameworks-player"]'),
+    ).toBeNull();
+  });
+
+  it("keeps the thumbnail on hover when no frameworks session is available", async () => {
+    await renderThumbnail({
+      enablePreview: true,
+      videoProvider: "frameworks",
+      frameworksSession: null,
+    });
+
+    await hoverThumbnail(true);
+
+    expect(
+      container.querySelector('[data-testid="frameworks-player"]'),
+    ).toBeNull();
+    expect(container.querySelector("video")).toBeNull();
+    expect(container.querySelector('[data-testid="gateway-image"]')).not.toBeNull();
+  });
+
+  it("keeps the MP4 hover preview on the livepeer path", async () => {
+    await renderThumbnail({
+      enablePreview: true,
+      src: [{ type: "video/mp4", src: "https://cdn.example/preview.mp4" } as never],
+    });
+
+    await hoverThumbnail(true);
+
+    const video = container.querySelector("video");
+    expect(video?.getAttribute("src")).toBe("https://cdn.example/preview.mp4");
+    expect(
+      container.querySelector('[data-testid="frameworks-player"]'),
+    ).toBeNull();
+
+    await hoverThumbnail(false);
+    expect(container.querySelector("video")).toBeNull();
+  });
+});
