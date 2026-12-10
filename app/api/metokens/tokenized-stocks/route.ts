@@ -3,6 +3,10 @@ import {
   checkStockVaultEligibility,
   STOCK_VAULT_PRIVATE_HEADERS,
 } from '@/lib/metokens/stock-vault-eligibility';
+import {
+  getStockDividendStatus,
+  type StockDividendStatus,
+} from '@/lib/metokens/stockDividendMetadata';
 
 export interface TokenizedStockRecord {
   contractAddress: string;
@@ -13,6 +17,9 @@ export interface TokenizedStockRecord {
   multiplier: number;
   isin: string | null;
   totalSupply: number;
+  /** Curated dividend eligibility (never inferred solely from multiplier > 1). */
+  paysDividend?: boolean;
+  dividendStatus?: StockDividendStatus;
 }
 
 interface CoinbaseRawToken {
@@ -77,6 +84,7 @@ export async function GET(request: Request) {
         }
         const key = t.contract_address.toLowerCase();
         if (!byAddress.has(key)) {
+          const dividendStatus = getStockDividendStatus(t.symbol);
           byAddress.set(key, {
             contractAddress: t.contract_address,
             symbol: t.symbol,
@@ -86,6 +94,8 @@ export async function GET(request: Request) {
             multiplier: typeof t.multiplier === 'number' ? t.multiplier : 1,
             isin: t.isin ?? null,
             totalSupply: typeof t.total_supply === 'number' ? t.total_supply : 0,
+            paysDividend: dividendStatus === 'pays',
+            dividendStatus,
           });
         }
       }
