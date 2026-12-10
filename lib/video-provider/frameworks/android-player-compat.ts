@@ -14,7 +14,9 @@
  * Behavior: on Android 8+ with working MSE/AVC, an hls.js combination that
  * the blanket gate rejects is re-evaluated through the gate-free VideoJS
  * compatibility probe (same protocol + codec checks, which VideoJS runs
- * without any Android gate). Everything else — older Android, desktop,
+ * without any Android gate). Delegated calls strip auth headers and default
+ * missing track metadata, matching hls.js semantics (the VideoJS probe
+ * would otherwise false-reject both). Everything else — older Android, desktop,
  * iOS, missing MSE, and codecs the delegate also rejects — behaves exactly
  * as the SDK decides. Install is idempotent and safe to call repeatedly.
  */
@@ -72,6 +74,33 @@ function asRecord(value: unknown): Record<string | symbol, unknown> | null {
 }
 
 /**
+ * The VideoJS probe unconditionally rejects sources with headers, while
+ * hls.js attaches them fine over MSE. Headers are irrelevant to the
+ * compatibility question being delegated, so strip them (on a copy).
+ */
+function stripSourceHeaders(source: unknown): unknown {
+  if (!source || typeof source !== "object") return source;
+  const copy = { ...(source as Record<string, unknown>) };
+  delete copy.headers;
+  return copy;
+}
+
+/**
+ * The VideoJS probe loops track metadata unguarded while hls.js assumes
+ * compatibility until metadata arrives. Mirror the hls.js behavior so
+ * missing metadata cannot falsely reject (on a copy; never mutates).
+ */
+function normalizeStreamInfoTracks(streamInfo: unknown): unknown {
+  if (!streamInfo || typeof streamInfo !== "object") return streamInfo;
+  const info = streamInfo as { meta?: unknown };
+  const meta = (info.meta && typeof info.meta === "object" ? info.meta : {}) as {
+    tracks?: unknown;
+  };
+  if (Array.isArray(meta.tracks)) return streamInfo;
+  return { ...(streamInfo as Record<string, unknown>), meta: { ...meta, tracks: [] } };
+}
+
+/**
  * Wrap one hls.js player instance so the blanket Android rejection is
  * re-evaluated through the gate-free VideoJS probe. Returns true when the
  * instance is (now) wrapped.
@@ -100,7 +129,11 @@ export function wrapHlsJsInstanceForAndroid(
     if (!hasBaselineMseAvcSupport()) return false;
     if (!delegate) return false;
     try {
-      return delegate(mimeType, source, streamInfo);
+      return delegate(
+        mimeType,
+        stripSourceHeaders(source),
+        normalizeStreamInfoTracks(streamInfo),
+      );
     } catch {
       return false;
     }

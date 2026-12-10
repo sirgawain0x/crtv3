@@ -16,6 +16,7 @@ import {
 // desirable if an SDK upgrade moves these files.
 import { PlayerManager } from '../../../node_modules/@livepeer-frameworks/player-core/dist/esm/core/PlayerManager.js';
 import { HlsJsPlayerImpl } from '../../../node_modules/@livepeer-frameworks/player-core/dist/esm/players/HlsJsPlayer.js';
+import { VideoJsPlayerImpl } from '../../../node_modules/@livepeer-frameworks/player-core/dist/esm/players/VideoJsPlayer.js';
 
 const PIXEL_FROZEN_UA =
   'Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Mobile Safari/537.36';
@@ -177,6 +178,88 @@ describe('wrapHlsJsInstanceForAndroid', () => {
     hlsjs.isBrowserSupported(HLS_MIME, SOURCE, STREAM_INFO);
     // One delegation per verdict call, not one per wrap call.
     expect(videojs.isBrowserSupported).toHaveBeenCalledTimes(1);
+  });
+
+  it('strips auth headers before delegating, without mutating inputs', () => {
+    stubMediaSource(() => true);
+    const hlsjs = makePlayer('hlsjs', false);
+    const seen: Array<{ source: any; streamInfo: any }> = [];
+    const videojs = makePlayer('videojs', ['video', 'audio']);
+    videojs.isBrowserSupported = vi.fn((_mime: string, source: any, streamInfo: any) => {
+      seen.push({ source, streamInfo });
+      return ['video', 'audio'];
+    });
+    const authedSource = { ...SOURCE, headers: { Authorization: 'Bearer test-jwt' } };
+    wrapHlsJsInstanceForAndroid(hlsjs, videojs);
+    expect(hlsjs.isBrowserSupported(HLS_MIME, authedSource, STREAM_INFO)).toEqual([
+      'video',
+      'audio',
+    ]);
+    expect(seen).toHaveLength(1);
+    expect('headers' in seen[0].source).toBe(false);
+    expect(seen[0].source.url).toBe(SOURCE.url);
+    // The caller's objects are untouched.
+    expect(authedSource.headers).toEqual({ Authorization: 'Bearer test-jwt' });
+  });
+
+  it('defaults missing track metadata before delegating', () => {
+    stubMediaSource(() => true);
+    for (const streamInfo of [
+      { type: 'vod', meta: {}, source: [SOURCE] },
+      { type: 'vod', source: [SOURCE] },
+    ]) {
+      const hlsjs = makePlayer('hlsjs', false);
+      const seen: any[] = [];
+      const videojs = makePlayer('videojs', ['video', 'audio']);
+      videojs.isBrowserSupported = vi.fn((_mime: string, _source: any, info: any) => {
+        seen.push(info);
+        return ['video', 'audio'];
+      });
+      wrapHlsJsInstanceForAndroid(hlsjs, videojs);
+      expect(hlsjs.isBrowserSupported(HLS_MIME, SOURCE, streamInfo)).toEqual(['video', 'audio']);
+      expect(seen[0].meta.tracks).toEqual([]);
+    }
+  });
+
+  it('delegates header-authed sources through the real VideoJS probe', () => {
+    stubMediaSource(() => true);
+    // jsdom reports no codec support; emulate a capable device.
+    const canPlayType = vi.spyOn(window.HTMLMediaElement.prototype, 'canPlayType').mockReturnValue('maybe');
+    try {
+      const hlsjs = makePlayer('hlsjs', false);
+      const realVideojs: any = new (VideoJsPlayerImpl as any)();
+      wrapHlsJsInstanceForAndroid(hlsjs, realVideojs);
+      const authedSource = { ...SOURCE, headers: { Authorization: 'Bearer test-jwt' } };
+      const codedInfo = {
+        type: 'vod',
+        meta: {
+          tracks: [
+            { type: 'video', codec: 'H264', codecstring: 'avc1.42E01E' },
+            { type: 'audio', codec: 'AAC', codecstring: 'mp4a.40.2' },
+          ],
+        },
+        source: [SOURCE],
+      };
+      // The real probe rejects headers outright; stripping recovers compatibility.
+      expect(realVideojs.isBrowserSupported(HLS_MIME, authedSource, codedInfo)).toBe(false);
+      expect(hlsjs.isBrowserSupported(HLS_MIME, authedSource, codedInfo)).toEqual([
+        'video',
+        'audio',
+      ]);
+    } finally {
+      canPlayType.mockRestore();
+    }
+  });
+
+  it('delegates missing track metadata through the real VideoJS probe', () => {
+    stubMediaSource(() => true);
+    const hlsjs = makePlayer('hlsjs', false);
+    const realVideojs: any = new (VideoJsPlayerImpl as any)();
+    wrapHlsJsInstanceForAndroid(hlsjs, realVideojs);
+    const noTracks = { type: 'vod', meta: {}, source: [SOURCE] };
+    // The real probe throws on missing tracks; normalization recovers compatibility.
+    expect(() => realVideojs.isBrowserSupported(HLS_MIME, SOURCE, noTracks)).toThrow();
+    expect(hlsjs.isBrowserSupported(HLS_MIME, SOURCE, noTracks)).toEqual(['video', 'audio']);
   });
 });
 
