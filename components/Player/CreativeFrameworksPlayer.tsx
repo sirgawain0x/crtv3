@@ -54,6 +54,13 @@ type FrameworksDiagEntry = {
   detail?: string;
 };
 
+// TEMPORARY incident diagnostics: structural slice of the SDK's player
+// instances, used to re-run the real compatibility verdict on-device.
+type DiagRegisteredPlayer = {
+  capability?: { shortname?: string };
+  isBrowserSupported?: (mimeType: string, source: unknown, streamInfo: unknown) => unknown;
+};
+
 function diagTime(): string {
   try {
     return new Date().toISOString().slice(11, 23);
@@ -350,7 +357,10 @@ export function CreativeFrameworksPlayer({
       tries += 1;
       const controller = controllerRef.current as unknown as {
         on?: (event: string, cb: (payload: unknown) => void) => unknown;
-        playerManager?: { lastStreamInfo?: { meta?: { tracks?: unknown } } };
+        playerManager?: {
+          lastStreamInfo?: { meta?: { tracks?: unknown } };
+          getRegisteredPlayers?: () => DiagRegisteredPlayer[];
+        };
       } | null;
       if (controller?.on) {
         for (const name of ["playerSelected", "error", "autoplayResult", "ready"]) {
@@ -389,6 +399,35 @@ export function CreativeFrameworksPlayer({
                   /* manager internals unavailable */
                 }
               }
+              // Re-run the served SDK's own compatibility verdict for each
+              // candidate engine against the real source + stream metadata.
+              if (name === "playerSelected") {
+                try {
+                  const mgr = controller.playerManager;
+                  const players = mgr?.getRegisteredPlayers?.() ?? [];
+                  const selected = (payload as { source?: { type?: string } } | null)?.source;
+                  const mime = selected?.type;
+                  const streamInfo = mgr?.lastStreamInfo;
+                  for (const shortname of ["hlsjs", "videojs", "native"]) {
+                    const impl = players.find((p) => p?.capability?.shortname === shortname);
+                    if (!impl?.isBrowserSupported || !mime || !selected || !streamInfo) continue;
+                    let verdict: string;
+                    try {
+                      verdict =
+                        JSON.stringify(impl.isBrowserSupported(mime, selected, streamInfo)) ??
+                        "(empty)";
+                    } catch (err) {
+                      verdict = `THREW:${err instanceof Error ? err.message : "?"}`;
+                    }
+                    setDiagLog((prev) => [
+                      ...prev.slice(-29),
+                      { t: diagTime(), state: "(verdict)", detail: `${shortname}=${verdict}` },
+                    ]);
+                  }
+                } catch {
+                  /* ignore verdict probe failures */
+                }
+              }
             });
             if (typeof off === "function") unsubs.push(off as () => void);
           } catch {
@@ -417,16 +456,44 @@ export function CreativeFrameworksPlayer({
   }, [contentId, viewerJwt]);
 
   // TEMPORARY incident diagnostics: capability snapshot, taken once.
+  // Re-runs the exact probes the SDK's compatibility check depends on.
   useEffect(() => {
     if (!diagRef.current || typeof window === "undefined") return;
     try {
       const probe = document.createElement("video");
+      const ua = navigator.userAgent;
+      const androidMatch = /android\s(\d+)/i.exec(ua);
+      const androidMajor = androidMatch ? parseInt(androidMatch[1], 10) : 0;
+      const mse: typeof MediaSource | undefined =
+        typeof MediaSource !== "undefined" ? MediaSource : undefined;
+      const probeMse = (mime: string): string => {
+        try {
+          if (!mse || typeof mse.isTypeSupported !== "function") return "(no-mse-probe)";
+          return mse.isTypeSupported(mime) ? "yes" : "no";
+        } catch (err) {
+          return `THREW:${err instanceof Error ? err.message : "?"}`;
+        }
+      };
+      const probeCpt = (mime: string): string => {
+        try {
+          return probe.canPlayType(mime) || "(no)";
+        } catch {
+          return "(threw)";
+        }
+      };
       setDiagCaps(
         JSON.stringify({
-          ua: navigator.userAgent.slice(0, 140),
+          ua: ua.slice(0, 140),
+          androidMajor,
           mediaSource: "MediaSource" in window,
+          mseProbeFn: typeof mse?.isTypeSupported,
           managedMediaSource: "ManagedMediaSource" in window,
           nativeHls: probe.canPlayType("application/vnd.apple.mpegurl") || "(no)",
+          mseAvcHigh: probeMse('video/mp4;codecs="avc1.640028"'),
+          mseAvcBase: probeMse('video/mp4;codecs="avc1.42E01E"'),
+          mseAac: probeMse('audio/mp4;codecs="mp4a.40.2"'),
+          cptAvcHigh: probeCpt('video/mp4;codecs="avc1.640028"'),
+          cptAac: probeCpt('audio/mp4;codecs="mp4a.40.2"'),
         }),
       );
     } catch {
