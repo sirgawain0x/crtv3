@@ -3,12 +3,14 @@ import { decodeAbiParameters, getAddress, size, slice } from 'viem';
 import {
   BASE_AERODROME_SLIPSTREAM_STOCK_SWAP_ADAPTER,
   BASE_AERO_B20_USDC_TICK_SPACING,
+  BASE_AERO_DAI_USDC_TICK_SPACING,
   BASE_AERO_GHO_USDC_TICK_SPACING,
   BASE_DROMOS_SLIPSTREAM_SWAP_ROUTER,
   BASE_GOOGLC_ADDRESS,
   BASE_MSFTC_ADDRESS,
   BASE_UNIV3_USDS_USDC_POOL_FEE,
   KNOWN_BASE_B20_STOCKS,
+  encodeAeroDaiStockSwapData,
   encodeAeroGhoStockSwapData,
   encodeAeroSingleHopSwapData,
   encodeUniV3UsdsStockSwapData,
@@ -16,6 +18,7 @@ import {
 import { USDC_TOKEN_ADDRESSES } from '@/lib/contracts/USDCToken';
 import { USDS_TOKEN_ADDRESSES } from '@/lib/contracts/USDSToken';
 import { GHO_TOKEN_ADDRESSES } from '@/lib/contracts/GHOToken';
+import { DAI_TOKEN_ADDRESSES } from '@/lib/contracts/DAIToken';
 
 describe('stockFacet Base Mainnet constants & swapData encoders', () => {
   it('lists all 13 unique live approved Base B20 stocks and the live Aero Slipstream adapter', () => {
@@ -93,5 +96,36 @@ describe('stockFacet Base Mainnet constants & swapData encoders', () => {
     expect(getAddress(slice(sellPath, 46, 66))).toBe(usds);
 
     expect(() => encodeUniV3UsdsStockSwapData(stock, 'buy', 0)).toThrow();
+  });
+
+  it('encodes 66-byte 2-hop DAI <-> Stock packed Slipstream path (buy and sell)', () => {
+    const dai = getAddress(DAI_TOKEN_ADDRESSES.base);
+    const usdc = getAddress(USDC_TOKEN_ADDRESSES.base);
+    const stock = getAddress(BASE_GOOGLC_ADDRESS);
+
+    expect(dai).toBe('0x50c5725949A6F0c72E6C4a641F24049A917DB0Cb');
+
+    // Buy: DAI (20B) | int24(1) (3B) | USDC (20B) | int24(10) (3B) | Stock (20B)
+    const buyPath = encodeAeroDaiStockSwapData(stock, 'buy');
+    expect(size(buyPath)).toBe(66);
+    expect((size(buyPath) - 20) % 23).toBe(0);
+    expect(getAddress(slice(buyPath, 0, 20))).toBe(dai);
+    expect(Number(BigInt(slice(buyPath, 20, 23)))).toBe(BASE_AERO_DAI_USDC_TICK_SPACING);
+    expect(getAddress(slice(buyPath, 23, 43))).toBe(usdc);
+    expect(Number(BigInt(slice(buyPath, 43, 46)))).toBe(BASE_AERO_B20_USDC_TICK_SPACING);
+    expect(getAddress(slice(buyPath, 46, 66))).toBe(stock);
+
+    // Sell: Stock (20B) | int24(10) (3B) | USDC (20B) | int24(1) (3B) | DAI (20B)
+    const sellPath = encodeAeroDaiStockSwapData(stock, 'sell');
+    expect(size(sellPath)).toBe(66);
+    expect(getAddress(slice(sellPath, 0, 20))).toBe(stock);
+    expect(Number(BigInt(slice(sellPath, 20, 23)))).toBe(BASE_AERO_B20_USDC_TICK_SPACING);
+    expect(getAddress(slice(sellPath, 23, 43))).toBe(usdc);
+    expect(Number(BigInt(slice(sellPath, 43, 46)))).toBe(BASE_AERO_DAI_USDC_TICK_SPACING);
+    expect(getAddress(slice(sellPath, 46, 66))).toBe(dai);
+
+    expect(() =>
+      encodeAeroDaiStockSwapData(stock, 'buy', { daiUsdcTickSpacing: 0 })
+    ).toThrow();
   });
 });

@@ -8,6 +8,7 @@ import {
 import { USDC_TOKEN_ADDRESSES } from '@/lib/contracts/USDCToken';
 import { USDS_TOKEN_ADDRESSES } from '@/lib/contracts/USDSToken';
 import { GHO_TOKEN_ADDRESSES } from '@/lib/contracts/GHOToken';
+import { DAI_TOKEN_ADDRESSES } from '@/lib/contracts/DAIToken';
 
 export enum StockStrategyMode {
   NONE = 0,
@@ -36,6 +37,7 @@ export const BASE_DROMOS_SLIPSTREAM_SWAP_ROUTER =
 
 export const BASE_AERO_B20_USDC_TICK_SPACING = 10;
 export const BASE_AERO_GHO_USDC_TICK_SPACING = 1;
+export const BASE_AERO_DAI_USDC_TICK_SPACING = 1;
 export const BASE_UNIV3_USDS_USDC_POOL_FEE = 500;
 
 // Dividend-paying Base Mainnet B20 stocks (5)
@@ -146,6 +148,43 @@ export function encodeAeroGhoStockSwapData(
     : encodePacked(
         ['address', 'int24', 'address', 'int24', 'address'],
         [stockAddr, stockTick, usdc, ghoTick, gho]
+      );
+}
+
+/**
+ * Encodes 2-hop packed Slipstream `swapData` (66 bytes) for `AerodromeSlipstreamStockSwapAdapter`
+ * using legacy Base DAI (Hub 1, `0x50c5725949A6F0c72E6C4a641F24049A917DB0Cb`, DAI/USDC tickSpacing = 1):
+ * - buy  (`DAI -> USDC -> Stock`): `DAI (20B) | int24(1) (3B) | USDC (20B) | int24(10) (3B) | Stock (20B)`
+ * - sell (`Stock -> USDC -> DAI`): `Stock (20B) | int24(10) (3B) | USDC (20B) | int24(1) (3B) | DAI (20B)`
+ */
+export function encodeAeroDaiStockSwapData(
+  stock: Address,
+  direction: StockSwapDirection,
+  options?: {
+    daiAddress?: Address;
+    usdcAddress?: Address;
+    daiUsdcTickSpacing?: number;
+    usdcStockTickSpacing?: number;
+  }
+): Hex {
+  const dai = getAddress(options?.daiAddress ?? DAI_TOKEN_ADDRESSES.base);
+  const usdc = getAddress(options?.usdcAddress ?? USDC_TOKEN_ADDRESSES.base);
+  const stockAddr = getAddress(stock);
+  const daiTick = options?.daiUsdcTickSpacing ?? BASE_AERO_DAI_USDC_TICK_SPACING;
+  const stockTick = options?.usdcStockTickSpacing ?? BASE_AERO_B20_USDC_TICK_SPACING;
+
+  if (!Number.isInteger(daiTick) || daiTick <= 0 || !Number.isInteger(stockTick) || stockTick <= 0) {
+    throw new Error('Aerodrome Slipstream tickSpacing must be a positive integer');
+  }
+
+  return direction === 'buy'
+    ? encodePacked(
+        ['address', 'int24', 'address', 'int24', 'address'],
+        [dai, daiTick, usdc, stockTick, stockAddr]
+      )
+    : encodePacked(
+        ['address', 'int24', 'address', 'int24', 'address'],
+        [stockAddr, stockTick, usdc, daiTick, dai]
       );
 }
 
