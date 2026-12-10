@@ -1,4 +1,13 @@
-import { type Address } from 'viem';
+import {
+  encodeAbiParameters,
+  encodePacked,
+  getAddress,
+  type Address,
+  type Hex,
+} from 'viem';
+import { USDC_TOKEN_ADDRESSES } from '@/lib/contracts/USDCToken';
+import { USDS_TOKEN_ADDRESSES } from '@/lib/contracts/USDSToken';
+import { GHO_TOKEN_ADDRESSES } from '@/lib/contracts/GHOToken';
 
 export enum StockStrategyMode {
   NONE = 0,
@@ -17,21 +26,163 @@ export const STOCK_STRATEGY_LABELS: Record<StockStrategyMode, string> = {
 export const BASE_POLICY_REGISTRY =
   '0x8453000000000000000000000000000000000002' as Address;
 
+/** Live Base Mainnet Aerodrome / Dromos Slipstream stock swap adapter (routes all 13 B20/USDC pools at tickSpacing = 10). */
+export const BASE_AERODROME_SLIPSTREAM_STOCK_SWAP_ADAPTER =
+  '0x864fd96DE2328171130F69f5818cD4a3cb7Db415' as Address;
+
+/** Dromos Slipstream SwapRouter on Base Mainnet used by BASE_AERODROME_SLIPSTREAM_STOCK_SWAP_ADAPTER. */
+export const BASE_DROMOS_SLIPSTREAM_SWAP_ROUTER =
+  '0x9Ee35Bf1bd69a03c6F0393582030fCe8Bb93D418' as Address;
+
+export const BASE_AERO_B20_USDC_TICK_SPACING = 10;
+export const BASE_AERO_GHO_USDC_TICK_SPACING = 1;
+export const BASE_UNIV3_USDS_USDC_POOL_FEE = 500;
+
+// Dividend-paying Base Mainnet B20 stocks (5)
 export const BASE_GOOGLC_ADDRESS =
   '0xb2000000000000000000002D0BA3164cc74f58B7' as Address;
-
-export const BASE_AAPLC_ADDRESS =
-  '0xb200000000000000000000C2e324d24d7eEcd1fb' as Address;
 
 export const BASE_NVDAC_ADDRESS =
   '0xb20000000000000000000078ee7ce2fE4908108C' as Address;
 
-/** Known Base Mainnet B20 tokenized stock addresses used as fallback for position discovery when the catalog is unavailable/gated. */
+export const BASE_METAC_ADDRESS =
+  '0xb2000000000000000000008bC8786B856E61707C' as Address;
+
+export const BASE_AAPLC_ADDRESS =
+  '0xb200000000000000000000C2e324d24d7eEcd1fb' as Address;
+
+export const BASE_MSFTC_ADDRESS =
+  '0xB200000000000000000000Ab99cFa739E253872B' as Address;
+
+// Non-dividend Base Mainnet B20 stocks (8)
+export const BASE_AMZNC_ADDRESS =
+  '0xb200000000000000000000d9192b6B456483C2E8' as Address;
+
+export const BASE_SPCXC_ADDRESS =
+  '0xb2000000000000000000007b9fcbd005511aCBd5' as Address;
+
+export const BASE_TSLAC_ADDRESS =
+  '0xb2000000000000000000001e800a7f5189430cD0' as Address;
+
+export const BASE_MSTRC_ADDRESS =
+  '0xb2000000000000000000004884b426556b92883d' as Address;
+
+export const BASE_ANTC_ADDRESS =
+  '0xb20000000000000000000016e38FD364d271Ba28' as Address;
+
+export const BASE_SNDKC_ADDRESS =
+  '0xb200000000000000000000397293Cb8cda9a10c5' as Address;
+
+export const BASE_CRCLC_ADDRESS =
+  '0xB20000000000000000000019f6E7C675b73C2e4D' as Address;
+
+export const BASE_INTCC_ADDRESS =
+  '0xB2000000000000000000004AFF16039bA04bdFBc' as Address;
+
+/** All 13 live approved Base Mainnet B20 tokenized stock addresses used as fallback for position discovery when the catalog is unavailable/gated. */
 export const KNOWN_BASE_B20_STOCKS: readonly Address[] = [
+  // Dividend-paying (5)
   BASE_GOOGLC_ADDRESS,
-  BASE_AAPLC_ADDRESS,
   BASE_NVDAC_ADDRESS,
+  BASE_METAC_ADDRESS,
+  BASE_AAPLC_ADDRESS,
+  BASE_MSFTC_ADDRESS,
+  // Non-dividend (8)
+  BASE_AMZNC_ADDRESS,
+  BASE_SPCXC_ADDRESS,
+  BASE_TSLAC_ADDRESS,
+  BASE_MSTRC_ADDRESS,
+  BASE_ANTC_ADDRESS,
+  BASE_SNDKC_ADDRESS,
+  BASE_CRCLC_ADDRESS,
+  BASE_INTCC_ADDRESS,
 ];
+
+export type StockSwapDirection = 'buy' | 'sell';
+
+/**
+ * Encodes single-hop `swapData` (32 bytes: `abi.encode(int24(tickSpacing))`)
+ * for `AerodromeSlipstreamStockSwapAdapter` (`USDC <-> Stock`).
+ */
+export function encodeAeroSingleHopSwapData(
+  tickSpacing: number = BASE_AERO_B20_USDC_TICK_SPACING
+): Hex {
+  if (!Number.isInteger(tickSpacing) || tickSpacing <= 0) {
+    throw new Error('Aerodrome Slipstream tickSpacing must be a positive integer');
+  }
+  return encodeAbiParameters([{ type: 'int24' }], [tickSpacing]);
+}
+
+/**
+ * Encodes 2-hop packed Slipstream `swapData` (66 bytes) for `AerodromeSlipstreamStockSwapAdapter`:
+ * - buy  (`GHO -> USDC -> Stock`): `GHO (20B) | int24(1) (3B) | USDC (20B) | int24(10) (3B) | Stock (20B)`
+ * - sell (`Stock -> USDC -> GHO`): `Stock (20B) | int24(10) (3B) | USDC (20B) | int24(1) (3B) | GHO (20B)`
+ */
+export function encodeAeroGhoStockSwapData(
+  stock: Address,
+  direction: StockSwapDirection,
+  options?: {
+    ghoAddress?: Address;
+    usdcAddress?: Address;
+    ghoUsdcTickSpacing?: number;
+    usdcStockTickSpacing?: number;
+  }
+): Hex {
+  const gho = getAddress(options?.ghoAddress ?? GHO_TOKEN_ADDRESSES.base);
+  const usdc = getAddress(options?.usdcAddress ?? USDC_TOKEN_ADDRESSES.base);
+  const stockAddr = getAddress(stock);
+  const ghoTick = options?.ghoUsdcTickSpacing ?? BASE_AERO_GHO_USDC_TICK_SPACING;
+  const stockTick = options?.usdcStockTickSpacing ?? BASE_AERO_B20_USDC_TICK_SPACING;
+
+  if (!Number.isInteger(ghoTick) || ghoTick <= 0 || !Number.isInteger(stockTick) || stockTick <= 0) {
+    throw new Error('Aerodrome Slipstream tickSpacing must be a positive integer');
+  }
+
+  return direction === 'buy'
+    ? encodePacked(
+        ['address', 'int24', 'address', 'int24', 'address'],
+        [gho, ghoTick, usdc, stockTick, stockAddr]
+      )
+    : encodePacked(
+        ['address', 'int24', 'address', 'int24', 'address'],
+        [stockAddr, stockTick, usdc, ghoTick, gho]
+      );
+}
+
+/**
+ * Encodes 2-hop packed V3 `swapData` (66 bytes) for `UniswapV3StockSwapAdapter`:
+ * - buy  (`USDS -> USDC -> Stock`): `USDS (20B) | uint24(500) (3B) | USDC (20B) | uint24(poolFee) (3B) | Stock (20B)`
+ * - sell (`Stock -> USDC -> USDS`): `Stock (20B) | uint24(poolFee) (3B) | USDC (20B) | uint24(500) (3B) | USDS (20B)`
+ */
+export function encodeUniV3UsdsStockSwapData(
+  stock: Address,
+  direction: StockSwapDirection,
+  poolFee: number,
+  options?: {
+    usdsAddress?: Address;
+    usdcAddress?: Address;
+    usdsUsdcPoolFee?: number;
+  }
+): Hex {
+  const usds = getAddress(options?.usdsAddress ?? USDS_TOKEN_ADDRESSES.base);
+  const usdc = getAddress(options?.usdcAddress ?? USDC_TOKEN_ADDRESSES.base);
+  const stockAddr = getAddress(stock);
+  const stableFee = options?.usdsUsdcPoolFee ?? BASE_UNIV3_USDS_USDC_POOL_FEE;
+
+  if (!Number.isInteger(poolFee) || poolFee <= 0 || !Number.isInteger(stableFee) || stableFee <= 0) {
+    throw new Error('Uniswap V3 poolFee must be a positive integer');
+  }
+
+  return direction === 'buy'
+    ? encodePacked(
+        ['address', 'uint24', 'address', 'uint24', 'address'],
+        [usds, stableFee, usdc, poolFee, stockAddr]
+      )
+    : encodePacked(
+        ['address', 'uint24', 'address', 'uint24', 'address'],
+        [stockAddr, poolFee, usdc, stableFee, usds]
+      );
+}
 
 /**
  * On-chain events emitted by StockFacet & StockIndexFacet whenever a MeToken configures
