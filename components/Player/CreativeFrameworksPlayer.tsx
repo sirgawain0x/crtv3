@@ -1,8 +1,18 @@
 "use client";
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Player } from "@livepeer-frameworks/player-react";
+import { Player, PlayerManager } from "@livepeer-frameworks/player-react";
 import "@livepeer-frameworks/player-react/player.css";
+import { installAndroidHlsJsCompat } from "@/lib/video-provider/frameworks/android-player-compat";
+
+// Runtime fix for the SDK's blanket Android hls.js rejection (see module
+// docs). Installed at module load so it precedes the first selection; the
+// installer is a safe no-op off modern Android.
+try {
+  installAndroidHlsJsCompat(PlayerManager);
+} catch {
+  /* never break module load for compat install */
+}
 import type {
   ContentEndpoints,
   PlaybackMode,
@@ -42,50 +52,6 @@ export type CreativeFrameworksPlayerProps = {
 };
 
 const ERROR_STATES = new Set<PlayerState>(["gateway_error", "no_endpoint", "error"]);
-
-// --- TEMPORARY incident diagnostics (?fwdebug=1). Delete after the Android
-// playback incident is resolved. Never records tokens or URL query strings.
-type FrameworksDiagEntry = {
-  t: string;
-  state: string;
-  context?: PlayerStateContext | null;
-  videoError?: string | null;
-  event?: string;
-  detail?: string;
-};
-
-// TEMPORARY incident diagnostics: structural slice of the SDK's player
-// instances, used to re-run the real compatibility verdict on-device.
-type DiagRegisteredPlayer = {
-  capability?: { shortname?: string };
-  isBrowserSupported?: (mimeType: string, source: unknown, streamInfo: unknown) => unknown;
-};
-
-function diagTime(): string {
-  try {
-    return new Date().toISOString().slice(11, 23);
-  } catch {
-    return "?";
-  }
-}
-
-function redactDiagValue(key: string, value: unknown): unknown {
-  if (/jwt|token|auth|secret|key|sig|password/i.test(key)) return "[redacted]";
-  if (typeof value === "string" && value.length > 1200) {
-    return `${value.slice(0, 1200)}…`;
-  }
-  return value;
-}
-
-function summarizeEndpoint(url?: string): string | undefined {
-  if (!url) return undefined;
-  try {
-    const parsed = new URL(url);
-    return `${parsed.host}${parsed.pathname}`;
-  } catch {
-    return "[unparseable-url]";
-  }
-}
 
 export function shouldRetryFrameworksHls(
   retryConfig: { maxNumRetry: number } | null | undefined,
@@ -137,17 +103,6 @@ export function CreativeFrameworksPlayer({
   const [posterLoaded, setPosterLoaded] = useState(false);
   const [posterFailed, setPosterFailed] = useState(false);
   const [posterUrl, setPosterUrl] = useState(thumbnailUrl);
-  // TEMPORARY incident diagnostics (see header comment). Render-time init
-  // matches the posterUrl pattern above so the flag is stable for callbacks.
-  const diagRef = useRef(false);
-  if (!diagRef.current && typeof window !== "undefined") {
-    diagRef.current = new URLSearchParams(window.location.search).has("fwdebug");
-  }
-  const [diagLog, setDiagLog] = useState<FrameworksDiagEntry[]>([]);
-  const diagTracksLoggedRef = useRef(false);
-  const [diagCaps, setDiagCaps] = useState<string | null>(null);
-  const [diagHidden, setDiagHidden] = useState(false);
-  const [diagCopied, setDiagCopied] = useState(false);
 
   // Reset loading state during render — not in an effect — so a cached image
   // firing onLoad before passive effects run can't get stuck on the skeleton.
@@ -259,24 +214,6 @@ export function CreativeFrameworksPlayer({
 
   const handleStateChange = useCallback(
     (nextState: PlayerState, context?: PlayerStateContext) => {
-      if (diagRef.current) {
-        const entry: FrameworksDiagEntry = {
-          t: diagTime(),
-          state: nextState,
-          context: context
-            ? { ...context, endpointUrl: summarizeEndpoint(context.endpointUrl) }
-            : null,
-        };
-        if (ERROR_STATES.has(nextState)) {
-          const video = videoElementRef.current;
-          entry.detail = video
-            ? `video rs=${video.readyState} ns=${video.networkState} err=${
-                video.error ? `code=${video.error.code}` : "(none)"
-              }`
-            : "video=(none yet)";
-        }
-        setDiagLog((prev) => [...prev.slice(-29), entry]);
-      }
       setPlayerState(nextState);
       if (nextState === "playing") {
         setHasStarted(true);
@@ -345,192 +282,6 @@ export function CreativeFrameworksPlayer({
     setVideoReady(Boolean(videoElementRef.current));
   }, [contentId, viewerJwt]);
 
-  // TEMPORARY incident diagnostics: the React binding drops state context
-  // (it calls onStateChange with the state only), so subscribe to the
-  // controller's own events for the selected player and the real error text.
-  useEffect(() => {
-    if (!diagRef.current || typeof window === "undefined") return;
-    const unsubs: Array<() => void> = [];
-    let tries = 0;
-    diagTracksLoggedRef.current = false;
-    const timer = window.setInterval(() => {
-      tries += 1;
-      const controller = controllerRef.current as unknown as {
-        on?: (event: string, cb: (payload: unknown) => void) => unknown;
-        playerManager?: {
-          lastStreamInfo?: { meta?: { tracks?: unknown } };
-          getRegisteredPlayers?: () => DiagRegisteredPlayer[];
-        };
-      } | null;
-      if (controller?.on) {
-        for (const name of ["playerSelected", "error", "autoplayResult", "ready"]) {
-          try {
-            const off = controller.on(name, (payload: unknown) => {
-              let detail: string;
-              try {
-                detail = JSON.stringify(payload, redactDiagValue)?.slice(0, 1200) ?? "(empty)";
-              } catch {
-                detail = "(unstringifiable)";
-              }
-              setDiagLog((prev) => [
-                ...prev.slice(-29),
-                { t: diagTime(), state: `(ev:${name})`, event: name, detail },
-              ]);
-              // The SDK's codec verdict runs against Mist track metadata that
-              // no event carries, so snapshot it once for the codec readout.
-              if (!diagTracksLoggedRef.current) {
-                try {
-                  const tracks = controller.playerManager?.lastStreamInfo?.meta?.tracks;
-                  if (Array.isArray(tracks) && tracks.length > 0) {
-                    diagTracksLoggedRef.current = true;
-                    let tracksDetail = "(unstringifiable)";
-                    try {
-                      tracksDetail =
-                        JSON.stringify(tracks, redactDiagValue)?.slice(0, 1200) ?? "(empty)";
-                    } catch {
-                      /* keep placeholder */
-                    }
-                    setDiagLog((prev) => [
-                      ...prev.slice(-29),
-                      { t: diagTime(), state: "(tracks)", detail: tracksDetail },
-                    ]);
-                  }
-                } catch {
-                  /* manager internals unavailable */
-                }
-              }
-              // Re-run the served SDK's own compatibility verdict for each
-              // candidate engine against the real source + stream metadata.
-              if (name === "playerSelected") {
-                try {
-                  const mgr = controller.playerManager;
-                  const players = mgr?.getRegisteredPlayers?.() ?? [];
-                  const selected = (payload as { source?: { type?: string } } | null)?.source;
-                  const mime = selected?.type;
-                  const streamInfo = mgr?.lastStreamInfo;
-                  for (const shortname of ["hlsjs", "videojs", "native"]) {
-                    const impl = players.find((p) => p?.capability?.shortname === shortname);
-                    if (!impl?.isBrowserSupported || !mime || !selected || !streamInfo) continue;
-                    let verdict: string;
-                    try {
-                      verdict =
-                        JSON.stringify(impl.isBrowserSupported(mime, selected, streamInfo)) ??
-                        "(empty)";
-                    } catch (err) {
-                      verdict = `THREW:${err instanceof Error ? err.message : "?"}`;
-                    }
-                    setDiagLog((prev) => [
-                      ...prev.slice(-29),
-                      { t: diagTime(), state: "(verdict)", detail: `${shortname}=${verdict}` },
-                    ]);
-                  }
-                } catch {
-                  /* ignore verdict probe failures */
-                }
-              }
-            });
-            if (typeof off === "function") unsubs.push(off as () => void);
-          } catch {
-            /* ignore per-event subscribe failures */
-          }
-        }
-        window.clearInterval(timer);
-      } else if (tries >= 30) {
-        window.clearInterval(timer);
-        setDiagLog((prev) => [
-          ...prev.slice(-29),
-          { t: diagTime(), state: "(diag)", detail: "controller never exposed .on" },
-        ]);
-      }
-    }, 400);
-    return () => {
-      window.clearInterval(timer);
-      for (const off of unsubs) {
-        try {
-          off();
-        } catch {
-          /* ignore */
-        }
-      }
-    };
-  }, [contentId, viewerJwt]);
-
-  // TEMPORARY incident diagnostics: capability snapshot, taken once.
-  // Re-runs the exact probes the SDK's compatibility check depends on.
-  useEffect(() => {
-    if (!diagRef.current || typeof window === "undefined") return;
-    try {
-      const probe = document.createElement("video");
-      const ua = navigator.userAgent;
-      const androidMatch = /android\s(\d+)/i.exec(ua);
-      const androidMajor = androidMatch ? parseInt(androidMatch[1], 10) : 0;
-      const mse: typeof MediaSource | undefined =
-        typeof MediaSource !== "undefined" ? MediaSource : undefined;
-      const probeMse = (mime: string): string => {
-        try {
-          if (!mse || typeof mse.isTypeSupported !== "function") return "(no-mse-probe)";
-          return mse.isTypeSupported(mime) ? "yes" : "no";
-        } catch (err) {
-          return `THREW:${err instanceof Error ? err.message : "?"}`;
-        }
-      };
-      const probeCpt = (mime: string): string => {
-        try {
-          return probe.canPlayType(mime) || "(no)";
-        } catch {
-          return "(threw)";
-        }
-      };
-      setDiagCaps(
-        JSON.stringify({
-          ua: ua.slice(0, 140),
-          androidMajor,
-          mediaSource: "MediaSource" in window,
-          mseProbeFn: typeof mse?.isTypeSupported,
-          managedMediaSource: "ManagedMediaSource" in window,
-          nativeHls: probe.canPlayType("application/vnd.apple.mpegurl") || "(no)",
-          mseAvcHigh: probeMse('video/mp4;codecs="avc1.640028"'),
-          mseAvcBase: probeMse('video/mp4;codecs="avc1.42E01E"'),
-          mseAac: probeMse('audio/mp4;codecs="mp4a.40.2"'),
-          cptAvcHigh: probeCpt('video/mp4;codecs="avc1.640028"'),
-          cptAac: probeCpt('audio/mp4;codecs="mp4a.40.2"'),
-        }),
-      );
-    } catch {
-      setDiagCaps("(caps probe failed)");
-    }
-  }, []);
-
-  // TEMPORARY incident diagnostics: copy the redacted report for chat.
-  const copyDiagReport = useCallback(() => {
-    const payload = JSON.stringify(
-      {
-        contentId,
-        forcePlayer: resolvedForcePlayer ?? "(auto)",
-        mode: resolvedMode,
-        caps: diagCaps,
-        playerState,
-        errorDetail,
-        log: diagLog,
-      },
-      redactDiagValue,
-      1,
-    );
-    try {
-      void navigator.clipboard
-        ?.writeText(payload)
-        .then(
-          () => setDiagCopied(true),
-          () => {},
-        )
-        .finally(() => {
-          window.setTimeout(() => setDiagCopied(false), 1500);
-        });
-    } catch {
-      /* clipboard unavailable: the panel stays readable */
-    }
-  }, [contentId, resolvedForcePlayer, resolvedMode, diagCaps, playerState, errorDetail, diagLog]);
-
   useEffect(() => {
     if (!playRequested || (hasStarted && !hasEnded) || ERROR_STATES.has(playerState)) {
       playDispatchedForAttemptRef.current = false;
@@ -574,19 +325,6 @@ export function CreativeFrameworksPlayer({
       setPlayRequested(false);
     };
 
-    // TEMPORARY incident diagnostics: capture the media-element error, if any.
-    const handleVideoError = () => {
-      if (!diagRef.current) return;
-      const mediaError = attachedVideo?.error;
-      const detail = mediaError
-        ? `code=${mediaError.code} message=${mediaError.message || "(none)"}`
-        : "error event with empty video.error";
-      setDiagLog((prev) => [
-        ...prev.slice(-29),
-        { t: diagTime(), state: "(video-element)", videoError: detail },
-      ]);
-    };
-
     const handleVideoTimeUpdate = (event: Event) => {
       const video = event.currentTarget as HTMLVideoElement;
       onTimeUpdate?.(video.currentTime, video);
@@ -598,7 +336,6 @@ export function CreativeFrameworksPlayer({
         attachedVideo.removeEventListener("play", handleVideoPlay);
         attachedVideo.removeEventListener("timeupdate", handleVideoTimeUpdate);
         attachedVideo.removeEventListener("ended", handleVideoEnded);
-        attachedVideo.removeEventListener("error", handleVideoError);
       }
       attachedVideo = video;
       videoElementRef.current = video;
@@ -608,7 +345,6 @@ export function CreativeFrameworksPlayer({
         video.addEventListener("play", handleVideoPlay);
         video.addEventListener("timeupdate", handleVideoTimeUpdate);
         video.addEventListener("ended", handleVideoEnded);
-        video.addEventListener("error", handleVideoError);
       }
     };
 
@@ -707,46 +443,6 @@ export function CreativeFrameworksPlayer({
           <Button type="button" variant="outline" onClick={handleRetry}>
             Retry playback
           </Button>
-        </div>
-      ) : null}
-
-      {/* TEMPORARY incident diagnostics (?fwdebug=1). Delete with the diag code above. */}
-      {diagRef.current && !diagHidden ? (
-        <div
-          data-testid="frameworks-diag-panel"
-          className="absolute inset-x-0 bottom-0 z-50 max-h-[48%] overflow-auto bg-black/90 p-2 font-mono text-[10px] leading-snug text-lime-300"
-        >
-          <div className="mb-1 flex items-center gap-2">
-            <span className="font-bold">
-              FWDBG state={playerState} force={resolvedForcePlayer ?? "(auto)"} mode={resolvedMode}
-            </span>
-            <button
-              type="button"
-              onClick={copyDiagReport}
-              className="ml-auto shrink-0 rounded bg-lime-900 px-2 py-0.5 text-lime-200"
-            >
-              {diagCopied ? "copied!" : "copy"}
-            </button>
-            <button
-              type="button"
-              onClick={() => setDiagHidden(true)}
-              className="shrink-0 rounded bg-lime-900 px-2 py-0.5 text-lime-200"
-            >
-              hide
-            </button>
-          </div>
-          <div className="break-all">caps={diagCaps ?? "(…)"}</div>
-          {errorDetail ? <div className="break-all">error={errorDetail}</div> : null}
-          {diagLog.map((entry, index) => (
-            <div key={`${entry.t}-${index}`} className="break-all">
-              [{entry.t}] {entry.state}
-              {entry.context
-                ? ` sel=${entry.context.selectedPlayer ?? "(none)"} proto=${entry.context.selectedProtocol ?? "(none)"} gw=${entry.context.gatewayStatus ?? "(none)"} err=${entry.context.error ?? entry.context.reason ?? "(none)"}`
-                : ""}
-              {entry.videoError ? ` videoError=${entry.videoError}` : ""}
-              {entry.detail ? ` ${entry.detail}` : ""}
-            </div>
-          ))}
         </div>
       ) : null}
     </div>
