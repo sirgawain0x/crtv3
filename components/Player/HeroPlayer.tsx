@@ -4,12 +4,13 @@ import type { MediaContextValue, MediaScopedProps } from '@livepeer/react/player
 import type { Scope } from '@radix-ui/react-context';
 import { Src } from '@livepeer/react';
 import { PlayIcon, PauseIcon, MuteIcon, UnmuteIcon } from '@livepeer/react/assets';
-import { useEffect, useState, useRef, useCallback, useMemo } from 'react';
+import { useEffect, useState, useRef, useCallback, useMemo, type FC } from 'react';
 import { useVideo } from '../../context/VideoContext';
 import './Player.css';
 import { safelyPauseVideo } from '@/lib/utils/video-controls';
 import { CreativeBrandOverlay } from './CreativeBrandOverlay';
 import { frameworksHlsDiagnostics } from '@/lib/video-provider/frameworks/hls-diagnostics';
+import { UnmutePill } from './UnmutePill';
 
 const { useMediaContext, useStore } = Player;
 
@@ -106,13 +107,13 @@ function HeroPlayerChrome({
   );
 }
 
-export const HeroPlayer: React.FC<{
+export const HeroPlayer: FC<{
   src: Src[] | null;
   title: string;
   playbackId?: string;
 }> = ({ src, title, playbackId }) => {
   const [controlsVisible, setControlsVisible] = useState(true);
-  const fadeTimeoutRef = useRef<NodeJS.Timeout>();
+  const fadeTimeoutRef = useRef<ReturnType<typeof setTimeout>>();
   const containerRef = useRef<HTMLDivElement>(null);
   const { currentPlayingId, setCurrentPlayingId } = useVideo();
   const playerId = useRef(Math.random().toString(36).substring(7)).current;
@@ -163,6 +164,17 @@ export const HeroPlayer: React.FC<{
     window.location.reload();
   }, []);
 
+  // Same one-tap guarantee as the shared Player: if autoplay raced the
+  // source arrival, start muted playback ourselves — phones always allow it.
+  useEffect(() => {
+    const video = containerRef.current?.querySelector('video');
+    if (!video || !video.paused) return;
+    video.muted = true;
+    void video.play().catch(() => {
+      // Livepeer's own autoplay attempt or the user's tap will start it.
+    });
+  }, [src]);
+
   if (!src || src.length === 0) {
     return <div>No video source available.</div>;
   }
@@ -201,16 +213,19 @@ export const HeroPlayer: React.FC<{
         onMouseEnter={() => setControlsVisible(true)}
         onTouchStart={handleControlInteraction}
       >
-        <Player.Video 
+        <Player.Video
           hlsConfig={hlsConfig}
-          title={title} 
+          title={title}
           onPlay={handlePlay}
           className="h-full w-full"
           playsInline
+          muted
           controls={false}
         />
 
         <CreativeBrandOverlay />
+
+        <UnmutePill />
 
         <HeroPlayerChrome
           controlsVisible={controlsVisible}

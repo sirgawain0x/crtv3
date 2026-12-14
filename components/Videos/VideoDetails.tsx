@@ -42,6 +42,7 @@ import {
   PlaybackAuthorizationError,
 } from "@/lib/hooks/livepeer/useDetailPlaybackSources";
 import { CreativeFrameworksPlayer } from "@/components/Player/CreativeFrameworksPlayer";
+import { UnmutePill } from "@/components/Player/UnmutePill";
 import {
   fetchFrameworksPlaybackSession,
   isFrameworksPlaybackUrl,
@@ -1042,9 +1043,11 @@ export default function VideoDetails({
                     title={asset?.name}
                     className="h-full w-full"
                     poster={thumbnailUrl || undefined}
+                    muted
                     onTimeUpdate={handleShoppableTimeUpdate}
                   />
                   <CreativeBrandOverlay />
+                  <UnmutePill />
                   {shoppableCampaignId && shoppableAnnotations.length > 0 ? (
                     <ShoppableOverlay
                       activeAnnotations={activeShoppable}

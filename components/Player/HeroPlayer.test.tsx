@@ -4,6 +4,13 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { VideoProvider } from '@/context/VideoContext';
 
+const mocks = vi.hoisted(() => ({
+  rootProps: [] as Array<Record<string, unknown>>,
+  videoProps: [] as Array<Record<string, unknown>>,
+  volumeIndicatorMatchers: [] as unknown[],
+  playFn: vi.fn(async () => undefined),
+}));
+
 vi.mock('./CreativeBrandOverlay', () => ({ CreativeBrandOverlay: () => null }));
 vi.mock('@livepeer/react/assets', () => ({
   PlayIcon: () => null,
@@ -19,28 +26,50 @@ const useStoreMock = vi.fn(
 );
 
 vi.mock('@livepeer/react/player', () => {
-  const Box = ({ children, className }: { children?: React.ReactNode; className?: string }) => (
-    <div className={className}>{children}</div>
-  );
+  const Box = React.forwardRef<
+    HTMLDivElement,
+    { children?: React.ReactNode; className?: string }
+  >(function Box({ children, className }, ref) {
+    return (
+      <div ref={ref} className={className}>
+        {children}
+      </div>
+    );
+  });
   return {
     useMediaContext: () => ({ store: {} }),
     useStore: (
       store: unknown,
       selector: (state: { error: { type: string } | null }) => unknown,
     ) => useStoreMock(store, selector),
-    Root: ({ children }: { children?: React.ReactNode }) => (
-      <div data-player-root>{children}</div>
-    ),
+    Root: ({
+      children,
+      ...props
+    }: {
+      children?: React.ReactNode;
+    }) => {
+      mocks.rootProps.push(props);
+      return <div data-player-root>{children}</div>;
+    },
     Container: Box,
-    Video: ({ title }: { title?: string }) => <video title={title} />,
+    Video: ({ title, ...props }: { title?: string }) => {
+      mocks.videoProps.push({ title, ...props });
+      return <video title={title} />;
+    },
     PlayPauseTrigger: ({ onClick }: { onClick?: () => void }) => (
       <button type="button" onClick={onClick}>
         Play or pause
       </button>
     ),
-    MuteTrigger: ({ onClick }: { onClick?: () => void }) => (
+    MuteTrigger: ({
+      children,
+      onClick,
+    }: {
+      children?: React.ReactNode;
+      onClick?: () => void;
+    }) => (
       <button type="button" onClick={onClick}>
-        Mute
+        {children ?? 'Mute'}
       </button>
     ),
     LoadingIndicator: ({
@@ -68,7 +97,16 @@ vi.mock('@livepeer/react/player', () => {
       </div>
     ),
     PlayingIndicator: () => null,
-    VolumeIndicator: () => null,
+    VolumeIndicator: ({
+      children,
+      matcher,
+    }: {
+      children?: React.ReactNode;
+      matcher?: unknown;
+    }) => {
+      mocks.volumeIndicatorMatchers.push(matcher);
+      return <>{children}</>;
+    },
   };
 });
 
@@ -82,6 +120,15 @@ const sources = [{ type: 'hls', src: 'https://example.test/hero.m3u8' }] as cons
 beforeEach(() => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
   reloadMock.mockClear();
+  mocks.rootProps.length = 0;
+  mocks.videoProps.length = 0;
+  mocks.volumeIndicatorMatchers.length = 0;
+  mocks.playFn.mockClear();
+  Object.defineProperty(window.HTMLMediaElement.prototype, 'play', {
+    configurable: true,
+    writable: true,
+    value: mocks.playFn,
+  });
   vi.stubGlobal('location', {
     ...window.location,
     reload: reloadMock,
@@ -165,4 +212,21 @@ it('shows the error overlay above controls and handles refresh clicks', async ()
   expect(playButton).toBeDefined();
   await act(async () => playButton!.click());
   expect(reloadMock).toHaveBeenCalledTimes(1);
+});
+
+describe('HeroPlayer one-tap autoplay', () => {
+  it('starts muted with autoplay so phones allow the start', async () => {
+    await renderHeroPlayer();
+
+    expect(mocks.rootProps.at(-1)).toMatchObject({ autoPlay: true, volume: 0 });
+    expect(mocks.videoProps.at(-1)).toMatchObject({ muted: true });
+    expect(mocks.playFn).toHaveBeenCalled();
+  });
+
+  it('shows a Tap to unmute pill while the video is muted', async () => {
+    await renderHeroPlayer();
+
+    expect(mocks.volumeIndicatorMatchers).toContain(false);
+    expect(container.textContent).toContain('Tap to unmute');
+  });
 });

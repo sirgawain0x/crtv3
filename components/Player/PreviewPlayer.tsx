@@ -9,23 +9,24 @@ import {
   EnterFullscreenIcon,
   ExitFullscreenIcon,
 } from "@livepeer/react/assets";
-import { useEffect, useState, useRef, useCallback } from "react";
+import { useEffect, useState, useRef, useCallback, type FC } from "react";
 import "./Player.css";
 import { ViewsComponent } from "./ViewsComponent";
 import { useVideo } from "@/context/VideoContext";
 import { safelyPauseVideo } from "@/lib/utils/video-controls";
 import { logger } from '@/lib/utils/logger';
 import { CreativeBrandOverlay } from "./CreativeBrandOverlay";
+import { UnmutePill } from "./UnmutePill";
 
 
-export const PreviewPlayer: React.FC<{
+export const PreviewPlayer: FC<{
   src: Src[];
   title: string;
   /** Canonical Livepeer playback id for view metrics (preferred over parsing src). */
   playbackId?: string;
 }> = ({ src, title, playbackId: playbackIdProp }) => {
   const [controlsVisible, setControlsVisible] = useState(true);
-  const fadeTimeoutRef = useRef<NodeJS.Timeout>();
+  const fadeTimeoutRef = useRef<ReturnType<typeof setTimeout>>();
   const containerRef = useRef<HTMLDivElement>(null);
   const { currentPlayingId, setCurrentPlayingId } = useVideo();
   const currentPlayingIdRef = useRef(currentPlayingId);
@@ -194,6 +195,7 @@ export const PreviewPlayer: React.FC<{
             className="absolute inset-0 h-full w-full object-cover"
             title={title}
             playsInline
+            muted
             controls={false}
             onPlay={() => {
               setIsPlaying(true);
@@ -208,6 +210,8 @@ export const PreviewPlayer: React.FC<{
           />
 
           <CreativeBrandOverlay />
+
+          <UnmutePill />
 
           <Player.LoadingIndicator className="absolute inset-0 flex items-center justify-center bg-black">
             <div className="flex flex-col items-center space-y-4">

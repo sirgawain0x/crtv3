@@ -24,6 +24,7 @@ import { FloatingTipHearts } from "@/components/Live/FloatingTipHearts";
 import { safelyPauseVideo } from "@/lib/utils/video-controls";
 import { logger } from '@/lib/utils/logger';
 import {frameworksHlsDiagnostics} from '@/lib/video-provider/frameworks/hls-diagnostics';
+import { UnmutePill } from "./UnmutePill";
 
 
 export const PlayerLoading: React.FC<{ title: string }> = ({ title }) => {
@@ -307,15 +308,7 @@ export function Player(props: PlayerProps) {
         ) : null}
         {playbackId ? <FloatingTipHearts streamId={playbackId} /> : null}
 
-        <LivepeerPlayer.VolumeIndicator matcher={false}>
-          <LivepeerPlayer.MuteTrigger
-            className="absolute right-3 top-3 z-30 flex touch-none items-center gap-1.5 rounded-full bg-black/60 px-3 py-1.5 text-xs font-medium text-white backdrop-blur-sm transition-colors hover:bg-black/80"
-            aria-label="Tap to unmute"
-          >
-            <UnmuteIcon className="h-4 w-4 text-white" />
-            Tap to unmute
-          </LivepeerPlayer.MuteTrigger>
-        </LivepeerPlayer.VolumeIndicator>
+        <UnmutePill />
 
         <LivepeerPlayer.LoadingIndicator
           style={{

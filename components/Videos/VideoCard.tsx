@@ -17,7 +17,7 @@ import { Src } from "@livepeer/react";
 import makeBlockie from "ethereum-blockies-base64";
 import VideoViewMetrics from "./VideoViewMetrics";
 import { MessageCircle, Share2 } from "lucide-react";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState, type FC } from "react";
 import { fetchVideoAssetByPlaybackId } from "@/lib/utils/video-assets-client";
 import VideoThumbnail from "./VideoThumbnail";
 import { ShareDialog } from "./ShareDialog";
@@ -27,6 +27,7 @@ import { VideoBuyButton } from "./VideoBuyButton";
 import { logger } from "@/lib/utils/logger";
 import { useIsVideoAdmin } from "@/hooks/useIsVideoAdmin";
 import { getDetailPlaybackSource } from "@/lib/hooks/livepeer/useDetailPlaybackSources";
+import { isPlaybackSourceFresh } from "@/lib/utils/playback-prefetch";
 import { useMediaQuery } from "@/hooks/useMediaQuery";
 import { useQueryClient } from "@tanstack/react-query";
 import { livepeerViewMetricsQueryKey } from "@/lib/hooks/livepeer/useLivepeerViewMetrics";
@@ -59,7 +60,7 @@ function hasListMetadata(asset: Asset & DiscoverAssetExtras): boolean {
   );
 }
 
-const VideoCard: React.FC<VideoCardProps> = ({
+const VideoCard: FC<VideoCardProps> = ({
   asset,
   playbackSources,
   priority = false,
@@ -72,6 +73,7 @@ const VideoCard: React.FC<VideoCardProps> = ({
   const [isShareDialogOpen, setIsShareDialogOpen] = useState(false);
   const cardRef = useRef<HTMLDivElement>(null);
   const playbackFetchedRef = useRef(false);
+  const playbackFetchedAtRef = useRef<number | undefined>(undefined);
   const [lazySrc, setLazySrc] = useState<Src[] | null>(playbackSources);
   const [nearViewport, setNearViewport] = useState(false);
   const [syncedViewsCount, setSyncedViewsCount] = useState<number>(
@@ -81,6 +83,7 @@ const VideoCard: React.FC<VideoCardProps> = ({
   // Reset deferred playback when the card's video changes (pagination / filter)
   useEffect(() => {
     playbackFetchedRef.current = Boolean(playbackSources?.length);
+    playbackFetchedAtRef.current = playbackSources?.length ? Date.now() : undefined;
     setLazySrc(playbackSources);
     setNearViewport(false);
     setSyncedViewsCount(Math.max(0, Number(asset.views_count) || 0));
@@ -103,14 +106,23 @@ const VideoCard: React.FC<VideoCardProps> = ({
   );
 
   const ensurePlaybackSources = useCallback(async () => {
-    if (!asset?.playbackId || playbackFetchedRef.current) return;
-    if (lazySrc?.length) {
+    if (!asset?.playbackId) return;
+    // Reuse the prefetched source while its viewer token is fresh; refetch
+    // after a long idle so playback never starts on an expired token.
+    if (
+      playbackFetchedRef.current &&
+      isPlaybackSourceFresh(playbackFetchedAtRef.current)
+    ) {
+      return;
+    }
+    if (lazySrc?.length && isPlaybackSourceFresh(playbackFetchedAtRef.current)) {
       playbackFetchedRef.current = true;
       return;
     }
     playbackFetchedRef.current = true;
     try {
       const src = await getDetailPlaybackSource(asset.playbackId);
+      playbackFetchedAtRef.current = Date.now();
       setLazySrc(src);
     } catch (e) {
       logger.warn("Deferred playback fetch failed:", e);

@@ -12,7 +12,7 @@ export function TVVideoGrid() {
 
   useEffect(() => {
     let cancelled = false;
-    void fetchPublishedVideos({ limit: 24, orderBy: "views_count" }).then((result) => {
+    void fetchPublishedVideos({ limit: 24, orderBy: "trending" }).then((result) => {
       if (!cancelled) {
         setVideos(result.data ?? []);
         setLoading(false);
