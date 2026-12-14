@@ -1,0 +1,65 @@
+# Upload blocklist for `vercel` CLI deploys.
+#
+# A present .vercelignore replaces .gitignore for the upload file list, so the
+# .gitignore essentials are repeated here plus the heavy local-only dirs.
+
+# --- .gitignore essentials ---
+/node_modules
+/.pnp
+.pnp.js
+.yarn/install-state.gz
+.yarn-cache-local/
+.pnpm-store/
+/coverage
+/.next/
+/out/
+/build
+.DS_Store
+*.pem
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+.env*.local
+.env
+.env.*
+!.env.example
+.vercel
+*.tsbuildinfo
+next-env.d.ts
+.windsurfrules
+.cursor/
+.cursorrules
+.vscode/
+.agent/
+.claude/
+.codex-attachments/
+supabase/.temp/
+sw.js
+public/workbox-*.js
+public/sw.js.map
+public/workbox-*.js.map
+/lib/CurrencyTransferLib.sol
+/lib/FeeType.sol
+/lib/Address.sol
+/extension
+/infra
+/external-deps
+/contracts/interface
+/eip
+/fix-baseY-facet/
+livepeer-studio-inventory*.json
+livepeer-studio-inventory*.csv
+livepeer-archive*/
+frameworks-id-map*.json
+cutover-*/
+*.dump
+*.dump.gz
+
+# --- Heavy dirs the Next build never touches ---
+# Not imported anywhere under app/components/lib, and tsconfig-excluded.
+packages/
+subgraphs/
+
+# --- Local-only scratch, never part of the app ---
+skill-drafts/
+tests/

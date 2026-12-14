@@ -20,6 +20,21 @@ const noStoreHeaders = {
   ...PLATFORM_API_CORS_HEADERS,
 };
 
+const VALID_ORDER_BY = new Set([
+  "created_at",
+  "views_count",
+  "likes_count",
+  "updated_at",
+  "trending",
+]);
+
+type PublishedOrderBy =
+  | "created_at"
+  | "views_count"
+  | "likes_count"
+  | "updated_at"
+  | "trending";
+
 /**
  * GET /api/video-assets/published
  * 
@@ -29,7 +44,7 @@ const noStoreHeaders = {
  * Query parameters:
  * - limit: number (default: 12)
  * - offset: number (default: 0)
- * - orderBy: 'created_at' | 'views_count' | 'likes_count' | 'updated_at' (default: 'created_at')
+ * - orderBy: 'created_at' | 'views_count' | 'likes_count' | 'updated_at' | 'trending' (default: 'created_at')
  * - order: 'asc' | 'desc' (default: 'desc')
  * - creatorId: string (optional)
  * - category: string (optional)
@@ -50,7 +65,7 @@ export async function GET(request: NextRequest) {
     const searchParams = request.nextUrl.searchParams;
     const limit = parseInt(searchParams.get("limit") || "12");
     const offset = parseInt(searchParams.get("offset") || "0");
-    const orderBy = (searchParams.get("orderBy") || "created_at") as 'created_at' | 'views_count' | 'likes_count' | 'updated_at';
+    const orderBy = (searchParams.get("orderBy") || "created_at") as PublishedOrderBy;
     const order = (searchParams.get("order") || "desc") as 'asc' | 'desc';
     const creatorId = searchParams.get("creatorId") || undefined;
     const category = searchParams.get("category") || undefined;
@@ -60,6 +75,15 @@ export async function GET(request: NextRequest) {
     if (limit < 1 || limit > 100) {
       return withPlatformApiPaymentHeaders(NextResponse.json(
         { error: "Limit must be between 1 and 100" },
+        { status: 400, headers: noStoreHeaders }
+      ), access);
+    }
+
+    // Validate orderBy so only known columns (or the computed trending rank)
+    // ever reach the database query.
+    if (!VALID_ORDER_BY.has(orderBy)) {
+      return withPlatformApiPaymentHeaders(NextResponse.json(
+        { error: "orderBy must be one of: created_at, views_count, likes_count, updated_at, trending" },
         { status: 400, headers: noStoreHeaders }
       ), access);
     }

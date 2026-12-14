@@ -15,6 +15,7 @@ import { resolveVideoProviderId } from "@/lib/video-provider/config";
 import { updateFrameworksVodAccess } from "@/lib/video-provider/frameworks/vod-access";
 import { filterVideoIdentity } from "@/lib/video-provider/identity-filter";
 import { isVideoAssetId } from "@/lib/video-provider/asset-id";
+import { rankTrendingVideos } from "@/lib/utils/trending-score";
 
 export async function createVideoAsset(
   data: Omit<VideoAsset, "id" | "created_at" | "updated_at">,
@@ -565,25 +566,17 @@ export async function updateVideoAsset(
 export interface GetPublishedVideoAssetsOptions {
   limit?: number;
   offset?: number;
-  orderBy?: 'created_at' | 'views_count' | 'likes_count' | 'updated_at';
+  orderBy?: 'created_at' | 'views_count' | 'likes_count' | 'updated_at' | 'trending';
   order?: 'asc' | 'desc';
   creatorId?: string;
   category?: string;
   search?: string;
 }
 
-/**
- * Fetch published video assets from Supabase with advanced filtering and search
- * This is the primary function for retrieving videos at scale
- */
-export async function getPublishedVideoAssets(options: GetPublishedVideoAssetsOptions = {}) {
-  const supabase = await createClient();
+// The Supabase client is untyped, so the filter helper passes the query builder through as-is.
+type PublishedVideoQuery = any;
 
-  let query = supabase
-    .from('video_assets')
-    .select('*', { count: 'exact' })
-    .in('status', ['published', 'minted']);
-
+function applyPublishedVideoFilters(query: PublishedVideoQuery, options: GetPublishedVideoAssetsOptions) {
   // Add creator filter if specified (case-insensitive comparison)
   if (options.creatorId) {
     // Normalize to lowercase for consistent matching
@@ -605,18 +598,89 @@ export async function getPublishedVideoAssets(options: GetPublishedVideoAssetsOp
     query = query.or(`title.ilike.%${searchTerm}%,description.ilike.%${searchTerm}%`);
   }
 
+  return query;
+}
+
+/**
+ * Candidate pool per side for trending rank. A top-trending video always has
+ * either high views or high recency, so merging the most-viewed and the
+ * newest pools ranks the head of the list exactly.
+ */
+const TRENDING_POOL_SIZE = 200;
+
+async function getTrendingVideoAssets(options: GetPublishedVideoAssetsOptions = {}) {
+  const supabase = await createClient();
+  const poolSize = Math.max(TRENDING_POOL_SIZE, (options.offset || 0) + (options.limit || 0));
+
+  const baseSelect = () =>
+    applyPublishedVideoFilters(
+      supabase.from('video_assets').select('*', { count: 'exact' }).in('status', ['published', 'minted']),
+      options,
+    );
+
+  const [byViews, byRecency] = await Promise.all([
+    baseSelect().order('views_count', { ascending: false }).range(0, poolSize - 1),
+    baseSelect().order('created_at', { ascending: false }).range(0, poolSize - 1),
+  ]);
+
+  if (byViews.error) {
+    throw new Error(`Failed to fetch published videos: ${byViews.error.message}`);
+  }
+  if (byRecency.error) {
+    throw new Error(`Failed to fetch published videos: ${byRecency.error.message}`);
+  }
+
+  const seen = new Set<string>();
+  const pool: VideoAsset[] = [];
+  for (const row of [...(byRecency.data || []), ...(byViews.data || [])]) {
+    const key = row.asset_id || row.playback_id || String(row.id);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    pool.push(row as VideoAsset);
+  }
+
+  const ranked = rankTrendingVideos(pool);
+  const offset = options.offset || 0;
+  const total = byViews.count || 0;
+  const data = options.limit ? ranked.slice(offset, offset + options.limit) : ranked.slice(offset);
+
+  return {
+    data,
+    total,
+    hasMore: options.limit ? total > offset + options.limit : false
+  };
+}
+
+/**
+ * Fetch published video assets from Supabase with advanced filtering and search
+ * This is the primary function for retrieving videos at scale
+ */
+export async function getPublishedVideoAssets(options: GetPublishedVideoAssetsOptions = {}) {
+  if (options.orderBy === 'trending') {
+    return getTrendingVideoAssets(options);
+  }
+
+  const supabase = await createClient();
+
+  const query = applyPublishedVideoFilters(
+    supabase
+      .from('video_assets')
+      .select('*', { count: 'exact' })
+      .in('status', ['published', 'minted']),
+    options,
+  );
+
   // Add ordering
   const orderBy = options.orderBy || 'created_at';
   const order = options.order || 'desc';
-  query = query.order(orderBy, { ascending: order === 'asc' });
+  const orderedQuery = query.order(orderBy, { ascending: order === 'asc' });
 
   // Add pagination
-  if (options.limit) {
-    const offset = options.offset || 0;
-    query = query.range(offset, offset + options.limit - 1);
-  }
+  const pagedQuery = options.limit
+    ? orderedQuery.range(options.offset || 0, (options.offset || 0) + options.limit - 1)
+    : orderedQuery;
 
-  const { data, error, count } = await query;
+  const { data, error, count } = await pagedQuery;
 
   if (error) {
     throw new Error(`Failed to fetch published videos: ${error.message}`);

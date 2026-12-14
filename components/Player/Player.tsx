@@ -171,6 +171,20 @@ export function Player(props: PlayerProps) {
     }
   }, [src]);
 
+  // Belt and braces for one-tap play: if the source arrived after the tap's
+  // user gesture expired, start muted playback ourselves — phones always
+  // allow muted programmatic play. The Tap-to-unmute pill restores sound.
+  useEffect(() => {
+    if (!autoPlay) return;
+    const video =
+      videoRef.current ?? containerRef.current?.querySelector("video");
+    if (!video || !video.paused) return;
+    video.muted = true;
+    void video.play().catch(() => {
+      // Livepeer's own autoplay attempt or the user's tap will start it.
+    });
+  }, [src, autoPlay]);
+
   useEffect(() => {
     const video = videoRef.current ?? containerRef.current?.querySelector("video");
     if (!video) return;
@@ -277,6 +291,7 @@ export function Player(props: PlayerProps) {
           title={title}
           className="h-full w-full"
           playsInline
+          muted
           controls={false}
           onTimeUpdate={handleShoppableTimeUpdate}
           hlsConfig={hlsConfig}
@@ -291,6 +306,16 @@ export function Player(props: PlayerProps) {
           />
         ) : null}
         {playbackId ? <FloatingTipHearts streamId={playbackId} /> : null}
+
+        <LivepeerPlayer.VolumeIndicator matcher={false}>
+          <LivepeerPlayer.MuteTrigger
+            className="absolute right-3 top-3 z-30 flex touch-none items-center gap-1.5 rounded-full bg-black/60 px-3 py-1.5 text-xs font-medium text-white backdrop-blur-sm transition-colors hover:bg-black/80"
+            aria-label="Tap to unmute"
+          >
+            <UnmuteIcon className="h-4 w-4 text-white" />
+            Tap to unmute
+          </LivepeerPlayer.MuteTrigger>
+        </LivepeerPlayer.VolumeIndicator>
 
         <LivepeerPlayer.LoadingIndicator
           style={{

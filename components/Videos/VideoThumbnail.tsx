@@ -57,6 +57,10 @@ const VideoThumbnail: React.FC<VideoThumbnailProps> = ({
   const observerRef = React.useRef<IntersectionObserver | null>(null);
   const previewVideoRef = useRef<HTMLVideoElement>(null);
   const thumbnailCacheRef = useRef<Map<string, string>>(new Map());
+  // Ref mirror so the visibility observer calls the latest prefetch callback
+  // without re-subscribing on every parent render.
+  const onRequestPlaybackRef = useRef(onRequestPlayback);
+  onRequestPlaybackRef.current = onRequestPlayback;
 
   useEffect(() => {
     async function fetchThumbnail() {
@@ -256,7 +260,12 @@ const VideoThumbnail: React.FC<VideoThumbnailProps> = ({
               showPlayerRef.current = false;
             }
             setIsPreviewing(false);
+            return;
           }
+          // Prefetch the stream link as soon as the card is on screen, so a
+          // later tap plays at once instead of fetching first (one-tap play).
+          // Parents dedupe repeat calls while a fetch is in flight.
+          onRequestPlaybackRef.current?.();
         });
       },
       { threshold: 0.1 }
@@ -295,10 +304,21 @@ const VideoThumbnail: React.FC<VideoThumbnailProps> = ({
   };
 
   const handleMouseEnter = () => {
-    if (enablePreview && !showPlayer) {
+    // Hover means a click is likely: warm the stream link for every card, and
+    // start the muted preview where previews are enabled.
+    if (!showPlayer) {
       onRequestPlayback?.();
+    }
+    if (enablePreview && !showPlayer) {
       setIsMuted(true);
       setIsPreviewing(true);
+    }
+  };
+
+  const handleTouchStart = () => {
+    // Finger down lands before the tap: give the stream-link fetch a head start.
+    if (!showPlayer) {
+      onRequestPlayback?.();
     }
   };
 
@@ -361,6 +381,7 @@ const VideoThumbnail: React.FC<VideoThumbnailProps> = ({
       onClick={handleThumbnailClick}
       onMouseEnter={handleMouseEnter}
       onMouseLeave={handleMouseLeave}
+      onTouchStart={handleTouchStart}
     >
       {/* Preview Player */}
       {isPreviewing && enablePreview && mp4Source ? (

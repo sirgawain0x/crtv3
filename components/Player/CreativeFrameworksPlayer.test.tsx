@@ -122,7 +122,7 @@ describe('CreativeFrameworksPlayer POC wrapper', () => {
     expect(onTimeUpdate).toHaveBeenCalledWith(12.5, video);
   });
 
-  it('shows an actionable retry alert instead of an infinite spinner on error states', async () => {
+  it('auto-retries once behind a retrying notice, then shows an actionable alert', async () => {
     const onRetry = vi.fn();
 
     await act(async () => {
@@ -135,6 +135,18 @@ describe('CreativeFrameworksPlayer POC wrapper', () => {
       );
     });
 
+    // First failure: silent automatic retry, no fatal alert yet.
+    await act(async () => {
+      mocks.latestOnStateChange?.('gateway_error', { error: 'Gateway unavailable' });
+    });
+
+    expect(onRetry).toHaveBeenCalledTimes(1);
+    expect(container.querySelector('[role="alert"]')).toBeNull();
+    expect(container.querySelector('[role="status"]')?.textContent).toContain(
+      'Weak connection — retrying…',
+    );
+
+    // Second failure: the fatal alert appears with a manual retry.
     await act(async () => {
       mocks.latestOnStateChange?.('gateway_error', { error: 'Gateway unavailable' });
     });
@@ -148,7 +160,60 @@ describe('CreativeFrameworksPlayer POC wrapper', () => {
     await act(async () => {
       retryBtn.click();
     });
-    expect(onRetry).toHaveBeenCalledTimes(1);
+    expect(onRetry).toHaveBeenCalledTimes(2);
+  });
+
+  it('translates a weak-signal startup failure into plain words', async () => {
+    await act(async () => {
+      root.render(
+        <CreativeFrameworksPlayer
+          contentId="soORC6JjEknpRMw1"
+          viewerJwt="es256.viewer.jwt"
+        />,
+      );
+    });
+
+    await act(async () => {
+      mocks.latestOnStateChange?.('error', {
+        error: 'HLS fatal startup timed out before media became playable',
+      });
+    });
+    // First failure auto-retries through the controller.
+    expect(mocks.retryFn).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      mocks.latestOnStateChange?.('error', {
+        error: 'HLS fatal startup timed out before media became playable',
+      });
+    });
+
+    const alert = container.querySelector('[role="alert"]');
+    expect(alert?.textContent).toContain('too slow');
+    expect(alert?.textContent).toContain('Retry');
+    expect(alert?.textContent).not.toContain('HLS fatal');
+  });
+
+  it('passes weak-signal HLS overrides the SDK watchdog and ABR both read', async () => {
+    await act(async () => {
+      root.render(
+        <CreativeFrameworksPlayer
+          contentId="soORC6JjEknpRMw1"
+          viewerJwt="es256.viewer.jwt"
+        />,
+      );
+    });
+
+    const props = mocks.renderedProps.at(-1)!;
+    const hlsConfig = (props.options as Record<string, unknown>).hlsConfig as Record<
+      string,
+      unknown
+    >;
+    expect(hlsConfig.manifestLoadingTimeOut).toBe(45_000);
+    expect(hlsConfig.capLevelToPlayerSize).toBe(true);
+    expect(hlsConfig.abrEwmaDefaultEstimate).toBeLessThanOrEqual(2_000_000);
+    expect(hlsConfig.startLevel).toBe(0);
+    // The newer load policies stay in place alongside the legacy keys.
+    expect(hlsConfig.manifestLoadPolicy).toBeDefined();
   });
 
   it('renders a center play button when paused/idle, calls controller.play(), and hides once playback starts', async () => {

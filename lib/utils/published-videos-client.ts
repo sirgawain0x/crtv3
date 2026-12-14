@@ -5,7 +5,7 @@ import type { VideoAsset } from "@/lib/types/video-asset";
 export interface FetchPublishedVideosOptions {
   limit?: number;
   offset?: number;
-  orderBy?: 'created_at' | 'views_count' | 'likes_count' | 'updated_at';
+  orderBy?: 'created_at' | 'views_count' | 'likes_count' | 'updated_at' | 'trending';
   order?: 'asc' | 'desc';
   creatorId?: string;
   category?: string;

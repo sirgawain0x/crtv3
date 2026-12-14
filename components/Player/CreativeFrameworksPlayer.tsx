@@ -15,6 +15,11 @@ import type {
 import { Loader2, Play } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
+import {
+  buildWeakSignalHlsConfig,
+  isWeakSignalError,
+  WEAK_SIGNAL_MESSAGE,
+} from "@/lib/video-provider/frameworks/hls-startup";
 
 export type FrameworksContentType = NonNullable<PlayerProps["contentType"]>;
 
@@ -81,12 +86,14 @@ export function CreativeFrameworksPlayer({
   const controllerRef = useRef<PlayerController | null>(null);
   const videoElementRef = useRef<HTMLVideoElement | null>(null);
   const playDispatchedForAttemptRef = useRef(false);
+  const autoRetriedRef = useRef(false);
   const [playerState, setPlayerState] = useState<PlayerState>("booting");
   const [errorDetail, setErrorDetail] = useState<string | null>(null);
   const [hasStarted, setHasStarted] = useState(false);
   const [hasEnded, setHasEnded] = useState(false);
   const [playRequested, setPlayRequested] = useState(false);
   const [videoReady, setVideoReady] = useState(false);
+  const [autoRetrying, setAutoRetrying] = useState(false);
 
   const resolvedMode: PlaybackMode =
     playbackMode ?? (contentType === "vod" || contentType === "clip" ? "quality" : "auto");
@@ -105,6 +112,14 @@ export function CreativeFrameworksPlayer({
     return undefined;
   }, [forcePlayer, contentType]);
 
+  // The Network Information API is missing on iPhones; the helper falls
+  // back to a modest 1 Mbps start estimate in that case.
+  const downlinkMbps =
+    typeof navigator === "undefined"
+      ? undefined
+      : (navigator as Navigator & { connection?: { downlink?: number } })
+          .connection?.downlink;
+
   const playerOptions = useMemo<Partial<PlayerOptions>>(
     () => ({
       autoplay,
@@ -112,6 +127,10 @@ export function CreativeFrameworksPlayer({
       playbackMode: resolvedMode,
       ...(resolvedForcePlayer ? { forcePlayer: resolvedForcePlayer } : {}),
       hlsConfig: {
+        // Legacy keys the SDK's startup watchdog reads (it ignores the load
+        // policies below and otherwise gives up after 10 seconds), plus a
+        // connection-aware start estimate instead of the 5 Mbps default.
+        ...buildWeakSignalHlsConfig(downlinkMbps),
         manifestLoadPolicy: {
           default: {
             maxTimeToFirstByteMs: 15_000,
@@ -183,8 +202,16 @@ export function CreativeFrameworksPlayer({
           }
         : {}),
     }),
-    [autoplay, muted, resolvedMode, resolvedForcePlayer, gatewayUrl, viewerJwt, authTransport],
+    [autoplay, muted, resolvedMode, resolvedForcePlayer, gatewayUrl, viewerJwt, authTransport, downlinkMbps],
   );
+
+  const invokeRetry = useCallback(() => {
+    if (onRetry) {
+      onRetry();
+      return;
+    }
+    void controllerRef.current?.retry?.();
+  }, [onRetry]);
 
   const handleStateChange = useCallback(
     (nextState: PlayerState, context?: PlayerStateContext) => {
@@ -196,17 +223,27 @@ export function CreativeFrameworksPlayer({
       }
       if (ERROR_STATES.has(nextState)) {
         setPlayRequested(false);
-        setErrorDetail(
-          context?.error ??
-            context?.reason ??
-            "The stream could not be opened. Please retry to start a fresh session.",
-        );
+        // Slow links often fail once while the session warms up: retry a
+        // single time behind a "retrying" notice before showing the fatal UI.
+        if (!autoRetriedRef.current) {
+          autoRetriedRef.current = true;
+          setAutoRetrying(true);
+          invokeRetry();
+        } else {
+          setAutoRetrying(false);
+          setErrorDetail(
+            context?.error ??
+              context?.reason ??
+              "The stream could not be opened. Please retry to start a fresh session.",
+          );
+        }
       } else {
+        setAutoRetrying(false);
         setErrorDetail(null);
       }
       onStateChange?.(nextState, context);
     },
-    [onStateChange],
+    [onStateChange, invokeRetry],
   );
 
   const attemptPlay = useCallback(() => {
@@ -250,9 +287,11 @@ export function CreativeFrameworksPlayer({
 
   useEffect(() => {
     playDispatchedForAttemptRef.current = false;
+    autoRetriedRef.current = false;
     setHasStarted(false);
     setHasEnded(false);
     setPlayRequested(false);
+    setAutoRetrying(false);
     setVideoReady(Boolean(videoElementRef.current));
   }, [contentId, viewerJwt]);
 
@@ -274,12 +313,9 @@ export function CreativeFrameworksPlayer({
     setPlayRequested(false);
     setHasStarted(false);
     setHasEnded(false);
-    if (onRetry) {
-      onRetry();
-      return;
-    }
-    void controllerRef.current?.retry?.();
-  }, [onRetry]);
+    setAutoRetrying(false);
+    invokeRetry();
+  }, [invokeRetry]);
 
   useEffect(() => {
     const container = containerRef.current;
@@ -342,6 +378,10 @@ export function CreativeFrameworksPlayer({
   }, [contentId, viewerJwt, onPlay, onTimeUpdate, onVideoElementChange]);
 
   const hasFatalState = ERROR_STATES.has(playerState);
+  const displayError =
+    errorDetail && isWeakSignalError(errorDetail)
+      ? WEAK_SIGNAL_MESSAGE
+      : (errorDetail ?? "The stream could not be loaded. Please try again.");
 
   return (
     <div
@@ -382,15 +422,25 @@ export function CreativeFrameworksPlayer({
         </div>
       ) : null}
 
-      {hasFatalState ? (
+      {hasFatalState && autoRetrying ? (
+        <div
+          role="status"
+          className="absolute inset-0 z-40 flex flex-col items-center justify-center gap-3 bg-black/80 p-6 text-center backdrop-blur-sm"
+        >
+          <Loader2 className="h-8 w-8 animate-spin text-white" aria-hidden />
+          <p className="text-base font-semibold text-white">
+            Weak connection — retrying…
+          </p>
+        </div>
+      ) : null}
+
+      {hasFatalState && !autoRetrying ? (
         <div
           role="alert"
           className="absolute inset-0 z-40 flex flex-col items-center justify-center gap-3 bg-black/80 p-6 text-center backdrop-blur-sm"
         >
           <p className="text-base font-semibold text-white">Unable to play this video</p>
-          <p className="max-w-md text-sm text-gray-300">
-            {errorDetail ?? "The stream could not be loaded. Please try again."}
-          </p>
+          <p className="max-w-md text-sm text-gray-300">{displayError}</p>
           <Button type="button" variant="outline" onClick={handleRetry}>
             Retry playback
           </Button>

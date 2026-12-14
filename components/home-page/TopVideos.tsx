@@ -17,6 +17,14 @@ import { TrendingUpIcon } from "lucide-react";
 import VideoThumbnail from "@/components/Videos/VideoThumbnail";
 import { HERO_VIDEO_ASSET_ID, LIVEPEER_HERO_PLAYBACK_ID } from "@/context/context";
 import { logger } from "@/lib/utils/logger";
+import { isPlaybackSourceFresh } from "@/lib/utils/playback-prefetch";
+
+const viewsFormatter = new Intl.NumberFormat("en", { notation: "compact" });
+
+function formatViewsCount(views: number | null | undefined): string | null {
+  if (typeof views !== "number" || views <= 0) return null;
+  return `${viewsFormatter.format(views)} views`;
+}
 
 export function TopVideos() {
   const [videos, setVideos] = React.useState<VideoAsset[]>([]);
@@ -27,6 +35,8 @@ export function TopVideos() {
     Record<string, boolean>
   >({});
   const inFlightPlaybackRef = React.useRef<Set<string>>(new Set());
+  const playbackFetchedAtRef = React.useRef<Record<string, number>>({});
+  const playbackSourcesRef = React.useRef<Record<string, Src[] | null>>({});
   const isMountedRef = React.useRef(true);
   const [loading, setLoading] = React.useState(true);
   const [error, setError] = React.useState<string | null>(null);
@@ -38,8 +48,25 @@ export function TopVideos() {
     };
   }, []);
 
+  // Mirror for the freshness check so event handlers read current sources
+  // without re-subscribing the fetch callback to every state change.
+  React.useEffect(() => {
+    playbackSourcesRef.current = playbackSources;
+  }, [playbackSources]);
+
   const requestPlaybackSource = React.useCallback(async (video: VideoAsset) => {
     if (!video.playback_id || inFlightPlaybackRef.current.has(video.asset_id)) {
+      return;
+    }
+
+    // Reuse a prefetched source while its viewer token is still fresh, so a
+    // tap plays at once instead of fetching first (fetching on tap spends the
+    // tap's user gesture and forces a second tap on mobile).
+    const cached = playbackSourcesRef.current[video.asset_id];
+    if (
+      cached?.length &&
+      isPlaybackSourceFresh(playbackFetchedAtRef.current[video.asset_id])
+    ) {
       return;
     }
 
@@ -56,6 +83,7 @@ export function TopVideos() {
         setPlaybackSources((prev) => ({ ...prev, [video.asset_id]: null }));
         return;
       }
+      playbackFetchedAtRef.current[video.asset_id] = Date.now();
       setPlaybackSources((prev) => ({ ...prev, [video.asset_id]: src }));
     } catch (err) {
       if (!isMountedRef.current) return;
@@ -88,13 +116,13 @@ export function TopVideos() {
         setError(null);
 
         // Fetch 11 videos to ensure we have 10 after excluding the hero video.
-        // Playback URLs are fetched fresh on click so FrameWorks session tokens
-        // never go stale and the homepage carousel renders immediately.
+        // Playback URLs are prefetched when a card appears on screen and reused
+        // while fresh, so a tap plays at once and the carousel renders immediately.
         logger.debug("Fetching trending videos from database...");
         const { data: trendingVideos } = await fetchPublishedVideos({
           limit: 11,
           offset: 0,
-          orderBy: 'created_at',
+          orderBy: 'trending',
           order: 'desc',
         });
 
@@ -269,6 +297,11 @@ export function TopVideos() {
                             {video.title}
                           </h3>
                         </Link>
+                        {formatViewsCount(video.views_count) ? (
+                          <p className="mt-1 text-xs text-white/70">
+                            {formatViewsCount(video.views_count)}
+                          </p>
+                        ) : null}
                       </div>
                     </CardContent>
                   </Card>
