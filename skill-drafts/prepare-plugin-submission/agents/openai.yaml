@@ -1,0 +1,4 @@
+interface:
+  display_name: "Prepare Plugin Submission"
+  short_description: "Prepare a plugin for public review"
+  default_prompt: "Use $prepare-plugin-submission to prepare this plugin for public review."
