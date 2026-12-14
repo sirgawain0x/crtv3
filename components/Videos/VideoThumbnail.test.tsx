@@ -48,7 +48,6 @@ vi.mock("@/components/ui/gateway-image", () => ({
     onError?: () => void;
     className?: string;
   }) => (
-    // eslint-disable-next-line @next/next/no-img-element
     <img
       data-testid="gateway-image"
       src={src}
