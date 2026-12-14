@@ -28,10 +28,10 @@ export default async function UploadPage({ params, searchParams }: UploadPagePro
         <div className="min-h-screen p-2 sm:p-6">
           <div className="mb-6 rounded-lg bg-card border p-4 shadow-md sm:mb-8 sm:p-8">
             <h1 className="mb-4 text-center text-2xl font-bold text-foreground sm:mb-6 sm:text-4xl">
-              Upload Your Music Video
+              Upload Your Video
             </h1>
             <p className="mb-6 text-center text-sm text-muted-foreground sm:mb-8 sm:text-base">
-              Upload your music video to the platform and share it with the world.
+              Upload your video to the platform and share it with the world.
             </p>
           </div>
           <div className="my-3 p-2 sm:my-5 sm:p-4">

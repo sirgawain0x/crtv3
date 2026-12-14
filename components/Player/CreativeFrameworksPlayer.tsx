@@ -1,8 +1,18 @@
 "use client";
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Player } from "@livepeer-frameworks/player-react";
+import { Player, PlayerManager } from "@livepeer-frameworks/player-react";
 import "@livepeer-frameworks/player-react/player.css";
+import { installAndroidHlsJsCompat } from "@/lib/video-provider/frameworks/android-player-compat";
+
+// Runtime fix for the SDK's blanket Android hls.js rejection (see module
+// docs). Installed at module load so it precedes the first selection; the
+// installer is a safe no-op off modern Android.
+try {
+  installAndroidHlsJsCompat(PlayerManager);
+} catch {
+  /* never break module load for compat install */
+}
 import type {
   ContentEndpoints,
   PlaybackMode,
@@ -14,6 +24,7 @@ import type {
 } from "@livepeer-frameworks/player-react";
 import { Loader2, Play } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { Skeleton } from "@/components/ui/skeleton";
 import { cn } from "@/lib/utils";
 import {
   buildWeakSignalHlsConfig,
@@ -32,6 +43,7 @@ export type CreativeFrameworksPlayerProps = {
   endpoints?: ContentEndpoints;
   autoplay?: boolean;
   muted?: boolean;
+  controls?: boolean;
   playbackMode?: PlaybackMode;
   forcePlayer?: string;
   authTransport?: "query" | "header";
@@ -71,6 +83,7 @@ export function CreativeFrameworksPlayer({
   endpoints,
   autoplay = false,
   muted = false,
+  controls = true,
   playbackMode,
   forcePlayer,
   authTransport = "query",
@@ -94,6 +107,17 @@ export function CreativeFrameworksPlayer({
   const [playRequested, setPlayRequested] = useState(false);
   const [videoReady, setVideoReady] = useState(false);
   const [autoRetrying, setAutoRetrying] = useState(false);
+  const [posterLoaded, setPosterLoaded] = useState(false);
+  const [posterFailed, setPosterFailed] = useState(false);
+  const [posterUrl, setPosterUrl] = useState(thumbnailUrl);
+
+  // Reset loading state during render — not in an effect — so a cached image
+  // firing onLoad before passive effects run can't get stuck on the skeleton.
+  if (posterUrl !== thumbnailUrl) {
+    setPosterUrl(thumbnailUrl);
+    setPosterLoaded(false);
+    setPosterFailed(false);
+  }
 
   const resolvedMode: PlaybackMode =
     playbackMode ?? (contentType === "vod" || contentType === "clip" ? "quality" : "auto");
@@ -124,6 +148,8 @@ export function CreativeFrameworksPlayer({
     () => ({
       autoplay,
       muted,
+      controls,
+      animatePreroll: false,
       playbackMode: resolvedMode,
       ...(resolvedForcePlayer ? { forcePlayer: resolvedForcePlayer } : {}),
       hlsConfig: {
@@ -202,7 +228,7 @@ export function CreativeFrameworksPlayer({
           }
         : {}),
     }),
-    [autoplay, muted, resolvedMode, resolvedForcePlayer, gatewayUrl, viewerJwt, authTransport, downlinkMbps],
+    [autoplay, muted, controls, resolvedMode, resolvedForcePlayer, gatewayUrl, viewerJwt, authTransport, downlinkMbps],
   );
 
   const invokeRetry = useCallback(() => {
@@ -404,6 +430,29 @@ export function CreativeFrameworksPlayer({
       />
 
       {overlayChildren}
+
+      {/* Keep the crisp thumbnail visible until the user hits Play and playback actually starts,
+          preventing the FrameWorks SDK from swapping in a low-res/blurred initial video frame. */}
+      {!autoplay && !hasStarted && !hasFatalState && thumbnailUrl && !posterFailed ? (
+        <div
+          className="pointer-events-none absolute inset-0 z-10 overflow-hidden bg-black"
+          aria-hidden="true"
+        >
+          {!posterLoaded ? (
+            <Skeleton className="absolute inset-0 h-full w-full rounded-none" />
+          ) : null}
+          <img
+            src={thumbnailUrl}
+            alt=""
+            onLoad={() => setPosterLoaded(true)}
+            onError={() => setPosterFailed(true)}
+            className={cn(
+              "h-full w-full object-cover transition-opacity duration-300",
+              posterLoaded ? "opacity-100" : "opacity-0",
+            )}
+          />
+        </div>
+      ) : null}
 
       {!autoplay && (!hasStarted || hasEnded) && !hasFatalState ? (
         <div className="pointer-events-none absolute inset-x-0 top-0 bottom-14 z-20 flex items-center justify-center">

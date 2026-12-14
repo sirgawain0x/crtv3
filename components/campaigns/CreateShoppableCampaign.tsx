@@ -8,7 +8,7 @@ import { useRouter } from "next/navigation";
 import { Loader2 } from "lucide-react";
 import { toast } from "sonner";
 import { createPublicClient } from "viem";
-import { alchemy, base } from "@account-kit/infra";
+import { base } from "@account-kit/infra";
 import { useChain, useAuthModal, useSigner } from "@/lib/wallet/react";
 import { useWalletStatus } from "@/lib/hooks/accountkit/useWalletStatus";
 import { useWalletAuth } from "@/lib/auth/useWalletAuth";
@@ -27,7 +27,7 @@ import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { Button } from "@/components/ui/button";
 import { logger } from "@/lib/utils/logger";
-import { getAlchemyApiKey } from "@/lib/web3/alchemy-key";
+import { getAlchemyTransport } from "@/lib/web3/alchemy-key";
 
 const formSchema = CampaignFormSchemaBase.omit({ brandAddress: true });
 type FormValues = z.infer<typeof formSchema>;
@@ -126,7 +126,7 @@ export function CreateShoppableCampaign() {
 
       const publicClient = createPublicClient({
         chain: base,
-        transport: alchemy({ apiKey: getAlchemyApiKey()! }),
+        transport: getAlchemyTransport(),
       });
       const blockNumber = Number(await publicClient.getBlockNumber());
       const start = Math.floor(values.startDate.getTime() / 1000);

@@ -1,6 +1,7 @@
 import type { Metadata } from "next";
 import { HERO_DESCRIPTION } from "@/context/context";
 import NonLoggedInView from "@/components/home-page/NonLoggedInView";
+import { resolveVideoProviderId } from "@/lib/video-provider/config";
 
 export const metadata: Metadata = {
   description: HERO_DESCRIPTION,
@@ -28,9 +29,10 @@ export const metadata: Metadata = {
 };
 
 export default function Home() {
+  const videoProvider = resolveVideoProviderId();
   return (
     <main className="flex min-h-screen flex-col">
-      <NonLoggedInView />
+      <NonLoggedInView videoProvider={videoProvider} />
     </main>
   );
 }

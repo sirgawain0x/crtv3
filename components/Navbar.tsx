@@ -400,8 +400,8 @@ export default function Navbar() {
 
           {/* Desktop: account dropdown. Mobile: hamburger only. */}
           <div className="flex items-center gap-2">
-            <CreativePlatformAppsDrawer />
             <NotificationCenter onOpen={(href) => window.location.href = href} />
+            <CreativePlatformAppsDrawer />
             <ThemeToggleComponent />
             <HydrationSafe>
               <AccountDropdown ref={accountDropdownRef} />

@@ -1,7 +1,14 @@
 import type { TokenizedStockRecord } from '@/app/api/metokens/tokenized-stocks/route';
+import {
+  normalizeStockTicker,
+  stockPaysDividend,
+} from './stockDividendMetadata';
+
+export { normalizeStockTicker, stockPaysDividend };
 
 export type StockCategoryId =
   | 'all'
+  | 'dividends'
   | 'tech-ai'
   | 'etfs'
   | 'crypto-fintech'
@@ -11,7 +18,11 @@ export type StockCategoryId =
   | 'healthcare'
   | 'other';
 
-export type StockSortOption = 'available-first' | 'popular' | 'a-z';
+export type StockSortOption =
+  | 'available-first'
+  | 'dividends-first'
+  | 'popular'
+  | 'a-z';
 
 export interface StockCategoryDefinition {
   id: StockCategoryId;
@@ -20,6 +31,7 @@ export interface StockCategoryDefinition {
 
 export const STOCK_CATEGORIES: readonly StockCategoryDefinition[] = [
   { id: 'all', label: 'All' },
+  { id: 'dividends', label: 'Dividends' },
   { id: 'tech-ai', label: 'Tech & AI' },
   { id: 'etfs', label: 'ETFs & Indexes' },
   { id: 'crypto-fintech', label: 'Crypto & Fintech' },
@@ -30,7 +42,10 @@ export const STOCK_CATEGORIES: readonly StockCategoryDefinition[] = [
   { id: 'other', label: 'Other' },
 ] as const;
 
-const SYMBOL_CATEGORY_MAP: Record<string, Exclude<StockCategoryId, 'all' | 'other'>> = {
+const SYMBOL_CATEGORY_MAP: Record<
+  string,
+  Exclude<StockCategoryId, 'all' | 'dividends' | 'other'>
+> = {
   // Tech & AI
   GOOGL: 'tech-ai',
   GOOG: 'tech-ai',
@@ -128,18 +143,9 @@ const SYMBOL_CATEGORY_MAP: Record<string, Exclude<StockCategoryId, 'all' | 'othe
   AMGN: 'healthcare',
 };
 
-/** Normalize B20 ticker symbol by stripping the trailing lowercase `c` suffix (e.g., GOOGLc -> GOOGL). */
-export function normalizeStockTicker(symbol: string): string {
-  const trimmed = symbol.trim();
-  if (trimmed.length > 1 && trimmed.endsWith('c')) {
-    return trimmed.slice(0, -1).toUpperCase();
-  }
-  return trimmed.toUpperCase();
-}
-
 export function classifyStockCategory(
   stock: Pick<TokenizedStockRecord, 'symbol' | 'name'>
-): Exclude<StockCategoryId, 'all'> {
+): Exclude<StockCategoryId, 'all' | 'dividends'> {
   const baseTicker = normalizeStockTicker(stock.symbol);
   if (SYMBOL_CATEGORY_MAP[baseTicker]) {
     return SYMBOL_CATEGORY_MAP[baseTicker];
@@ -218,6 +224,7 @@ export interface FilterStockCatalogOptions {
   isFacetInstalled: boolean;
   category: StockCategoryId;
   availableOnly: boolean;
+  dividendOnly?: boolean;
   searchQuery: string;
   sortBy: StockSortOption;
 }
@@ -227,6 +234,9 @@ export function getAvailableCategories(
 ): StockCategoryDefinition[] {
   const present = new Set<StockCategoryId>(['all']);
   for (const stock of catalog) {
+    if (stockPaysDividend(stock)) {
+      present.add('dividends');
+    }
     present.add(classifyStockCategory(stock));
   }
   return STOCK_CATEGORIES.filter((cat) => present.has(cat.id));
@@ -238,6 +248,7 @@ export function filterAndSortStockCatalog({
   isFacetInstalled,
   category,
   availableOnly,
+  dividendOnly = false,
   searchQuery,
   sortBy,
 }: FilterStockCatalogOptions): TokenizedStockRecord[] {
@@ -250,7 +261,15 @@ export function filterAndSortStockCatalog({
     if (availableOnly && !isApproved) {
       return false;
     }
-    if (category !== 'all' && classifyStockCategory(stock) !== category) {
+    const paysDiv = stockPaysDividend(stock);
+    if ((dividendOnly || category === 'dividends') && !paysDiv) {
+      return false;
+    }
+    if (
+      category !== 'all' &&
+      category !== 'dividends' &&
+      classifyStockCategory(stock) !== category
+    ) {
       return false;
     }
     if (q) {
@@ -260,13 +279,28 @@ export function filterAndSortStockCatalog({
       return (
         stock.symbol.toLowerCase().includes(q) ||
         stock.name.toLowerCase().includes(q) ||
-        catLabel.includes(q)
+        catLabel.includes(q) ||
+        (paysDiv && 'dividends'.includes(q))
       );
     }
     return true;
   });
 
   return [...filtered].sort((a, b) => {
+    if (sortBy === 'dividends-first') {
+      const aDiv = stockPaysDividend(a) ? 1 : 0;
+      const bDiv = stockPaysDividend(b) ? 1 : 0;
+      if (aDiv !== bDiv) return bDiv - aDiv;
+      if (isFacetInstalled) {
+        const aApproved = approvedStockSet.has(a.contractAddress.toLowerCase())
+          ? 1
+          : 0;
+        const bApproved = approvedStockSet.has(b.contractAddress.toLowerCase())
+          ? 1
+          : 0;
+        if (aApproved !== bApproved) return bApproved - aApproved;
+      }
+    }
     if (sortBy === 'available-first' && isFacetInstalled) {
       const aApproved = approvedStockSet.has(a.contractAddress.toLowerCase())
         ? 1

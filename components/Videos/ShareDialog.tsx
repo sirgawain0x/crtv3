@@ -31,6 +31,19 @@ interface ShareDialogProps {
   shareNoun?: string;
 }
 
+/** Social intent URL builders. Each embeds the share URL exactly once. */
+export function buildXShareUrl(text: string, shareUrl: string): string {
+  return `https://twitter.com/intent/tweet?text=${encodeURIComponent(text)}&url=${encodeURIComponent(shareUrl)}`;
+}
+
+export function buildFarcasterShareUrl(text: string, shareUrl: string): string {
+  return `https://warpcast.com/~/compose?text=${encodeURIComponent(`${text} ${shareUrl}`)}`;
+}
+
+export function buildBlueskyShareUrl(text: string, shareUrl: string): string {
+  return `https://bsky.app/intent/compose?text=${encodeURIComponent(`${text}\n\n${shareUrl}`)}`;
+}
+
 export function ShareDialog({
   open,
   onOpenChange,
@@ -87,22 +100,17 @@ export function ShareDialog({
 
     switch (platform) {
       case "x": {
-        const tweetText = encodeURIComponent(`${text}\n\n${shareUrl}`);
-        const twitterUrl = `https://twitter.com/intent/tweet?text=${tweetText}&url=${encodeURIComponent(shareUrl)}`;
-        window.open(twitterUrl, "_blank", "width=550,height=420");
+        window.open(buildXShareUrl(text, shareUrl), "_blank", "width=550,height=420");
         break;
       }
 
       case "farcaster": {
-        const farcasterUrl = `https://warpcast.com/~/compose?text=${encodeURIComponent(`${text} ${shareUrl}`)}`;
-        window.open(farcasterUrl, "_blank", "width=550,height=600");
+        window.open(buildFarcasterShareUrl(text, shareUrl), "_blank", "width=550,height=600");
         break;
       }
 
       case "bluesky": {
-        const bskyText = encodeURIComponent(`${text}\n\n${shareUrl}`);
-        const bskyUrl = `https://bsky.app/intent/compose?text=${bskyText}`;
-        window.open(bskyUrl, "_blank", "width=550,height=600");
+        window.open(buildBlueskyShareUrl(text, shareUrl), "_blank", "width=550,height=600");
         break;
       }
     }

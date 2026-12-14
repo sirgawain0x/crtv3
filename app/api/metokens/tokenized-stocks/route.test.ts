@@ -84,7 +84,49 @@ describe('GET /api/metokens/tokenized-stocks', () => {
     expect(body.count).toBe(2);
     expect(body.tokens[0].symbol).toBe('GOOGLc');
     expect(body.tokens[0].multiplier).toBeCloseTo(1.000377);
+    expect(body.tokens[0].paysDividend).toBe(true);
+    expect(body.tokens[0].dividendStatus).toBe('pays');
     expect(body.tokens[1].symbol).toBe('TSLAc');
+    expect(body.tokens[1].paysDividend).toBe(false);
+    expect(body.tokens[1].dividendStatus).toBe('none');
+  });
+
+  it('classifies MSFTc (1.0x multiplier) as dividend-paying and does not infer dividends from multiplier > 1', async () => {
+    global.fetch = vi.fn().mockResolvedValue({
+      ok: true,
+      json: async () => ({
+        tokens: [
+          {
+            contract_address: '0xb200000000000000000000000000000000000001',
+            symbol: 'MSFTc',
+            name: 'Microsoft Corporation',
+            decimals: 8,
+            multiplier: 1,
+            total_supply: 500,
+          },
+          {
+            contract_address: '0xb200000000000000000000000000000000000002',
+            symbol: 'AMZNc',
+            name: 'Amazon.com, Inc.',
+            decimals: 8,
+            multiplier: 2, // split-like multiplier on a non-dividend stock
+            total_supply: 500,
+          },
+        ],
+        next_page_token: '',
+      }),
+    }) as unknown as typeof fetch;
+
+    const response = await GET(request('GB'));
+    expect(response.status).toBe(200);
+    const body = await response.json();
+    const bySymbol = Object.fromEntries(
+      body.tokens.map((t: { symbol: string }) => [t.symbol, t])
+    );
+    expect(bySymbol.MSFTc.paysDividend).toBe(true);
+    expect(bySymbol.MSFTc.dividendStatus).toBe('pays');
+    expect(bySymbol.AMZNc.paysDividend).toBe(false);
+    expect(bySymbol.AMZNc.dividendStatus).toBe('none');
   });
 
   it('returns 502 when Coinbase API responds with an error status', async () => {

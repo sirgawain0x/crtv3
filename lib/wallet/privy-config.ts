@@ -1,8 +1,10 @@
 import {
   createWalletCreationOnLoginPlugin,
+  dataSuffix,
   type PrivyClientConfig,
   type User,
 } from "@privy-io/react-auth";
+import { DATA_SUFFIX } from "@/lib/utils/builder-code";
 
 const walletCreationPluginOptions = {
   shouldCreateWallet: ({ user }: { user: User }) =>
@@ -16,7 +18,10 @@ export function getPrivyConfig(): PrivyClientConfig {
       theme: "dark",
       accentColor: "#676FFF",
     },
-    plugins: [createWalletCreationOnLoginPlugin(walletCreationPluginOptions)],
+    plugins: [
+      createWalletCreationOnLoginPlugin(walletCreationPluginOptions),
+      ...(DATA_SUFFIX ? [dataSuffix(DATA_SUFFIX)] : []),
+    ],
     embeddedWallets: {
       ethereum: {
         createOnLogin: "users-without-wallets",

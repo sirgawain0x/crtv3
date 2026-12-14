@@ -1,9 +1,11 @@
 "use client";
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef, useCallback } from 'react';
 import Image from 'next/image';
 import { getThumbnailUrl } from '@/lib/utils/thumbnail';
 import { fetchVideoAssetByPlaybackId } from '@/lib/utils/video-assets-client';
 import { Player, PlayerLoading } from '@/components/Player/Player';
+import { CreativeFrameworksPlayer } from '@/components/Player/CreativeFrameworksPlayer';
+import type { FrameworksPlaybackSession } from '@/lib/video-provider/frameworks/playback-session';
 import { PlayIcon, Volume2, VolumeX } from 'lucide-react';
 import { Src } from '@livepeer/react';
 import { convertFailingGateway, isIpfsUrl, getAllIpfsGateways } from '@/lib/utils/image-gateway';
@@ -27,6 +29,16 @@ interface VideoThumbnailProps {
   enablePreview?: boolean;
   priority?: boolean; // If true, uses loading="eager" for above-the-fold images (LCP optimization)
   hidePlayOverlay?: boolean; // If true, hides the play button overlay
+  /** Server-selected video provider; FrameWorks renders the new player for click-to-play. */
+  videoProvider?: "livepeer" | "frameworks";
+  /** FrameWorks playback session for click-to-play when the provider is frameworks. */
+  frameworksSession?: FrameworksPlaybackSession | null;
+  /**
+   * Prefetch the playback source as soon as the card scrolls into view.
+   * Disable where the fetch hits a rate-limited endpoint (FrameWorks
+   * sessions) — hover and touch intent still prefetch on those cards.
+   */
+  prefetchOnVisible?: boolean;
 }
 
 const VideoThumbnail: React.FC<VideoThumbnailProps> = ({
@@ -41,8 +53,12 @@ const VideoThumbnail: React.FC<VideoThumbnailProps> = ({
   className = "",
   enablePreview = false,
   priority = false,
-  hidePlayOverlay = false
+  hidePlayOverlay = false,
+  videoProvider,
+  frameworksSession = null,
+  prefetchOnVisible = true,
 }) => {
+  const useFrameworksPlayer = videoProvider === "frameworks";
   const hasInitial = Boolean(initialThumbnailUrl && initialThumbnailUrl.trim() !== "");
   const [thumbnailUrl, setThumbnailUrl] = useState<string | null>(() =>
     hasInitial ? convertFailingGateway(initialThumbnailUrl!.trim()) : null
@@ -51,16 +67,49 @@ const VideoThumbnail: React.FC<VideoThumbnailProps> = ({
   const [showPlayer, setShowPlayer] = useState(false);
   const [isPreviewing, setIsPreviewing] = useState(false);
   const [imageLoading, setImageLoading] = useState(true);
+  const [trackedThumbnailUrl, setTrackedThumbnailUrl] =
+    useState<string | null>(thumbnailUrl);
+
+  // Reset loading state during render — not in an effect — so a cached image
+  // firing onLoad before passive effects run can't get stuck on the skeleton.
+  if (trackedThumbnailUrl !== thumbnailUrl) {
+    setTrackedThumbnailUrl(thumbnailUrl);
+    if (thumbnailUrl) {
+      setImageLoading(true);
+    }
+  }
   const [isMuted, setIsMuted] = useState(true);
   const [retryCount, setRetryCount] = useState(0);
   const showPlayerRef = React.useRef(showPlayer);
   const observerRef = React.useRef<IntersectionObserver | null>(null);
-  const previewVideoRef = useRef<HTMLVideoElement>(null);
+  const previewVideoRef = useRef<HTMLVideoElement | null>(null);
   const thumbnailCacheRef = useRef<Map<string, string>>(new Map());
   // Ref mirror so the visibility observer calls the latest prefetch callback
   // without re-subscribing on every parent render.
   const onRequestPlaybackRef = useRef(onRequestPlayback);
   onRequestPlaybackRef.current = onRequestPlayback;
+  const prefetchOnVisibleRef = useRef(prefetchOnVisible);
+  prefetchOnVisibleRef.current = prefetchOnVisible;
+  const previewLoopCleanupRef = useRef<(() => void) | null>(null);
+
+  // Attach the 10s preview loop once the FrameWorks player surfaces its video element.
+  const handleFrameworksPreviewVideo = useCallback((video: HTMLVideoElement | null) => {
+    previewLoopCleanupRef.current?.();
+    previewLoopCleanupRef.current = null;
+    previewVideoRef.current = video;
+    if (!video) return;
+    video.muted = true;
+    const handleTimeUpdate = () => {
+      if (video.currentTime >= 10) {
+        video.currentTime = 0;
+        video.play().catch(() => {});
+      }
+    };
+    video.addEventListener("timeupdate", handleTimeUpdate);
+    previewLoopCleanupRef.current = () => {
+      video.removeEventListener("timeupdate", handleTimeUpdate);
+    };
+  }, []);
 
   useEffect(() => {
     async function fetchThumbnail() {
@@ -265,7 +314,9 @@ const VideoThumbnail: React.FC<VideoThumbnailProps> = ({
           // Prefetch the stream link as soon as the card is on screen, so a
           // later tap plays at once instead of fetching first (one-tap play).
           // Parents dedupe repeat calls while a fetch is in flight.
-          onRequestPlaybackRef.current?.();
+          if (prefetchOnVisibleRef.current) {
+            onRequestPlaybackRef.current?.();
+          }
         });
       },
       { threshold: 0.1 }
@@ -338,11 +389,31 @@ const VideoThumbnail: React.FC<VideoThumbnailProps> = ({
   // Find MP4 source for preview
   const mp4Source = src?.find(s => (s.type as string) === 'video/mp4' || (s.src as string).endsWith('.mp4'))?.src;
 
+  const showFrameworksPreview =
+    isPreviewing && enablePreview && useFrameworksPlayer && frameworksSession;
+  const showMp4Preview =
+    isPreviewing && enablePreview && !useFrameworksPlayer && mp4Source;
+
   // Show inline full player if clicked (and not in preview mode context usually, but kept for backward compat)
-  if (showPlayer && playbackLoading && !src?.length) {
+  if (showPlayer && playbackLoading && !src?.length && !frameworksSession) {
     return (
       <div ref={containerCallbackRef} className={className}>
         <PlayerLoading title="Loading..." />
+      </div>
+    );
+  }
+
+  if (showPlayer && useFrameworksPlayer && frameworksSession) {
+    return (
+      <div ref={containerCallbackRef} className={className}>
+        <CreativeFrameworksPlayer
+          contentId={frameworksSession.contentId}
+          contentType="vod"
+          viewerJwt={frameworksSession.viewerJwt}
+          thumbnailUrl={thumbnailUrl}
+          onPlay={onPlay}
+          className="!aspect-auto h-full"
+        />
       </div>
     );
   }
@@ -384,16 +455,29 @@ const VideoThumbnail: React.FC<VideoThumbnailProps> = ({
       onTouchStart={handleTouchStart}
     >
       {/* Preview Player */}
-      {isPreviewing && enablePreview && mp4Source ? (
+      {showFrameworksPreview || showMp4Preview ? (
         <div className="absolute inset-0 z-10 rounded-lg overflow-hidden bg-black">
-          <video
-            ref={previewVideoRef}
-            src={mp4Source}
-            className="w-full h-full object-cover"
-            playsInline
-            muted={isMuted} // Controlled by state
-            loop={false} // Managed manually for 10s loop
-          />
+          {showFrameworksPreview && frameworksSession ? (
+            <CreativeFrameworksPlayer
+              contentId={frameworksSession.contentId}
+              contentType="vod"
+              viewerJwt={frameworksSession.viewerJwt}
+              autoplay
+              muted
+              controls={false}
+              onVideoElementChange={handleFrameworksPreviewVideo}
+              className="!aspect-auto h-full"
+            />
+          ) : mp4Source ? (
+            <video
+              ref={previewVideoRef}
+              src={mp4Source}
+              className="w-full h-full object-cover"
+              playsInline
+              muted={isMuted} // Controlled by state
+              loop={false} // Managed manually for 10s loop
+            />
+          ) : null}
           <button
             type="button"
             className="absolute bottom-2 right-2 z-20 rounded-full bg-black/50 p-1 transition-colors hover:bg-black/70"
@@ -406,7 +490,7 @@ const VideoThumbnail: React.FC<VideoThumbnailProps> = ({
       ) : null}
 
       {/* Fallback to Image */}
-      {(!isPreviewing || !mp4Source) && (
+      {!showFrameworksPreview && (!isPreviewing || !mp4Source) && (
         <>
           {/* Skeleton loader while image loads */}
           {imageLoading && (

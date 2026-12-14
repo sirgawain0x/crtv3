@@ -11,6 +11,7 @@ import {
   buildDefaultUsdcGasContext,
   shouldApplyDefaultGas,
 } from "./usdc-gas";
+import { appendBuilderCode } from "@/lib/utils/builder-code";
 
 const ALCHEMY_API_KEY = getAlchemyApiKey() ?? "";
 
@@ -164,8 +165,24 @@ export async function createCompatSmartAccountClient(
       const capabilities = shouldApplyDefaultGas(explicit, chain.id)
         ? mapSendCallsCapabilities(buildDefaultUsdcGasContext())
         : limitGasCapabilities(explicit);
+
+      // Ensure Base (8453) contract calls carry the ERC-8021 Builder Code suffix.
+      // appendBuilderCode is idempotent so callers that already appended it won't double-append.
+      const rawCalls = Array.isArray(args.calls)
+        ? (args.calls as Array<{ to: Address; data?: Hex; value?: bigint }>)
+        : undefined;
+      const attributedCalls =
+        chain.id === 8453 && rawCalls
+          ? rawCalls.map((call) =>
+              call.data && call.data !== "0x"
+                ? { ...call, data: appendBuilderCode(call.data) }
+                : call,
+            )
+          : rawCalls;
+
       return sendCalls({
         ...args,
+        ...(attributedCalls ? { calls: attributedCalls } : {}),
         capabilities,
       });
     },
@@ -174,11 +191,18 @@ export async function createCompatSmartAccountClient(
       if (uoArray.length === 0) {
         throw new Error("User operation calls (uo) cannot be empty");
       }
-      const calls = uoArray.map((uo) => ({
-        to: uo.target,
-        data: (uo.data ?? "0x") as Hex,
-        value: uo.value ?? 0n,
-      }));
+      const calls = uoArray.map((uo) => {
+        const rawData = (uo.data ?? "0x") as Hex;
+        const data =
+          chain.id === 8453 && rawData !== "0x"
+            ? appendBuilderCode(rawData)
+            : rawData;
+        return {
+          to: uo.target,
+          data,
+          value: uo.value ?? 0n,
+        };
+      });
 
       // Same rule as sendCalls: an explicit context wins (including an explicit
       // ETH choice); otherwise the staged USDC default applies on Base. The

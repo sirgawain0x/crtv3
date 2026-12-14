@@ -11,10 +11,10 @@ import { useCallback, useState, useMemo } from 'react';
 import { usePrivySigner } from '@/lib/wallet/react';
 import { CREATIVE_TREASURY_ADDRESS, X402_NETWORK } from '@/lib/payments/x402-config';
 import { USDC_TOKEN_ADDRESSES, USDC_TOKEN_DECIMALS } from '@/lib/contracts/USDCToken';
-import { base, alchemy } from '@account-kit/infra';
+import { base } from '@account-kit/infra';
 import { erc20Abi, createPublicClient } from 'viem';
 import { logger } from '@/lib/utils/logger';
-import { getAlchemyApiKey } from "@/lib/web3/alchemy-key";
+import { getAlchemyTransport } from "@/lib/web3/alchemy-key";
 
 async function loadX402Fetch() {
   const [payments, evm] = await Promise.all([import('@x402/fetch'), import('@x402/evm/exact/client')]);
@@ -66,9 +66,7 @@ export function useX402Payment() {
   const publicClient = useMemo(() => {
     return createPublicClient({
       chain: base,
-      transport: alchemy({
-        apiKey: getAlchemyApiKey() as string,
-      }),
+      transport: getAlchemyTransport(),
     });
   }, []);
 

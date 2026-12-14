@@ -8,6 +8,8 @@ import { fetchPublishedVideos } from "@/lib/utils/published-videos-client";
 import type { VideoAsset } from "@/lib/types/video-asset";
 import { logger } from "@/lib/utils/logger";
 import { useMediaQuery } from "@/hooks/useMediaQuery";
+import { getClientVideoProvider } from "@/lib/video-provider/client";
+import type { VideoProviderId } from "@/lib/video-provider/config";
 
 const ITEMS_PER_PAGE = 12;
 
@@ -78,6 +80,18 @@ const VideoCardGrid: React.FC<VideoCardGridProps> = ({
   const [totalAssets, setTotalAssets] = useState<number>(0);
   const [hasNextPage, setHasNextPage] = useState<boolean>(false);
   const [validVideosCount, setValidVideosCount] = useState<number>(0);
+  const [videoProvider, setVideoProvider] = useState<VideoProviderId>("livepeer");
+
+  // Server-selected video backend, fetched once; cards hover-preview with the new player under frameworks.
+  useEffect(() => {
+    let cancelled = false;
+    void getClientVideoProvider().then((provider) => {
+      if (!cancelled) setVideoProvider(provider);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   // Match grid breakpoints: 1 col default, 2 from md, 3–4 from xl
   const isXl = useMediaQuery("(min-width: 1280px)");
@@ -230,6 +244,7 @@ const VideoCardGrid: React.FC<VideoCardGridProps> = ({
             asset={video as any}
             playbackSources={video.detailedSrc}
             priority={index < priorityCount}
+            videoProvider={videoProvider}
           />
         ))}
       </div>

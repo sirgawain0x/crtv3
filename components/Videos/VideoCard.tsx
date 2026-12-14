@@ -28,6 +28,10 @@ import { logger } from "@/lib/utils/logger";
 import { useIsVideoAdmin } from "@/hooks/useIsVideoAdmin";
 import { getDetailPlaybackSource } from "@/lib/hooks/livepeer/useDetailPlaybackSources";
 import { isPlaybackSourceFresh } from "@/lib/utils/playback-prefetch";
+import {
+  fetchFrameworksPlaybackSession,
+  type FrameworksPlaybackSession,
+} from "@/lib/video-provider/frameworks/playback-session";
 import { useMediaQuery } from "@/hooks/useMediaQuery";
 import { useQueryClient } from "@tanstack/react-query";
 import { livepeerViewMetricsQueryKey } from "@/lib/hooks/livepeer/useLivepeerViewMetrics";
@@ -48,6 +52,8 @@ interface VideoCardProps {
   asset: Asset & DiscoverAssetExtras;
   playbackSources: Src[] | null;
   priority?: boolean;
+  /** Server-selected video provider; hover previews use the new player under frameworks. */
+  videoProvider?: "livepeer" | "frameworks";
 }
 
 function hasListMetadata(asset: Asset & DiscoverAssetExtras): boolean {
@@ -64,7 +70,9 @@ const VideoCard: FC<VideoCardProps> = ({
   asset,
   playbackSources,
   priority = false,
+  videoProvider,
 }) => {
+  const useFrameworksPlayer = videoProvider === "frameworks";
   const isVideoAdmin = useIsVideoAdmin();
   const queryClient = useQueryClient();
   const [dbStatus, setDbStatus] = useState<
@@ -75,6 +83,8 @@ const VideoCard: FC<VideoCardProps> = ({
   const playbackFetchedRef = useRef(false);
   const playbackFetchedAtRef = useRef<number | undefined>(undefined);
   const [lazySrc, setLazySrc] = useState<Src[] | null>(playbackSources);
+  const [frameworksSession, setFrameworksSession] =
+    useState<FrameworksPlaybackSession | null>(null);
   const [nearViewport, setNearViewport] = useState(false);
   const [syncedViewsCount, setSyncedViewsCount] = useState<number>(
     () => Math.max(0, Number(asset.views_count) || 0),
@@ -85,6 +95,7 @@ const VideoCard: FC<VideoCardProps> = ({
     playbackFetchedRef.current = Boolean(playbackSources?.length);
     playbackFetchedAtRef.current = playbackSources?.length ? Date.now() : undefined;
     setLazySrc(playbackSources);
+    setFrameworksSession(null);
     setNearViewport(false);
     setSyncedViewsCount(Math.max(0, Number(asset.views_count) || 0));
   }, [asset.playbackId, asset.views_count, playbackSources]);
@@ -115,12 +126,22 @@ const VideoCard: FC<VideoCardProps> = ({
     ) {
       return;
     }
-    if (lazySrc?.length && isPlaybackSourceFresh(playbackFetchedAtRef.current)) {
+    if (
+      (lazySrc?.length || frameworksSession) &&
+      isPlaybackSourceFresh(playbackFetchedAtRef.current)
+    ) {
       playbackFetchedRef.current = true;
       return;
     }
     playbackFetchedRef.current = true;
     try {
+      if (useFrameworksPlayer) {
+        // Silent on hover: a gated/failed card just keeps its thumbnail.
+        const session = await fetchFrameworksPlaybackSession(asset.playbackId);
+        playbackFetchedAtRef.current = Date.now();
+        setFrameworksSession(session);
+        return;
+      }
       const src = await getDetailPlaybackSource(asset.playbackId);
       playbackFetchedAtRef.current = Date.now();
       setLazySrc(src);
@@ -128,7 +149,7 @@ const VideoCard: FC<VideoCardProps> = ({
       logger.warn("Deferred playback fetch failed:", e);
       playbackFetchedRef.current = false;
     }
-  }, [asset?.playbackId, lazySrc?.length]);
+  }, [asset?.playbackId, lazySrc?.length, frameworksSession, useFrameworksPlayer]);
 
   // Near-viewport / prefetch playback
   useEffect(() => {
@@ -140,7 +161,11 @@ const VideoCard: FC<VideoCardProps> = ({
         for (const entry of entries) {
           if (entry.isIntersecting) {
             setNearViewport(true);
-            void ensurePlaybackSources();
+            // FrameWorks sessions come from a rate-limited signing endpoint,
+            // so fetch them on hover intent only — not for every visible card.
+            if (!useFrameworksPlayer) {
+              void ensurePlaybackSources();
+            }
           }
         }
       },
@@ -328,6 +353,11 @@ const VideoCard: FC<VideoCardProps> = ({
             }
             enablePreview={true}
             priority={priority}
+            videoProvider={videoProvider}
+            frameworksSession={frameworksSession}
+            // FrameWorks sessions come from a rate-limited signing endpoint:
+            // hover and touch intent may prefetch, but mere visibility may not.
+            prefetchOnVisible={!useFrameworksPlayer}
             onRequestPlayback={() => {
               void ensurePlaybackSources();
             }}

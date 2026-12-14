@@ -22,10 +22,15 @@ export const DATA_SUFFIX: Hex | undefined = BUILDER_CODE
 
 /**
  * Append the Base Builder Code attribution suffix to calldata.
+ * Idempotent: if the calldata already ends with the suffix, returns it unchanged.
  * If no builder code is configured, returns the data unchanged.
  */
 export function appendBuilderCode(data: Hex): Hex {
   if (!DATA_SUFFIX) return data;
   // Strip the "0x" prefix from the suffix before concatenating
+  const suffixHex = DATA_SUFFIX.slice(2).toLowerCase();
+  if (data.toLowerCase().endsWith(suffixHex)) {
+    return data;
+  }
   return `${data}${DATA_SUFFIX.slice(2)}` as Hex;
 }

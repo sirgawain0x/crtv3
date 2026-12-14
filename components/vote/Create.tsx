@@ -9,7 +9,7 @@ import { useRouter } from "next/navigation";
 import { createProposal } from "@/app/vote/create/[address]/actions";
 import { SNAPSHOT_SPACE } from "@/context/context";
 import { createPublicClient } from "viem";
-import { alchemy, base } from "@account-kit/infra";
+import { base } from "@account-kit/infra";
 import {
   Form,
   FormField,
@@ -31,7 +31,7 @@ import { shortenAddress } from "@/lib/utils/utils";
 import { logger } from "@/lib/utils/logger";
 import { useCreateCampaignSticker } from "@/lib/hooks/stickers/useCreateCampaignSticker";
 import { toast } from "sonner";
-import { getAlchemyApiKey } from "@/lib/web3/alchemy-key";
+import { getAlchemyTransport } from "@/lib/web3/alchemy-key";
 
 const proposalSchema = z.object({
   title: z.string().min(3, "Title is required"),
@@ -202,9 +202,7 @@ function Create() {
       logger.debug("Fetching block number...");
       const publicClient = createPublicClient({
         chain: base,
-        transport: alchemy({
-          apiKey: getAlchemyApiKey() as string,
-        }),
+        transport: getAlchemyTransport(),
       });
       const block = await publicClient.getBlockNumber();
       const blockNumber = Number(block);
