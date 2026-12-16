@@ -27,6 +27,7 @@ import {
   useCallback,
   useEffect,
   useImperativeHandle,
+  useRef,
   useState,
 } from "react";
 import {
@@ -89,6 +90,8 @@ import { AlchemySwapWidget } from "@/components/wallet/swap/AlchemySwapWidget";
 import { useSmartWalletDisplayAddress } from "@/lib/hooks/accountkit/useSmartWalletDisplayAddress";
 import { TokenBalance } from "@/components/wallet/balance/TokenBalance";
 import { EarnSection } from "@/components/wallet/earn/EarnSection";
+import { CardSection } from "@/components/wallet/card/CardSection";
+import { PrivyCardPanel } from "@/components/wallet/card/PrivyCardPanel";
 import { MeTokenBalances } from "@/components/wallet/balance/MeTokenBalances";
 import makeBlockie from "ethereum-blockies-base64";
 import { Avatar, AvatarImage } from "@/components/ui/avatar";
@@ -274,7 +277,7 @@ const SESSION_KEY_TYPES: SessionKeyConfig[] = [
 
 export type AccountDropdownHandle = {
   openAction: (
-    action: "buy" | "send" | "swap" | "session-keys",
+    action: "buy" | "send" | "swap" | "session-keys" | "card",
     options?: { recipientAddress?: string; token?: TokenSymbol },
   ) => void;
 };
@@ -308,8 +311,9 @@ export const AccountDropdown = forwardRef<AccountDropdownHandle>(
   const [isDropdownOpen, setIsDropdownOpen] = useState<boolean>(false);
   const [balanceRefreshKey, setBalanceRefreshKey] = useState(0);
   const [dialogAction, setDialogAction] = useState<
-    "buy" | "send" | "swap" | "session-keys"
+    "buy" | "send" | "swap" | "session-keys" | "card"
   >("buy");
+  const cardCloseSignupRef = useRef<(() => void) | null>(null);
   const { sessionKeys, addSessionKey, removeSessionKey } =
     useSessionKeyStorage();
   const [selectedKeyType, setSelectedKeyType] = useState<SessionKeyConfig>(
@@ -437,7 +441,7 @@ export const AccountDropdown = forwardRef<AccountDropdownHandle>(
 
   const handleActionClick = useCallback(
     (
-      action: "buy" | "send" | "swap" | "session-keys",
+      action: "buy" | "send" | "swap" | "session-keys" | "card",
       options?: { recipientAddress?: string; token?: TokenSymbol },
     ) => {
       deferAfterOverlayClose(
@@ -924,6 +928,20 @@ export const AccountDropdown = forwardRef<AccountDropdownHandle>(
 
   const getDialogContent = () => {
     switch (dialogAction) {
+      case "card":
+        return (
+          <PrivyCardPanel
+            variant="modal"
+            closeSignupRef={cardCloseSignupRef}
+            onTopUp={(embeddedAddress) =>
+              handleActionClick("send", {
+                recipientAddress: embeddedAddress,
+                token: "USDC",
+              })
+            }
+            onClose={() => setIsDialogOpen(false)}
+          />
+        );
       case "buy":
         return (
           <div className="space-y-4">
@@ -1825,6 +1843,21 @@ export const AccountDropdown = forwardRef<AccountDropdownHandle>(
 
             <DropdownMenuSeparator />
 
+            <div className="px-2 py-2">
+              <CardSection
+                isVisible={isDropdownOpen}
+                onOpenCard={() => handleActionClick("card")}
+                onTopUp={(embeddedAddress) =>
+                  handleActionClick("send", {
+                    recipientAddress: embeddedAddress,
+                    token: "USDC",
+                  })
+                }
+              />
+            </div>
+
+            <DropdownMenuSeparator />
+
             {/* Wallet Actions Section - Grid Layout */}
             <div className="px-2 py-2 w-full">
               <p className="text-xs text-muted-foreground mb-2">Actions</p>
@@ -1902,6 +1935,9 @@ export const AccountDropdown = forwardRef<AccountDropdownHandle>(
       <Dialog
         open={isDialogOpen}
         onOpenChange={(open) => {
+          if (!open && dialogAction === "card") {
+            cardCloseSignupRef.current?.();
+          }
           setIsDialogOpen(open);
           if (!open) {
             setDialogAction("buy");
@@ -1913,10 +1949,20 @@ export const AccountDropdown = forwardRef<AccountDropdownHandle>(
           }
         }}
       >
-        <DialogContent className="flex w-[95vw] max-w-[425px] max-h-[min(85dvh,640px)] flex-col overflow-hidden p-4 sm:p-6 rounded-lg">
+        <DialogContent
+          className={`flex w-[95vw] flex-col overflow-hidden p-4 sm:p-6 rounded-lg ${
+            dialogAction === "card"
+              ? "max-w-[540px] max-h-[min(90dvh,780px)]"
+              : "max-w-[425px] max-h-[min(85dvh,640px)]"
+          }`}
+        >
           <DialogHeader className="shrink-0 pb-4 pr-8 sm:pr-12">
             <DialogTitle className="text-lg sm:text-xl">
-              {dialogAction.charAt(0).toUpperCase() + dialogAction.slice(1)}
+              {dialogAction === "card"
+                ? "Creative Card"
+                : dialogAction === "session-keys"
+                  ? "Session Keys"
+                  : dialogAction.charAt(0).toUpperCase() + dialogAction.slice(1)}
             </DialogTitle>
             <DialogDescription className="text-sm">
               {dialogAction === "buy" &&
@@ -1925,6 +1971,8 @@ export const AccountDropdown = forwardRef<AccountDropdownHandle>(
                 "Send crypto to another address."}
               {dialogAction === "swap" &&
                 "Exchange one cryptocurrency for another at the best available rates."}
+              {dialogAction === "card" &&
+                "Apply for or manage your Creative virtual debit card funded by your Privy embedded wallet."}
             </DialogDescription>
             <DialogClose asChild>
               <button

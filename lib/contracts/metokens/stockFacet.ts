@@ -27,7 +27,7 @@ export const STOCK_STRATEGY_LABELS: Record<StockStrategyMode, string> = {
 export const BASE_POLICY_REGISTRY =
   '0x8453000000000000000000000000000000000002' as Address;
 
-/** Live Base Mainnet Aerodrome / Dromos Slipstream stock swap adapter (routes all 13 B20/USDC pools at tickSpacing = 10). */
+/** Live Base Mainnet Aerodrome / Dromos Slipstream stock swap adapter (routes all 18 B20/USDC pools at tickSpacing = 10). */
 export const BASE_AERODROME_SLIPSTREAM_STOCK_SWAP_ADAPTER =
   '0x864fd96DE2328171130F69f5818cD4a3cb7Db415' as Address;
 
@@ -40,7 +40,7 @@ export const BASE_AERO_GHO_USDC_TICK_SPACING = 1;
 export const BASE_AERO_DAI_USDC_TICK_SPACING = 1;
 export const BASE_UNIV3_USDS_USDC_POOL_FEE = 500;
 
-// Dividend-paying Base Mainnet B20 stocks (5)
+// Dividend-paying Base Mainnet B20 stocks (6)
 export const BASE_GOOGLC_ADDRESS =
   '0xb2000000000000000000002D0BA3164cc74f58B7' as Address;
 
@@ -56,7 +56,10 @@ export const BASE_AAPLC_ADDRESS =
 export const BASE_MSFTC_ADDRESS =
   '0xB200000000000000000000Ab99cFa739E253872B' as Address;
 
-// Non-dividend Base Mainnet B20 stocks (8)
+export const BASE_ORCLC_ADDRESS =
+  '0xb200000000000000000000347AFbA223D7B6b63C' as Address;
+
+// Non-dividend Base Mainnet B20 stocks (12)
 export const BASE_AMZNC_ADDRESS =
   '0xb200000000000000000000d9192b6B456483C2E8' as Address;
 
@@ -81,15 +84,28 @@ export const BASE_CRCLC_ADDRESS =
 export const BASE_INTCC_ADDRESS =
   '0xB2000000000000000000004AFF16039bA04bdFBc' as Address;
 
-/** All 13 live approved Base Mainnet B20 tokenized stock addresses used as fallback for position discovery when the catalog is unavailable/gated. */
+export const BASE_AMDC_ADDRESS =
+  '0xB2000000000000000000000d8Ce462E99ee7A47B' as Address;
+
+export const BASE_PLTRC_ADDRESS =
+  '0xb2000000000000000000007d16372840dF4dAbbe' as Address;
+
+export const BASE_NFLXC_ADDRESS =
+  '0xb20000000000000000000058B8c947e44011dFE6' as Address;
+
+export const BASE_NOWC_ADDRESS =
+  '0xB20000000000000000000082Cd2C7801305808Df' as Address;
+
+/** All 18 Base Mainnet B20 tokenized stock addresses (6 dividend-paying + 12 non-dividend) used as fallback for position discovery when the catalog is unavailable/gated. */
 export const KNOWN_BASE_B20_STOCKS: readonly Address[] = [
-  // Dividend-paying (5)
+  // Dividend-paying (6)
   BASE_GOOGLC_ADDRESS,
   BASE_NVDAC_ADDRESS,
   BASE_METAC_ADDRESS,
   BASE_AAPLC_ADDRESS,
   BASE_MSFTC_ADDRESS,
-  // Non-dividend (8)
+  BASE_ORCLC_ADDRESS,
+  // Non-dividend (12)
   BASE_AMZNC_ADDRESS,
   BASE_SPCXC_ADDRESS,
   BASE_TSLAC_ADDRESS,
@@ -98,6 +114,10 @@ export const KNOWN_BASE_B20_STOCKS: readonly Address[] = [
   BASE_SNDKC_ADDRESS,
   BASE_CRCLC_ADDRESS,
   BASE_INTCC_ADDRESS,
+  BASE_AMDC_ADDRESS,
+  BASE_PLTRC_ADDRESS,
+  BASE_NFLXC_ADDRESS,
+  BASE_NOWC_ADDRESS,
 ];
 
 export type StockSwapDirection = 'buy' | 'sell';

@@ -16,9 +16,14 @@ describe('stockDividendMetadata', () => {
 
   it('classifies curated payers, non-payers, and unknowns', () => {
     expect(getStockDividendStatus('MSFTc')).toBe('pays');
+    expect(getStockDividendStatus('ORCLc')).toBe('pays');
     expect(getStockDividendStatus('KOc')).toBe('pays');
     expect(getStockDividendStatus('TSLAc')).toBe('none');
     expect(getStockDividendStatus('INTCc')).toBe('none');
+    expect(getStockDividendStatus('AMDc')).toBe('none');
+    expect(getStockDividendStatus('PLTRc')).toBe('none');
+    expect(getStockDividendStatus('NFLXc')).toBe('none');
+    expect(getStockDividendStatus('NOWc')).toBe('none');
     expect(getStockDividendStatus('SOMETHINGELSEc')).toBe('unknown');
   });
 

@@ -1,0 +1,77 @@
+{
+  "version": "1.0",
+  "chainId": "8453",
+  "createdAt": 1797389980000,
+  "meta": {
+    "name": "Approve Base B20 Stocks (Batch 1 of 2: ORCLc, AMDc, PLTRc)",
+    "description": "Calls StockFacet.setStockAsset(stock, true, 8, priceFeed) on the MeToken Diamond for ORCLc, AMDc, and PLTRc (740 bytes MultiSend, under 1 KB signer limit).",
+    "txBuilderVersion": "1.16.5",
+    "createdFromSafeAddress": "0xf46F1BA19A9280F752a451d0973b047D81c63D70",
+    "createdFromOwnerAddress": ""
+  },
+  "transactions": [
+    {
+      "to": "0xba5502db2aC2cBff189965e991C07109B14eB3f5",
+      "value": "0",
+      "data": "0xad229db7000000000000000000000000b200000000000000000000347afba223d7b6b63c00000000000000000000000000000000000000000000000000000000000000010000000000000000000000000000000000000000000000000000000000000008000000000000000000000000a38ee6b67f266fdacacf7555226c792c75104687",
+      "contractMethod": {
+        "inputs": [
+          { "internalType": "address", "name": "stock", "type": "address" },
+          { "internalType": "bool", "name": "active", "type": "bool" },
+          { "internalType": "uint8", "name": "decimals", "type": "uint8" },
+          { "internalType": "address", "name": "priceFeed", "type": "address" }
+        ],
+        "name": "setStockAsset",
+        "payable": false
+      },
+      "contractInputsValues": {
+        "stock": "0xb200000000000000000000347AFbA223D7B6b63C",
+        "active": "true",
+        "decimals": "8",
+        "priceFeed": "0xA38eE6B67F266FdAcAcf7555226C792c75104687"
+      }
+    },
+    {
+      "to": "0xba5502db2aC2cBff189965e991C07109B14eB3f5",
+      "value": "0",
+      "data": "0xad229db7000000000000000000000000b2000000000000000000000d8ce462e99ee7a47b00000000000000000000000000000000000000000000000000000000000000010000000000000000000000000000000000000000000000000000000000000008000000000000000000000000cf5fc199f6fd382c06268eb68205c134e533baf1",
+      "contractMethod": {
+        "inputs": [
+          { "internalType": "address", "name": "stock", "type": "address" },
+          { "internalType": "bool", "name": "active", "type": "bool" },
+          { "internalType": "uint8", "name": "decimals", "type": "uint8" },
+          { "internalType": "address", "name": "priceFeed", "type": "address" }
+        ],
+        "name": "setStockAsset",
+        "payable": false
+      },
+      "contractInputsValues": {
+        "stock": "0xB2000000000000000000000d8Ce462E99ee7A47B",
+        "active": "true",
+        "decimals": "8",
+        "priceFeed": "0xCF5fc199F6Fd382c06268Eb68205C134E533baF1"
+      }
+    },
+    {
+      "to": "0xba5502db2aC2cBff189965e991C07109B14eB3f5",
+      "value": "0",
+      "data": "0xad229db7000000000000000000000000b2000000000000000000007d16372840df4dabbe00000000000000000000000000000000000000000000000000000000000000010000000000000000000000000000000000000000000000000000000000000008000000000000000000000000e4a7ae370fbaed5b05f9ba1af56d2b5e10c8a0a5",
+      "contractMethod": {
+        "inputs": [
+          { "internalType": "address", "name": "stock", "type": "address" },
+          { "internalType": "bool", "name": "active", "type": "bool" },
+          { "internalType": "uint8", "name": "decimals", "type": "uint8" },
+          { "internalType": "address", "name": "priceFeed", "type": "address" }
+        ],
+        "name": "setStockAsset",
+        "payable": false
+      },
+      "contractInputsValues": {
+        "stock": "0xb2000000000000000000007d16372840dF4dAbbe",
+        "active": "true",
+        "decimals": "8",
+        "priceFeed": "0xe4A7ae370fbaed5B05F9bA1af56D2B5E10c8A0a5"
+      }
+    }
+  ]
+}

@@ -5,9 +5,14 @@ import {
   BASE_AERO_B20_USDC_TICK_SPACING,
   BASE_AERO_DAI_USDC_TICK_SPACING,
   BASE_AERO_GHO_USDC_TICK_SPACING,
+  BASE_AMDC_ADDRESS,
   BASE_DROMOS_SLIPSTREAM_SWAP_ROUTER,
   BASE_GOOGLC_ADDRESS,
   BASE_MSFTC_ADDRESS,
+  BASE_NFLXC_ADDRESS,
+  BASE_NOWC_ADDRESS,
+  BASE_ORCLC_ADDRESS,
+  BASE_PLTRC_ADDRESS,
   BASE_UNIV3_USDS_USDC_POOL_FEE,
   KNOWN_BASE_B20_STOCKS,
   encodeAeroDaiStockSwapData,
@@ -21,10 +26,21 @@ import { GHO_TOKEN_ADDRESSES } from '@/lib/contracts/GHOToken';
 import { DAI_TOKEN_ADDRESSES } from '@/lib/contracts/DAIToken';
 
 describe('stockFacet Base Mainnet constants & swapData encoders', () => {
-  it('lists all 13 unique live approved Base B20 stocks and the live Aero Slipstream adapter', () => {
-    expect(KNOWN_BASE_B20_STOCKS).toHaveLength(13);
+  it('lists all 18 unique Base B20 stocks and the live Aero Slipstream adapter', () => {
+    expect(KNOWN_BASE_B20_STOCKS).toHaveLength(18);
     const uniqueLower = new Set(KNOWN_BASE_B20_STOCKS.map((a) => a.toLowerCase()));
-    expect(uniqueLower.size).toBe(13);
+    expect(uniqueLower.size).toBe(18);
+
+    for (const addr of [
+      BASE_ORCLC_ADDRESS,
+      BASE_AMDC_ADDRESS,
+      BASE_PLTRC_ADDRESS,
+      BASE_NFLXC_ADDRESS,
+      BASE_NOWC_ADDRESS,
+    ]) {
+      expect(uniqueLower.has(addr.toLowerCase())).toBe(true);
+      expect(getAddress(addr)).toBe(addr);
+    }
 
     expect(getAddress(BASE_AERODROME_SLIPSTREAM_STOCK_SWAP_ADAPTER)).toBe(
       '0x864fd96DE2328171130F69f5818cD4a3cb7Db415'

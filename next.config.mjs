@@ -460,6 +460,7 @@ const nextConfig = {
       "'unsafe-inline'",
       "blob:",
       "https://challenges.cloudflare.com",
+      "https://js.stripe.com",
       "https://va.vercel-scripts.com",
       "https://vercel.live",
       // Chromecast Web Sender (CAF) for Creative TV living-room mode

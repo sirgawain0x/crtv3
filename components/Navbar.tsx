@@ -43,6 +43,7 @@ import { TokenBalance } from "./wallet/balance/TokenBalance";
 import { ZeroBalanceFundingNudge } from "./wallet/funding/ZeroBalanceFundingNudge";
 import { MeTokenBalances } from "./wallet/balance/MeTokenBalances";
 import { EarnSection } from "./wallet/earn/EarnSection";
+import { CardSection } from "./wallet/card/CardSection";
 import type { Chain as ViemChain } from "viem";
 import {
   AccountDropdown,
@@ -201,7 +202,7 @@ export default function Navbar() {
 
   const openAccountAction = useCallback(
     (
-      action: "buy" | "send" | "swap" | "session-keys",
+      action: "buy" | "send" | "swap" | "session-keys" | "card",
       options?: { recipientAddress?: string; token?: "ETH" | "USDC" | "DAI" | "USDS" | "GHO" },
     ) => {
       if (accountDropdownRef.current) {
@@ -218,7 +219,7 @@ export default function Navbar() {
     const handleOpenAccountAction = (event: Event) => {
       const detail = (
         event as CustomEvent<{
-          action?: "buy" | "send" | "swap" | "session-keys";
+          action?: "buy" | "send" | "swap" | "session-keys" | "card";
           options?: {
             recipientAddress?: string;
             token?: "ETH" | "USDC" | "DAI" | "USDS" | "GHO";
@@ -721,6 +722,20 @@ export default function Navbar() {
                       <EarnSection
                         isVisible={isMenuOpen}
                         onSuccess={() => setBalanceRefreshKey((k) => k + 1)}
+                        onTopUp={(embeddedAddress) =>
+                          openAccountAction("send", {
+                            recipientAddress: embeddedAddress,
+                            token: "USDC",
+                          })
+                        }
+                      />
+                    </div>
+
+                    {/* Card */}
+                    <div className="mt-4">
+                      <CardSection
+                        isVisible={isMenuOpen}
+                        onOpenCard={() => openAccountAction("card")}
                         onTopUp={(embeddedAddress) =>
                           openAccountAction("send", {
                             recipientAddress: embeddedAddress,
