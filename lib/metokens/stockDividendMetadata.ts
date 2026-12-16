@@ -20,21 +20,21 @@ export function normalizeStockTicker(symbol: string): string {
 
 /**
  * Curated set of normalized equity / ETF tickers known to pay regular dividends.
- * Includes all 5 Chainlink-supported Base B20 dividend stocks (NVDA, GOOGL, META, AAPL, MSFT)
+ * Includes all 6 Chainlink-verified Base B20 dividend stocks (NVDA, GOOGL, META, AAPL, MSFT, ORCL)
  * plus established dividend-paying stocks and distributing ETFs in the Coinbase catalog.
  */
 export const DIVIDEND_PAYING_TICKERS: ReadonlySet<string> = new Set([
-  // Base Mainnet Chainlink-verified dividend payers (all 5 with active UniV3 USDC pools)
+  // Base Mainnet Chainlink-verified dividend payers (6)
   'NVDA',
   'GOOGL',
   'GOOG',
   'META',
   'AAPL',
   'MSFT',
+  'ORCL',
   // Additional dividend-paying Tech & Semiconductors
   'AVGO',
   'MU',
-  'ORCL',
   'CRM',
   'CSCO',
   'IBM',
@@ -92,10 +92,10 @@ export const DIVIDEND_PAYING_TICKERS: ReadonlySet<string> = new Set([
 
 /**
  * Curated set of normalized tickers verified as non-dividend, private, or dividend-suspended.
- * Includes all 9 Base Mainnet Chainlink-verified non-dividend B20 tickers.
+ * Includes all Base Mainnet Chainlink-verified non-dividend B20 tickers.
  */
 export const NON_DIVIDEND_TICKERS: ReadonlySet<string> = new Set([
-  // Base Mainnet Chainlink-verified non-dividend / private / suspended (9)
+  // Base Mainnet Chainlink-verified non-dividend / private / suspended (13)
   'ANT',
   'AMZN',
   'SPCX',
@@ -105,10 +105,11 @@ export const NON_DIVIDEND_TICKERS: ReadonlySet<string> = new Set([
   'MSTR',
   'INTC', // dividend suspended
   'COIN',
-  // Other known non-dividend stocks / commodity trusts
-  'NFLX',
-  'PLTR',
   'AMD',
+  'PLTR',
+  'NFLX',
+  'NOW',
+  // Other known non-dividend stocks / commodity trusts
   'ARM',
   'SNOW',
   'UBER',
