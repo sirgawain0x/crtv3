@@ -1,9 +1,10 @@
 /**
  * Unlock Protocol Paywall Configuration
- * Based on: https://app.unlock-protocol.com/checkout?id=fce0c0fb-2c39-4912-807f-e5f64a9276e0
+ * Self-hosted checkout and lock addresses (Base sovereign deployment).
  */
 
 import { isMembershipCheckoutEnabled } from "@/lib/access/membership-checkout";
+import { LOCK_ADDRESSES } from "@/lib/sdk/unlock/config";
 
 const UNLOCK_PAYWALL_CHECKOUT_ID = "fce0c0fb-2c39-4912-807f-e5f64a9276e0";
 const UNLOCK_PAYWALL_BASE_URL = "https://app.unlock-protocol.com/checkout";
@@ -80,9 +81,9 @@ export function getUnlockPaywallCheckoutUrl(
  */
 export function getDefaultPaywallConfig(): UnlockPaywallConfig {
     return {
-        icon: "https://storage.unlock-protocol.com/b1ff133a-2cfc-4f9c-a305-29d878ba4b86",
+        icon: "https://tv.creativeplatform.xyz/images/Creative_TV_Logo.png",
         locks: {
-            "0x13b818daf7016b302383737ba60c3a39fef231cf": {
+            [LOCK_ADDRESSES.BASE_CREATIVE_PASS_2]: {
                 name: "",
                 order: 1,
                 network: 8453,
@@ -91,7 +92,7 @@ export function getDefaultPaywallConfig(): UnlockPaywallConfig {
                 emailRequired: true,
                 maxRecipients: null,
             },
-            "0x9c3744c96200a52d05a630d4aec0db707d7509be": {
+            [LOCK_ADDRESSES.BASE_CREATIVE_PASS_3]: {
                 name: "",
                 order: 3,
                 network: 8453,
@@ -100,7 +101,7 @@ export function getDefaultPaywallConfig(): UnlockPaywallConfig {
                 emailRequired: true,
                 maxRecipients: null,
             },
-            "0xf7c4cd399395d80f9d61fde833849106775269c6": {
+            [LOCK_ADDRESSES.BASE_CREATIVE_PASS]: {
                 name: "",
                 order: 0,
                 network: 8453,

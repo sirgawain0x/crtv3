@@ -3,14 +3,15 @@ import { createPublicClient, createWalletClient, custom, http } from "viem";
 import type { Account } from "@/lib/types/account";
 import { baseMainnet } from "@/lib/utils/chains/base";
 import { formatAddress, stack } from "@/lib/sdk/stack/stackClient";
-import Unlock from "@/lib/contracts/Unlock.json";
+import PublicLockV15Json from "@unlock-protocol/contracts/dist/abis/PublicLock/PublicLockV15.json";
+import { LOCK_ADDRESSES } from "@/lib/sdk/unlock/config";
 import { toast } from "sonner";
 import type { ProfileState } from "../../lib/types/profile";
 import { logger } from '@/lib/utils/logger';
 import { getAlchemyApiKey } from "@/lib/web3/alchemy-key";
 
 
-const contractAddress = "0xf7c4cd399395d80f9d61fde833849106775269c6";
+const contractAddress = LOCK_ADDRESSES.BASE_CREATIVE_PASS;
 
 type ProfileAction =
   | { type: "SET_LOADING"; payload: boolean }
@@ -80,7 +81,7 @@ export function useProfile(account: Account | null) {
       try {
         const hasKey = await publicClient.readContract({
           address: contractAddress,
-          abi: Unlock.abi,
+          abi: PublicLockV15Json.abi,
           functionName: "getHasValidKey",
           args: [account.address],
         });
@@ -118,7 +119,7 @@ export function useProfile(account: Account | null) {
       try {
         const ownedTokenIds = (await publicClient.readContract({
           address: contractAddress,
-          abi: Unlock.abi,
+          abi: PublicLockV15Json.abi,
           functionName: "balanceOf",
           args: [account.address],
         })) as bigint;
@@ -127,7 +128,7 @@ export function useProfile(account: Account | null) {
         for (let i = 0n; i < ownedTokenIds; i++) {
           const tokenId = (await publicClient.readContract({
             address: contractAddress,
-            abi: Unlock.abi,
+            abi: PublicLockV15Json.abi,
             functionName: "tokenOfOwnerByIndex",
             args: [account.address, i],
           })) as bigint;
@@ -139,7 +140,7 @@ export function useProfile(account: Account | null) {
         if (tokenIds.length > 0) {
           const metadata = await publicClient.readContract({
             address: contractAddress,
-            abi: Unlock.abi,
+            abi: PublicLockV15Json.abi,
             functionName: "tokenURI",
             args: [tokenIds[0]],
           });

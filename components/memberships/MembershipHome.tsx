@@ -7,7 +7,7 @@ import { MembershipButton } from "./MembershipButton";
 import { MembershipCard } from "./MembershipCard";
 import { MembershipIcon } from "./MembershipIcon";
 import { MembershipFeaturesModal } from "./MembershipFeaturesModal";
-import unlockAbiJson from "@/lib/abis/Unlock.json";
+import PublicLockV15Json from "@unlock-protocol/contracts/dist/abis/PublicLock/PublicLockV15.json";
 import { toast } from "sonner";
 import { getUsdcTokenContract, USDC_TOKEN_DECIMALS } from "@/lib/contracts/USDCToken";
 import { appendBuilderCode } from "@/lib/utils/builder-code";
@@ -18,6 +18,7 @@ import {
   type MembershipTierConfig,
 } from "@/lib/access/membership-tiers";
 import { isMembershipCheckoutEnabled } from "@/lib/access/membership-checkout";
+import { isCompromisedLegacyLock } from "@/lib/sdk/unlock/config";
 import { MembershipCheckoutPausedNotice } from "./MembershipCheckoutPausedNotice";
 
 type HomeProps = {
@@ -121,6 +122,11 @@ export function MembershipHome({
       return;
     }
 
+    if (isCompromisedLegacyLock(tier.address)) {
+      toast.error("This membership lock is retired and cannot accept purchases.");
+      return;
+    }
+
     if (!address) {
       toast.error("Please connect your wallet first");
       return;
@@ -138,6 +144,11 @@ export function MembershipHome({
 
   const executePurchase = () => {
     if (!checkoutEnabled || !selectedTier || !address) return;
+
+    if (isCompromisedLegacyLock(selectedTier.address)) {
+      toast.error("This membership lock is retired and cannot accept purchases.");
+      return;
+    }
 
     if (!client) {
       toast.error("Wallet not ready. Please try again in a moment.");
@@ -166,7 +177,7 @@ export function MembershipHome({
     });
 
     const purchaseData = encodeFunctionData({
-      abi: unlockAbiJson.abi as Abi,
+      abi: PublicLockV15Json.abi as Abi,
       functionName: "purchase",
       args: [
         [parseUnits(selectedTier.price, selectedTier.decimals)],

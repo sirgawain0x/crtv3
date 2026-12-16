@@ -40,7 +40,12 @@ export function proxy(req: NextRequest) {
     }
 
     const paidApi = isCostProtectedRoute(pathname, req.method);
-    if (origin && !allowedOrigins.includes(origin) && !paidApi) {
+    const isPublicMetadataRead =
+      pathname.startsWith("/api/membership/metadata") &&
+      (req.method === "GET" || req.method === "OPTIONS");
+    const allowWildcardCors = paidApi || isPublicMetadataRead;
+
+    if (origin && !allowedOrigins.includes(origin) && !allowWildcardCors) {
       return new NextResponse(null, {
         status: 400,
         statusText: "Bad Request",
@@ -49,8 +54,8 @@ export function proxy(req: NextRequest) {
     }
 
     const res = NextResponse.next();
-    if (!paidApi) res.headers.set("Access-Control-Allow-Credentials", "true");
-    res.headers.set("Access-Control-Allow-Origin", paidApi ? "*" : origin || "*");
+    if (!allowWildcardCors) res.headers.set("Access-Control-Allow-Credentials", "true");
+    res.headers.set("Access-Control-Allow-Origin", allowWildcardCors ? "*" : origin || "*");
     res.headers.set(
       "Access-Control-Allow-Methods",
       "GET,DELETE,PATCH,POST,PUT,OPTIONS"

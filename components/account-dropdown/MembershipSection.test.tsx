@@ -44,13 +44,14 @@ afterEach(async () => {
   container.remove();
 });
 
-describe("MembershipSection purchase CTA when checkout is paused", () => {
-  it("does not render Buy Membership", async () => {
+describe("MembershipSection purchase CTA when checkout is enabled", () => {
+  it("renders the Buy Membership link", async () => {
     await act(async () => {
       root.render(<MembershipSection />);
     });
 
-    expect(container.querySelector('[data-testid="buy-membership-paused"]')).not.toBeNull();
-    expect(container.textContent).not.toMatch(/Buy Membership/i);
+    expect(container.querySelector('[data-testid="buy-membership-paused"]')).toBeNull();
+    expect(container.textContent).toMatch(/Buy Membership/i);
+    expect(container.querySelector("a")).not.toBeNull();
   });
 });

@@ -1,6 +1,6 @@
 // services/unlock.ts
 import { Web3Service } from "@unlock-protocol/unlock-js";
-import PublicLockV14Json from "@unlock-protocol/contracts/dist/abis/PublicLock/PublicLockV14.json";
+import PublicLockV15Json from "@unlock-protocol/contracts/dist/abis/PublicLock/PublicLockV15.json";
 import {
   type PublicClient,
   createPublicClient,
@@ -13,6 +13,19 @@ import { parseIpfsUriWithFallback } from "@/lib/utils/image-gateway";
 import { serverLogger } from "@/lib/utils/logger";
 
 import { getBaseRpcUrl } from "@/lib/chain/base-rpc";
+import {
+  BASE_UNLOCK_FACTORY_ADDRESS,
+  LOCK_ADDRESSES,
+  type LockAddress,
+  type LockAddressValue,
+} from "@/lib/sdk/unlock/config";
+
+export {
+  BASE_UNLOCK_FACTORY_ADDRESS,
+  LOCK_ADDRESSES,
+  type LockAddress,
+  type LockAddressValue,
+};
 
 const baseRpcUrl = getBaseRpcUrl();
 
@@ -21,8 +34,8 @@ const accountKitClient = createPublicClient({
   transport: http(baseRpcUrl),
 });
 
-// Use the official PublicLockV14 ABI from Unlock Protocol
-const lockAbi = PublicLockV14Json.abi;
+// Use the official PublicLockV15 ABI from Unlock Protocol
+const lockAbi = PublicLockV15Json.abi;
 
 // Create a Viem-based provider for Web3Service
 const provider = {
@@ -37,40 +50,23 @@ const provider = {
   },
 };
 
-// Initialize Web3Service with Base chain configuration
+// Initialize Web3Service with sovereign Base chain configuration
 const networks = {
   [base.id]: {
     provider,
     id: base.id,
     name: base.name,
-    unlockAddress: "0xc0b4159e91e1f9f8adf1d3a9dd1d672c9d0c3f5f",
-    publicLockLatestVersion: 14,
+    ...(BASE_UNLOCK_FACTORY_ADDRESS
+      ? { unlockAddress: BASE_UNLOCK_FACTORY_ADDRESS }
+      : {}),
+    publicLockLatestVersion: 15,
   },
-  1: {
-    unlockAddress: "0x3d5409cce1d45233de1d4ebdee74b8e004abdd13", // Mainnet
-    provider: "https://rpc.unlock-protocol.com/1",
-  },
-  5: {
-    unlockAddress: "0x627118a4fB747016911e5cDA82e2E77C531e8206", // Goerli
-    provider: "https://rpc.unlock-protocol.com/5",
-  },
-  // Add other networks as needed
 };
 
 const web3Service = new Web3Service(networks);
 
-// Lock addresses configuration
-export const LOCK_ADDRESSES = {
-  BASE_CREATIVE_PASS: "0xf7c4cd399395d80f9d61fde833849106775269c6",
-  BASE_CREATIVE_PASS_2: "0x13b818daf7016b302383737ba60c3a39fef231cf",
-  BASE_CREATIVE_PASS_3: "0x9c3744c96200a52d05a630d4aec0db707d7509be",
-} as const;
-
 // Maximum number of NFTs per tier/lock that can be held in any wallet
 export const MAX_NFTS_PER_TIER = 4;
-
-export type LockAddress = keyof typeof LOCK_ADDRESSES;
-export type LockAddressValue = (typeof LOCK_ADDRESSES)[LockAddress];
 
 export interface LockMetadata {
   name: string;

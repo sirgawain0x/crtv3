@@ -27,3 +27,23 @@ declare module "@unlock-protocol/contracts/dist/abis/PublicLock/PublicLockV14.js
   };
   export default value;
 }
+
+declare module "@unlock-protocol/contracts/dist/abis/PublicLock/PublicLockV15.json" {
+  interface PublicLockV15Functions {
+    getHasValidKey(owner: `0x${string}`): Promise<boolean>;
+    balanceOf(owner: `0x${string}`): Promise<bigint>;
+    tokenURI(tokenId: bigint): Promise<string>;
+  }
+
+  interface PublicLockV15Contract {
+    read: PublicLockV15Functions;
+  }
+
+  const value: {
+    abi: any[];
+    bytecode: string;
+    deployedBytecode: string;
+    contract: PublicLockV15Contract;
+  };
+  export default value;
+}
