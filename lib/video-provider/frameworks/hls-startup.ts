@@ -73,9 +73,15 @@ export function buildWeakSignalHlsConfig(
   };
 }
 
-export function buildFrameworksHlsConfig(downlinkMbps?: number | null) {
+export function buildFrameworksHlsConfig(
+  downlinkMbps?: number | null,
+  opts?: { isVod?: boolean },
+) {
   return {
     ...buildWeakSignalHlsConfig(downlinkMbps),
+    startFragPrefetch: true,
+    backBufferLength: 30,
+    ...(opts?.isVod ? { lowLatencyMode: false } : {}),
     manifestLoadPolicy: {
       default: {
         maxTimeToFirstByteMs: 15_000,
@@ -173,6 +179,12 @@ export function installFrameworksHlsConfig(managerClass: unknown): boolean {
   record.initializePlayer = function (this: unknown, ...args: unknown[]) {
     let nextArgs = args;
     try {
+      const streamInfo = args[1];
+      const isVod = Boolean(
+        streamInfo &&
+          typeof streamInfo === "object" &&
+          (streamInfo as { type?: unknown }).type === "vod",
+      );
       const candidate = args[2];
       if (candidate && typeof candidate === "object" && !Array.isArray(candidate)) {
         const playerOptions = candidate as Record<string, unknown>;
@@ -186,7 +198,7 @@ export function installFrameworksHlsConfig(managerClass: unknown): boolean {
         nextArgs[2] = {
           ...playerOptions,
           hlsConfig: {
-            ...buildFrameworksHlsConfig(readDownlinkMbps()),
+            ...buildFrameworksHlsConfig(readDownlinkMbps(), { isVod }),
             ...existingHlsConfig,
           },
         };

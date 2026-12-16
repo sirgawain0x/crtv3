@@ -21,4 +21,39 @@ describe('Story RPC cost boundary', () => {
     expect((await POST(rpc({ method: 'eth_call', params: ['a'.repeat(65_536)] }))).status).toBe(413);
     expect(fetch).not.toHaveBeenCalled();
   });
+  it('falls back to public Story mainnet RPC when configured Alchemy URL returns 401', async () => {
+    const prevNetwork = process.env.NEXT_PUBLIC_STORY_NETWORK;
+    const prevRpcUrl = process.env.STORY_RPC_URL;
+    process.env.NEXT_PUBLIC_STORY_NETWORK = 'mainnet';
+    process.env.STORY_RPC_URL = 'https://story-mainnet.g.alchemy.com/v2/stale-key';
+
+    const fetchMock = vi.mocked(fetch);
+    fetchMock
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ jsonrpc: '2.0', id: 1, error: { code: -32600, message: 'Must be authenticated!' } }), {
+          status: 401,
+          headers: { 'Content-Type': 'application/json' },
+        }),
+      )
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ jsonrpc: '2.0', id: 1, result: '0x5ea' }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        }),
+      );
+
+    try {
+      const res = await POST(rpc({ method: 'eth_chainId', params: [] }));
+      expect(res.status).toBe(200);
+      expect(await res.json()).toEqual({ jsonrpc: '2.0', id: 1, result: '0x5ea' });
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+      expect(fetchMock.mock.calls[0]?.[0]).toBe('https://story-mainnet.g.alchemy.com/v2/stale-key');
+      expect(fetchMock.mock.calls[1]?.[0]).toBe('https://mainnet.storyrpc.io');
+    } finally {
+      if (prevNetwork === undefined) delete process.env.NEXT_PUBLIC_STORY_NETWORK;
+      else process.env.NEXT_PUBLIC_STORY_NETWORK = prevNetwork;
+      if (prevRpcUrl === undefined) delete process.env.STORY_RPC_URL;
+      else process.env.STORY_RPC_URL = prevRpcUrl;
+    }
+  });
 });

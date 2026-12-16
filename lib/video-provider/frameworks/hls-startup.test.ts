@@ -70,6 +70,18 @@ describe("weak-signal HLS startup", () => {
     expect(WEAK_SIGNAL_MESSAGE).not.toMatch(/HLS|manifest|fragment|ABR/i);
   });
 
+  it("enables startFragPrefetch, backBufferLength, and disables lowLatencyMode for VOD", () => {
+    const vodConfig = buildFrameworksHlsConfig(null, { isVod: true });
+    expect(vodConfig.startFragPrefetch).toBe(true);
+    expect(vodConfig.backBufferLength).toBe(30);
+    expect(vodConfig.lowLatencyMode).toBe(false);
+
+    const liveConfig = buildFrameworksHlsConfig(null, { isVod: false });
+    expect(liveConfig.startFragPrefetch).toBe(true);
+    expect(liveConfig.backBufferLength).toBe(30);
+    expect("lowLatencyMode" in liveConfig).toBe(false);
+  });
+
   it("injects weak-signal hlsConfig through PlayerManager.prototype.initializePlayer", () => {
     vi.stubGlobal("window", {});
     const original = vi.fn();
@@ -88,7 +100,7 @@ describe("weak-signal HLS startup", () => {
         m: unknown,
       ) => void;
     };
-    mgr.initializePlayer("container", "streamInfo", { autoplay: true }, "managerOpts");
+    mgr.initializePlayer("container", { type: "vod" }, { autoplay: true }, "managerOpts");
 
     expect(original).toHaveBeenCalledTimes(1);
     const passedOpts = original.mock.calls[0][2] as {
@@ -98,8 +110,18 @@ describe("weak-signal HLS startup", () => {
     expect(passedOpts.autoplay).toBe(true);
     expect(passedOpts.hlsConfig.manifestLoadingTimeOut).toBe(45_000);
     expect(passedOpts.hlsConfig.startLevel).toBe(0);
+    expect(passedOpts.hlsConfig.startFragPrefetch).toBe(true);
+    expect(passedOpts.hlsConfig.backBufferLength).toBe(30);
+    expect(passedOpts.hlsConfig.lowLatencyMode).toBe(false);
     expect(passedOpts.hlsConfig.manifestLoadPolicy).toBeDefined();
     expect(buildFrameworksHlsConfig().fragLoadPolicy).toBeDefined();
+
+    // Live streams omit lowLatencyMode override so live-edge behavior stays intact.
+    mgr.initializePlayer("container", { type: "live" }, { autoplay: true }, "managerOpts");
+    const liveOpts = original.mock.calls[1][2] as {
+      hlsConfig: Record<string, unknown>;
+    };
+    expect("lowLatencyMode" in liveOpts.hlsConfig).toBe(false);
 
     // Caller-supplied hlsConfig keys win over injected defaults.
     mgr.initializePlayer(
@@ -108,7 +130,7 @@ describe("weak-signal HLS startup", () => {
       { autoplay: false, hlsConfig: { startLevel: 2 } },
       "managerOpts",
     );
-    const overriddenOpts = original.mock.calls[1][2] as {
+    const overriddenOpts = original.mock.calls[2][2] as {
       autoplay: boolean;
       hlsConfig: Record<string, unknown>;
     };

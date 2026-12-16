@@ -539,4 +539,29 @@ describe('CreativeFrameworksPlayer POC wrapper', () => {
     });
     expect(container.querySelector('[role="status"][aria-label="Loading video"]')).toBeNull();
   });
+
+  it('unmutes the video element on center Play click when muted is false', async () => {
+    await act(async () => {
+      root.render(
+        <CreativeFrameworksPlayer
+          contentId="soORC6JjEknpRMw1"
+          viewerJwt="es256.viewer.jwt"
+        />,
+      );
+    });
+
+    const video = container.querySelector('[data-testid="mock-fw-video"]') as HTMLVideoElement;
+    video.muted = true;
+    video.volume = 0;
+
+    const playBtn = container.querySelector('button[aria-label="Play video"]') as HTMLButtonElement;
+    await act(async () => {
+      playBtn.click();
+    });
+
+    expect(video.muted).toBe(false);
+    expect(video.volume).toBeGreaterThan(0);
+    expect(mocks.setMutedFn).toHaveBeenCalledWith(false);
+    expect(mocks.playFn).toHaveBeenCalledTimes(1);
+  });
 });

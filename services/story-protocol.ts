@@ -27,8 +27,23 @@ import type {
   StoryIPAssetStatus,
 } from "@/lib/types/story-protocol";
 import type { Address } from "viem";
+import { privateKeyToAccount } from "viem/accounts";
 import { verifyWalletAuthArgs, type WalletAuthArgs } from "@/lib/auth/require-wallet";
 import { createServiceClient } from "@/lib/sdk/supabase/service";
+
+/** Create a Story Protocol client backed by the server funding wallet for signing transactions. */
+function createServerSigningStoryClient() {
+  const rawKey = process.env.STORY_PROTOCOL_PRIVATE_KEY?.trim().replace(/^["']|["']$/g, "");
+  if (!rawKey) {
+    throw new Error("Story Protocol signing is not configured (STORY_PROTOCOL_PRIVATE_KEY missing).");
+  }
+  const privateKey = (rawKey.startsWith("0x") ? rawKey : `0x${rawKey}`) as `0x${string}`;
+  const signerAddress = privateKeyToAccount(privateKey).address;
+  return {
+    storyClient: createStoryClient(signerAddress, privateKey),
+    signerAddress,
+  };
+}
 
 /** Build canonical source video URL for IP/license metadata (links back to app video). */
 function getStorySourceVideoUrl(videoAsset: { asset_id: string }): string {
@@ -83,7 +98,7 @@ export async function registerVideoAsIPAsset(
     }
 
     videoAsset = await loadOwnedStoryVideo(videoAsset.id, creatorAddress, auth);
-    const storyClient = createStoryClient(creatorAddress);
+    const { storyClient } = createServerSigningStoryClient();
 
     let nftContract: Address;
     let tokenId: string;
@@ -254,7 +269,7 @@ export async function attachLicenseTermsToIP(
   licenseTerms: StoryLicenseTerms
 ): Promise<{ success: boolean; termsId?: string; error?: string }> {
   try {
-    const storyClient = createStoryClient(creatorAddress);
+    const { storyClient } = createServerSigningStoryClient();
     const result = await attachLicenseTerms(storyClient, ipId, licenseTerms);
 
     return {
@@ -325,8 +340,8 @@ export async function mintAndRegisterVideoIP(
       }
     }
 
-    // Create Story Protocol client
-    const storyClient = createStoryClient(creatorAddress);
+    // Create Story Protocol client with server funding wallet for signing
+    const { storyClient, signerAddress } = createServerSigningStoryClient();
 
     // Step 1: Get or create creator's collection
     const defaultCollectionName = collectionName || `${creatorAddress.slice(0, 6)}'s Videos`;
@@ -338,7 +353,8 @@ export async function mintAndRegisterVideoIP(
         storyClient,
         creatorAddress,
         defaultCollectionName,
-        defaultCollectionSymbol
+        defaultCollectionSymbol,
+        { collectionOwner: signerAddress }
       );
     } catch (collectionError) {
       console.error("Failed to get or create collection:", collectionError);
