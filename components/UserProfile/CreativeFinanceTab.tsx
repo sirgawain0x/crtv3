@@ -17,6 +17,7 @@ import { Dialog, DialogContent, DialogTrigger, DialogTitle } from '@/components/
 import { logger } from '@/lib/utils/logger';
 import { appendBuilderCode } from "@/lib/utils/builder-code";
 import { getErc20Balance } from '@/lib/viem';
+import { PrivyCardPanel } from '@/components/wallet/card/PrivyCardPanel';
 
 
 export function CreativeFinanceTab() {
@@ -132,6 +133,22 @@ export function CreativeFinanceTab() {
 
     return (
         <div className="space-y-6">
+            <PrivyCardPanel
+                variant="page"
+                onTopUp={(embeddedAddress) =>
+                    window.dispatchEvent(
+                        new CustomEvent("crtv:open-account-action", {
+                            detail: {
+                                action: "send",
+                                options: {
+                                    recipientAddress: embeddedAddress,
+                                    token: "USDC",
+                                },
+                            },
+                        }),
+                    )
+                }
+            />
             <Card>
                 <CardHeader>
                     <CardTitle className="text-2xl flex items-center gap-2">
