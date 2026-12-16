@@ -7,7 +7,7 @@
  */
 
 import { StoryClient, StoryConfig } from "@story-protocol/core-sdk";
-import { http, createPublicClient, createWalletClient } from "viem";
+import { fallback, http, createPublicClient, createWalletClient } from "viem";
 import { story } from "viem/chains";
 import { base } from "@account-kit/infra";
 import { privateKeyToAccount } from "viem/accounts";
@@ -45,7 +45,7 @@ export function createStoryClient(
   // Otherwise, use standard HTTP transport (server-side)
   const baseHttpTransport: any = rpcUrl.startsWith('/api/')
     ? createProxyTransport(rpcUrl)
-    : http(rpcUrl);
+    : createServerStoryHttpTransport(rpcUrl, network);
   
   // If privateKey is provided, wrap the transport to intercept eth_sendTransaction
   // and convert it to eth_sendRawTransaction with local signing
@@ -291,6 +291,29 @@ function isServerSide(): boolean {
   return typeof window === 'undefined';
 }
 
+function cleanEnv(value?: string): string | undefined {
+  return value?.trim().replace(/^["']|["']$/g, "") || undefined;
+}
+
+/**
+ * Official public RPC endpoint for Story Protocol.
+ */
+export function getStoryPublicRpcUrl(
+  network = process.env.NEXT_PUBLIC_STORY_NETWORK || "testnet"
+): string {
+  return network === "mainnet"
+    ? "https://mainnet.storyrpc.io"
+    : "https://aeneid.storyrpc.io";
+}
+
+function createServerStoryHttpTransport(rpcUrl: string, network: string) {
+  const publicUrl = getStoryPublicRpcUrl(network);
+  if (rpcUrl !== publicUrl) {
+    return fallback([http(rpcUrl), http(publicUrl)]);
+  }
+  return http(rpcUrl);
+}
+
 /**
  * Get the Story Protocol RPC URL for server-side operations
  * Uses server-only environment variables to keep API keys secure
@@ -302,12 +325,13 @@ export function getStoryRpcUrl(): string {
   // This keeps API keys secure and not exposed to the client
   if (isServerSide()) {
     // Check for server-only custom RPC URL first
-    if (process.env.STORY_RPC_URL) {
-      return process.env.STORY_RPC_URL;
+    const customRpcUrl = cleanEnv(process.env.STORY_RPC_URL);
+    if (customRpcUrl) {
+      return customRpcUrl;
     }
     
     // Use server-only Alchemy API key
-    const serverAlchemyKey = process.env.STORY_ALCHEMY_API_KEY;
+    const serverAlchemyKey = cleanEnv(process.env.STORY_ALCHEMY_API_KEY);
     if (serverAlchemyKey) {
       return network === "mainnet"
         ? `https://story-mainnet.g.alchemy.com/v2/${serverAlchemyKey}`
@@ -323,15 +347,12 @@ export function getStoryRpcUrl(): string {
     return "/api/story/rpc-proxy";
   }
   
-  // Server-side fallback: Try public endpoints
-  // Note: rpc.story.foundation may not be available - Alchemy RPC is preferred
+  // Server-side fallback: Official public Story RPC endpoints
   if (isServerSide()) {
-    serverLogger.warn("⚠️ No STORY_ALCHEMY_API_KEY or STORY_RPC_URL configured. Using public RPC endpoints (may not be available).");
+    serverLogger.warn("⚠️ No STORY_ALCHEMY_API_KEY or STORY_RPC_URL configured. Using public Story RPC endpoint.");
   }
   
-  return network === "mainnet" 
-    ? "https://rpc.story.foundation" 
-    : "https://rpc.aeneid.story.foundation";
+  return getStoryPublicRpcUrl(network);
 }
 
 /**
@@ -418,9 +439,9 @@ export function createBasePublicClient() {
 /** Client-side timeout for Story RPC (e.g. when using /api/story/rpc-proxy) to avoid ChunkLoadError/timeouts. */
 const STORY_RPC_CLIENT_TIMEOUT_MS = 20_000;
 
-function createStoryRpcTransport(rpcUrl: string) {
+function createStoryRpcTransport(rpcUrl: string, network: string) {
   const isProxy = rpcUrl.startsWith("/") || rpcUrl.includes("rpc-proxy");
-  if (!isProxy) return http(rpcUrl);
+  if (!isProxy) return createServerStoryHttpTransport(rpcUrl, network);
   const fetchWithTimeout: typeof fetch = (input, init) => {
     const controller = new AbortController();
     const t = setTimeout(() => controller.abort(), STORY_RPC_CLIENT_TIMEOUT_MS);
@@ -436,7 +457,7 @@ function createStoryRpcTransport(rpcUrl: string) {
 export function createStoryPublicClient() {
   const rpcUrl = getStoryRpcUrl();
   const network = process.env.NEXT_PUBLIC_STORY_NETWORK || "testnet";
-  const transport = createStoryRpcTransport(rpcUrl);
+  const transport = createStoryRpcTransport(rpcUrl, network);
 
   // Use viem's story chain for mainnet if available, otherwise define custom chain
   // Story testnet (Aeneid): Chain ID 1315

@@ -12,8 +12,8 @@ const storyRpcUrl = (network: "mainnet" | "testnet") => {
       : `https://story-testnet.g.alchemy.com/v2/${key}`;
   }
   return network === "mainnet"
-    ? "https://rpc.story.foundation"
-    : "https://rpc.aeneid.story.foundation";
+    ? "https://mainnet.storyrpc.io"
+    : "https://aeneid.storyrpc.io";
 };
 
 /** Story Protocol testnet (Aeneid), chain ID 1315 */

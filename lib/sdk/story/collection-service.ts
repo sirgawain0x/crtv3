@@ -56,15 +56,17 @@ export async function getOrCreateCreatorCollection(
   client: StoryClient,
   creatorAddress: Address,
   collectionName: string,
-  collectionSymbol: string
+  collectionSymbol: string,
+  options?: { collectionOwner?: Address },
 ): Promise<Address> {
   const supabase = createServiceClient();
+  const collectionOwner = options?.collectionOwner ?? creatorAddress;
 
   // First, check if creator already has a collection in the database
   const { data: existingCollection } = await supabase
     .from("creator_collections")
     .select("collection_address")
-    .eq("creator_id", creatorAddress)
+    .ilike("creator_id", creatorAddress)
     .single();
 
   if (existingCollection?.collection_address) {
@@ -153,7 +155,7 @@ export async function getOrCreateCreatorCollection(
       const result = await createCollection(client, {
         name: collectionName,
         symbol: collectionSymbol,
-        owner: creatorAddress, // CRITICAL: Creator owns the collection
+        owner: collectionOwner,
         mintFeeRecipient: creatorAddress, // Creator receives mint fees
       });
       collectionAddress = result.collectionAddress;
@@ -161,7 +163,8 @@ export async function getOrCreateCreatorCollection(
   } else {
     // Factory not configured, use SPG
     serverLogger.debug(`Creating new collection via SPG for creator ${creatorAddress}...`, {
-      owner: creatorAddress, // Creator owns from day one
+      owner: collectionOwner,
+      mintFeeRecipient: creatorAddress,
       signer: (client as any).config?.account, // Platform signs (pays gas)
     });
     
@@ -169,7 +172,7 @@ export async function getOrCreateCreatorCollection(
       const result = await createCollection(client, {
         name: collectionName,
         symbol: collectionSymbol,
-        owner: creatorAddress, // CRITICAL: Creator owns the collection
+        owner: collectionOwner,
         mintFeeRecipient: creatorAddress, // Creator receives mint fees
       });
 

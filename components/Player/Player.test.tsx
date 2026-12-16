@@ -141,4 +141,32 @@ describe('Player one-tap autoplay', () => {
     expect(mocks.volumeIndicatorMatchers).toContain(false);
     expect(container.textContent).toContain('Tap to unmute');
   });
+
+  it('starts unmuted without autoplay when autoPlay={false} and configures VOD HLS buffering', async () => {
+    await act(async () => {
+      root.render(
+        <Player
+          src={[{ src: 'https://example.com/video.m3u8' }] as any}
+          title="Stage 2 preview"
+          autoPlay={false}
+          lowLatency={false}
+        />,
+      );
+    });
+
+    expect(mocks.rootProps.at(-1)).toMatchObject({
+      autoPlay: false,
+      volume: 1,
+      lowLatency: false,
+    });
+    expect(mocks.videoProps.at(-1)).toMatchObject({
+      muted: false,
+      playsInline: true,
+      hlsConfig: expect.objectContaining({
+        startFragPrefetch: true,
+        lowLatencyMode: false,
+      }),
+    });
+    expect(mocks.playFn).not.toHaveBeenCalled();
+  });
 });

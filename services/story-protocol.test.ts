@@ -1,4 +1,5 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { privateKeyToAccount } from "viem/accounts";
 import { mintAndRegisterVideoIP, registerVideoAsIPAsset } from "./story-protocol";
 import type { VideoAsset } from "@/lib/types/video-asset";
 
@@ -30,6 +31,9 @@ vi.mock("@/lib/sdk/supabase/service", () => ({
 }));
 
 const creator = "0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+const testPrivateKey = "0x0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+const fundingAddress = privateKeyToAccount(testPrivateKey).address;
+const originalStoryPrivateKey = process.env.STORY_PROTOCOL_PRIVATE_KEY;
 const auth = { address: creator, timestamp: 1, signature: "0xproof" } as const;
 const clientVideo = { id: 7 } as VideoAsset;
 const row = {
@@ -40,6 +44,7 @@ const metadata = { ipMetadataURI: "ipfs://metadata", ipMetadataHash: "0xdata" };
 
 beforeEach(() => {
   vi.resetAllMocks();
+  process.env.STORY_PROTOCOL_PRIVATE_KEY = testPrivateKey;
   mocks.verify.mockResolvedValue({ address: creator });
   mocks.getRow.mockResolvedValue({ data: row });
   mocks.buildMetadata.mockResolvedValue(metadata);
@@ -49,10 +54,26 @@ beforeEach(() => {
   mocks.updateRow.mockResolvedValue({ error: null });
 });
 
+afterEach(() => {
+  if (originalStoryPrivateKey === undefined) {
+    delete process.env.STORY_PROTOCOL_PRIVATE_KEY;
+  } else {
+    process.env.STORY_PROTOCOL_PRIVATE_KEY = originalStoryPrivateKey;
+  }
+});
+
 describe("Story Protocol metadata for video uploads", () => {
   it("creates and persists Story metadata when FrameWorks has no metadata URI", async () => {
     const result = await mintAndRegisterVideoIP(clientVideo, creator, undefined, undefined, undefined, undefined, auth);
     expect(result.success).toBe(true);
+    expect(mocks.createClient).toHaveBeenCalledWith(fundingAddress, testPrivateKey);
+    expect(mocks.getCollection).toHaveBeenCalledWith(
+      undefined,
+      creator,
+      expect.any(String),
+      "CRTV",
+      { collectionOwner: fundingAddress },
+    );
     expect(mocks.buildMetadata).toHaveBeenCalledWith(expect.objectContaining({
       title: row.title, thumbnailUri: row.thumbnail_url,
     }), expect.objectContaining({ creatorAddress: creator, sourceVideoUrl: expect.stringContaining("/discover/video") }));
@@ -62,6 +83,15 @@ describe("Story Protocol metadata for video uploads", () => {
     expect(mocks.updateStatus).toHaveBeenCalledWith(row.id, expect.objectContaining({
       story_ip_registered: true, metadata_uri: metadata.ipMetadataURI,
     }));
+  });
+
+  it("fails cleanly without calling Story client or collection creation when STORY_PROTOCOL_PRIVATE_KEY is unset", async () => {
+    delete process.env.STORY_PROTOCOL_PRIVATE_KEY;
+    const result = await mintAndRegisterVideoIP(clientVideo, creator, "ipfs://provider", undefined, undefined, undefined, auth);
+    expect(result.success).toBe(false);
+    expect(result.error).toContain("STORY_PROTOCOL_PRIVATE_KEY");
+    expect(mocks.createClient).not.toHaveBeenCalled();
+    expect(mocks.getCollection).not.toHaveBeenCalled();
   });
 
   it("reuses provider metadata when available", async () => {

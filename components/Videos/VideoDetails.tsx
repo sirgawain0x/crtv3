@@ -1051,7 +1051,7 @@ export default function VideoDetails({
               <Player.Root
                 src={playbackSources}
                 playbackId={asset?.playbackId}
-                volume={0}
+                volume={1}
                 {...conditionalProps}
               >
                 <Player.Container ref={containerRef} className="relative aspect-video w-full overflow-hidden rounded-lg bg-gray-800">
@@ -1059,11 +1059,10 @@ export default function VideoDetails({
                     title={asset?.name}
                     className="h-full w-full"
                     poster={thumbnailUrl || undefined}
-                    muted
                     onTimeUpdate={handleShoppableTimeUpdate}
                   />
                   <CreativeBrandOverlay />
-                  <UnmutePill />
+                  <UnmutePill className="z-40" />
                   {shoppableCampaignId && shoppableAnnotations.length > 0 ? (
                     <ShoppableOverlay
                       activeAnnotations={activeShoppable}

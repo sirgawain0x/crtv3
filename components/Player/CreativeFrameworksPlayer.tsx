@@ -223,6 +223,17 @@ export function CreativeFrameworksPlayer({
   }, []);
 
   const handleCenterPlayClick = useCallback(() => {
+    if (!muted && !playOnMount) {
+      const video = videoElementRef.current;
+      if (video) {
+        video.muted = false;
+        if (video.volume === 0) {
+          video.volume = 1;
+        }
+      }
+      controllerRef.current?.setMuted?.(false);
+      setIsMuted(false);
+    }
     setPlayRequested(true);
     // Keep hasEnded until playback actually restarts (playing state / video
     // play event clears it). Clearing it here would unmount the Replay button
@@ -232,7 +243,7 @@ export function CreativeFrameworksPlayer({
     } else {
       playDispatchedForAttemptRef.current = false;
     }
-  }, [attemptPlay, playerState, videoReady]);
+  }, [attemptPlay, muted, playOnMount, playerState, videoReady]);
 
   useEffect(() => {
     playDispatchedForAttemptRef.current = false;

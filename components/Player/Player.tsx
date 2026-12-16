@@ -46,6 +46,7 @@ interface PlayerProps {
   jwt?: string;
   onPlay?: () => void;
   autoPlay?: boolean;
+  muted?: boolean;
   lowLatency?: boolean;
   /** Called when the player has been trying to load too long or the stream goes offline. */
   onStalled?: () => void;
@@ -67,10 +68,12 @@ export function Player(props: PlayerProps) {
     onPlay,
     onStalled,
     autoPlay = true,
+    muted,
     lowLatency = true,
     shoppableAnnotations,
     shoppableCampaignId,
   } = props;
+  const startMuted = muted ?? autoPlay;
 
   const [controlsVisible, setControlsVisible] = useState(true);
   const fadeTimeoutRef = useRef<ReturnType<typeof setTimeout>>();
@@ -88,8 +91,10 @@ export function Player(props: PlayerProps) {
   const hlsConfig=useMemo(()=>({
     manifestLoadingTimeOut:HLS_WARMUP_MS,manifestLoadingMaxRetry:6,manifestLoadingRetryDelay:1500,
     levelLoadingTimeOut:20000,levelLoadingMaxRetry:3,fragLoadingTimeOut:20000,fragLoadingMaxRetry:3,
+    startFragPrefetch:true,
+    lowLatencyMode:lowLatency,
     ...(typeof window!=='undefined'&&window.location.hostname==='staging.tv.creativeplatform.xyz'?frameworksHlsDiagnostics(src??[]):undefined),
-  }),[src]);
+  }),[src, lowLatency]);
 
   const annotationMap = useMemo(() => {
     const map = new Map<number, ShoppableAnnotation[]>();
@@ -180,11 +185,13 @@ export function Player(props: PlayerProps) {
     const video =
       videoRef.current ?? containerRef.current?.querySelector("video");
     if (!video || !video.paused) return;
-    video.muted = true;
+    if (startMuted) {
+      video.muted = true;
+    }
     void video.play().catch(() => {
       // Livepeer's own autoplay attempt or the user's tap will start it.
     });
-  }, [src, autoPlay]);
+  }, [src, autoPlay, startMuted]);
 
   useEffect(() => {
     const video = videoRef.current ?? containerRef.current?.querySelector("video");
@@ -277,7 +284,7 @@ export function Player(props: PlayerProps) {
       playbackId={playbackId}
       jwt={jwt}
       autoPlay={autoPlay}
-      volume={0}
+      volume={startMuted ? 0 : 1}
       aspectRatio={16 / 9}
       lowLatency={lowLatency} // default low latency for livestream; allow override
     >
@@ -292,7 +299,7 @@ export function Player(props: PlayerProps) {
           title={title}
           className="h-full w-full"
           playsInline
-          muted
+          muted={startMuted}
           controls={false}
           onTimeUpdate={handleShoppableTimeUpdate}
           hlsConfig={hlsConfig}
@@ -308,7 +315,7 @@ export function Player(props: PlayerProps) {
         ) : null}
         {playbackId ? <FloatingTipHearts streamId={playbackId} /> : null}
 
-        <UnmutePill />
+        <UnmutePill className="z-40" />
 
         <LivepeerPlayer.LoadingIndicator
           style={{

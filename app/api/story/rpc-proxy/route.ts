@@ -12,6 +12,40 @@ const ALLOWED_RPC_METHODS = new Set([
   "eth_sendRawTransaction", "net_version",
 ]);
 
+function cleanEnv(value?: string): string | undefined {
+  return value?.trim().replace(/^["']|["']$/g, "") || undefined;
+}
+
+async function sendRpcRequest(
+  url: string,
+  rpcId: number,
+  method: string,
+  params: unknown[],
+): Promise<Response> {
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), RPC_PROXY_UPSTREAM_TIMEOUT_MS);
+
+  try {
+    return await fetch(url, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: rpcId,
+        method,
+        params,
+      }),
+      signal: controller.signal,
+    });
+  } finally {
+    clearTimeout(timeoutId);
+  }
+}
+
+function shouldFailoverRpcStatus(status: number): boolean {
+  return status === 401 || status === 403 || status >= 500;
+}
+
 /**
  * Return a JSON-RPC 2.0 error response so the client never parses empty/invalid JSON.
  */
@@ -69,51 +103,65 @@ export async function POST(request: NextRequest) {
   try {
     // Get server-side environment variables (not exposed to client)
     const network = process.env.NEXT_PUBLIC_STORY_NETWORK || "testnet";
-    const storyAlchemyKey = process.env.STORY_ALCHEMY_API_KEY; // Server-only, no NEXT_PUBLIC_ prefix
+    const storyAlchemyKey = cleanEnv(process.env.STORY_ALCHEMY_API_KEY); // Server-only, no NEXT_PUBLIC_ prefix
+    const customRpcUrl = cleanEnv(process.env.STORY_RPC_URL);
+    const publicFallbackUrl =
+      network === "mainnet"
+        ? "https://mainnet.storyrpc.io"
+        : "https://aeneid.storyrpc.io";
 
     // Determine RPC URL
     let rpcUrl: string;
 
-    if (process.env.STORY_RPC_URL) {
-      rpcUrl = process.env.STORY_RPC_URL;
+    if (customRpcUrl) {
+      rpcUrl = customRpcUrl;
     } else if (storyAlchemyKey) {
       rpcUrl =
         network === "mainnet"
           ? `https://story-mainnet.g.alchemy.com/v2/${storyAlchemyKey}`
           : `https://story-testnet.g.alchemy.com/v2/${storyAlchemyKey}`;
     } else {
-      rpcUrl =
-        network === "mainnet"
-          ? "https://rpc.story.foundation"
-          : "https://rpc.aeneid.story.foundation";
+      rpcUrl = publicFallbackUrl;
       serverLogger.warn("⚠️ No STORY_ALCHEMY_API_KEY configured, using public RPC endpoint");
     }
 
-    const controller = new AbortController();
-    const timeoutId = setTimeout(() => controller.abort(), RPC_PROXY_UPSTREAM_TIMEOUT_MS);
-
     let response: Response;
     try {
-      response = await fetch(rpcUrl, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          jsonrpc: "2.0",
-          id: rpcId,
+      response = await sendRpcRequest(rpcUrl, rpcId, body.method, body.params);
+      if (
+        !response.ok &&
+        rpcUrl !== publicFallbackUrl &&
+        shouldFailoverRpcStatus(response.status)
+      ) {
+        serverLogger.warn("Primary Story RPC failed, failing over to public RPC", {
+          status: response.status,
           method: body.method,
-          params: body.params,
-        }),
-        signal: controller.signal,
-      });
-    } catch (fetchError) {
-      clearTimeout(timeoutId);
-      if (fetchError instanceof Error && fetchError.name === "AbortError") {
-        serverLogger.warn("RPC proxy upstream timeout", { method: body.method });
-        return withPlatformApiPaymentHeaders(jsonRpcError(rpcId, -32000, "Gateway timeout"), access);
+        });
+        response = await sendRpcRequest(publicFallbackUrl, rpcId, body.method, body.params);
       }
-      throw fetchError;
+    } catch (fetchError) {
+      if (rpcUrl !== publicFallbackUrl) {
+        serverLogger.warn("Primary Story RPC request errored, failing over to public RPC", {
+          method: body.method,
+          error: fetchError instanceof Error ? fetchError.message : String(fetchError),
+        });
+        try {
+          response = await sendRpcRequest(publicFallbackUrl, rpcId, body.method, body.params);
+        } catch (fallbackError) {
+          if (fallbackError instanceof Error && fallbackError.name === "AbortError") {
+            serverLogger.warn("RPC proxy upstream timeout", { method: body.method });
+            return withPlatformApiPaymentHeaders(jsonRpcError(rpcId, -32000, "Gateway timeout"), access);
+          }
+          throw fallbackError;
+        }
+      } else {
+        if (fetchError instanceof Error && fetchError.name === "AbortError") {
+          serverLogger.warn("RPC proxy upstream timeout", { method: body.method });
+          return withPlatformApiPaymentHeaders(jsonRpcError(rpcId, -32000, "Gateway timeout"), access);
+        }
+        throw fetchError;
+      }
     }
-    clearTimeout(timeoutId);
 
     const rawBody = await response.text();
 

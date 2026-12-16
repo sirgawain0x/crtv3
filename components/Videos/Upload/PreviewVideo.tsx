@@ -118,10 +118,12 @@ const PreviewVideo: FC<PreviewVideoProps> = ({ video }) => {
             controls
             src={videoUrl}
             className="absolute inset-0 h-full w-full object-contain"
-            preload="metadata"
+            preload="auto"
             playsInline
             controlsList="nodownload"
+            onLoadedMetadata={handleVideoLoad}
             onLoadedData={handleVideoLoad}
+            onCanPlay={handleVideoLoad}
             onError={handleVideoError}
             style={{ display: hasError ? 'none' : 'block' }}
           >
