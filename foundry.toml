@@ -21,7 +21,11 @@ optimizer = true
 optimizer_runs = 1  # Optimize for contract size (deployment) over gas costs (execution)
 via_ir = true
 solc_version = "0.8.20"
-evm_version = "paris"
+evm_version = "shanghai"
+fs_permissions = [
+    { access = "read", path = "./node_modules/@unlock-protocol/contracts/dist/abis" },
+    { access = "read-write", path = "./deployments" },
+]
 
 [profile.test]
 fuzz_runs = 10000

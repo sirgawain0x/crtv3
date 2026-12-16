@@ -23,13 +23,13 @@ afterEach(async () => {
 });
 
 describe("MembershipCheckoutPausedNotice", () => {
-  it("renders the paused message while checkout is disabled", async () => {
+  it("renders nothing while checkout is enabled", async () => {
     await act(async () => {
       root.render(<MembershipCheckoutPausedNotice />);
     });
 
-    expect(container.querySelector('[data-testid="membership-checkout-paused"]')).not.toBeNull();
-    expect(container.textContent).toMatch(/temporarily paused/i);
+    expect(container.querySelector('[data-testid="membership-checkout-paused"]')).toBeNull();
+    expect(container.textContent).toBe("");
   });
 });
 

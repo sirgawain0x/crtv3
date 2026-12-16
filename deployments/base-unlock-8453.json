@@ -1,0 +1,17 @@
+{
+  "chainId": 8453,
+  "deployer": "0x1Fde40a4046Eda0cA0539Dd6c77ABF8933B94260",
+  "safeOwner": "0xf46F1BA19A9280F752a451d0973b047D81c63D70",
+  "usdc": "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913",
+  "weth": "0x4200000000000000000000000000000000000006",
+  "globalBaseTokenURI": "https://tv.creativeplatform.xyz/api/membership/metadata/",
+  "unlock": "0xa2cd07099ec07C39be741DCF5Cac5C19f33cD3C4",
+  "unlockImpl": "0x5291ba06F4Cc3F766016FB43CD2Db4613ae02ced",
+  "proxyAdmin": "0x86362f2E06525145A6B10146c3bE0f433d07D1D7",
+  "publicLockImpl": "0xb91Ba7bBD965d91A6DE35DF4B9A0dEFF3C5EACe5",
+  "locks": {
+    "creator": "0xab0401164288e1F00a795cfCC5AbE51c35235686",
+    "pro": "0x0D2993747cAca6456129551d798499B643348020",
+    "brand": "0x0CDb3E2F98a5347614d3590F9aF5A6411FdDd647"
+  }
+}

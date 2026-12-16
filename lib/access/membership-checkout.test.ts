@@ -6,9 +6,9 @@ import {
 } from "./membership-checkout";
 
 describe("membership-checkout", () => {
-  it("ships with checkout paused by default", () => {
-    expect(MEMBERSHIP_CHECKOUT_ENABLED).toBe(false);
-    expect(isMembershipCheckoutEnabled()).toBe(false);
+  it("enables checkout for sovereign Base locks", () => {
+    expect(MEMBERSHIP_CHECKOUT_ENABLED).toBe(true);
+    expect(isMembershipCheckoutEnabled()).toBe(true);
   });
 
   it("exposes a short paused message", () => {

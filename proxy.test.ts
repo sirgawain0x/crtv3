@@ -23,4 +23,12 @@ describe('isolated staging API origin',()=>{
  it('keeps the existing paid API CORS boundary independent of cookie credentials',()=>{
   const response=proxy(request('https://external-agent.example','/api/market/tokens','GET'));expect(response.status).toBe(200);expect(response.headers.get('access-control-allow-origin')).toBe('*');expect(response.headers.has('access-control-allow-credentials')).toBe(false);
  });
+ it('allows cross-origin GET and OPTIONS for public membership metadata without credentials, while rejecting POST',()=>{
+  const getRes=proxy(request('https://basescan.org','/api/membership/metadata/0x2000000000000000000000000000000000000002/1','GET'));
+  expect(getRes.status).toBe(200);expect(getRes.headers.get('access-control-allow-origin')).toBe('*');expect(getRes.headers.has('access-control-allow-credentials')).toBe(false);
+  const optRes=proxy(request('https://opensea.io','/api/membership/metadata/0x2000000000000000000000000000000000000002/1','OPTIONS'));
+  expect(optRes.status).toBe(200);expect(optRes.headers.get('access-control-allow-origin')).toBe('*');expect(optRes.headers.has('access-control-allow-credentials')).toBe(false);
+  const postRes=proxy(request('https://attacker.example','/api/membership/metadata/0x2000000000000000000000000000000000000002/1','POST'));
+  expect(postRes.status).toBe(400);
+ });
 });
