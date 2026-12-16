@@ -6,6 +6,7 @@ import {
   getPrivyCardConfig,
   getPrivyCardFundingWallet,
   selectOpenCard,
+  supportsBaseUsdcSendTopUp,
   type PrivyCardRecord,
 } from "./cards-config";
 import { USDC_TOKEN_ADDRESSES } from "@/lib/contracts/USDCToken";
@@ -248,5 +249,52 @@ describe("getCardNetworkLabel", () => {
     expect(getCardNetworkLabel("eip155:8453")).toBe("Base");
     expect(getCardNetworkLabel("eip155:84532")).toBe("Base Sepolia");
     expect(getCardNetworkLabel("eip155:99999")).toBe("eip155:99999");
+  });
+});
+
+describe("supportsBaseUsdcSendTopUp", () => {
+  const spender = "0x2222222222222222222222222222222222222222";
+
+  it("returns true only for production Base mainnet USDC", () => {
+    expect(
+      supportsBaseUsdcSendTopUp(
+        getPrivyCardConfig({
+          NEXT_PUBLIC_PRIVY_CARD_ENV: "production",
+          NEXT_PUBLIC_PRIVY_CARD_SPENDER_ADDRESS: spender,
+        }),
+      ),
+    ).toBe(true);
+  });
+
+  it("returns false for sandbox, non-Base chains, or non-USDC assets", () => {
+    expect(
+      supportsBaseUsdcSendTopUp(
+        getPrivyCardConfig({ NEXT_PUBLIC_PRIVY_CARD_ENV: "sandbox" }),
+      ),
+    ).toBe(false);
+
+    expect(
+      supportsBaseUsdcSendTopUp(
+        getPrivyCardConfig({
+          NEXT_PUBLIC_PRIVY_CARD_ENV: "production",
+          NEXT_PUBLIC_PRIVY_CARD_CHAIN_ID: "eip155:8453",
+          NEXT_PUBLIC_PRIVY_CARD_ASSET: "ousd",
+          NEXT_PUBLIC_PRIVY_CARD_SPENDER_ADDRESS: spender,
+        }),
+      ),
+    ).toBe(false);
+
+    expect(
+      supportsBaseUsdcSendTopUp(
+        getPrivyCardConfig({
+          NEXT_PUBLIC_PRIVY_CARD_ENV: "production",
+          NEXT_PUBLIC_PRIVY_CARD_CHAIN_ID: "eip155:42161",
+          NEXT_PUBLIC_PRIVY_CARD_ASSET: "usdc",
+          NEXT_PUBLIC_PRIVY_CARD_SPENDER_ADDRESS: spender,
+          NEXT_PUBLIC_PRIVY_CARD_STABLECOIN_ADDRESS:
+            "0xaf88d065e77c8cC2239327C5EDb3A432268e5831",
+        }),
+      ),
+    ).toBe(false);
   });
 });

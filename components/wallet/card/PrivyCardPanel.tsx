@@ -75,6 +75,7 @@ export function PrivyCardPanel({
     error,
     embeddedUsdcBalance,
     canSignUp,
+    canTopUpFromWallet,
     refetch,
     openSignUp,
     closeSignUp,
@@ -166,6 +167,8 @@ export function PrivyCardPanel({
     </div>
   );
 
+  const showTopUp = Boolean(onTopUp && canTopUpFromWallet);
+
   const fundingWalletStrip =
     config.isConfigured && fundingWallet ? (
       <div className="flex flex-col gap-3 rounded-lg border border-border bg-muted/40 p-3 sm:flex-row sm:items-center sm:justify-between">
@@ -199,14 +202,18 @@ export function PrivyCardPanel({
                 {embeddedUsdcBalance} USDC
               </span>
             </p>
+          ) : !canTopUpFromWallet ? (
+            <p className="text-xs text-muted-foreground">
+              Fund this embedded address directly with {assetLabel} on {networkLabel}.
+            </p>
           ) : null}
         </div>
-        {onTopUp ? (
+        {showTopUp ? (
           <Button
             type="button"
             variant="outline"
             size="sm"
-            onClick={() => onTopUp(fundingWallet.address)}
+            onClick={() => onTopUp?.(fundingWallet.address)}
             className="min-h-[36px] shrink-0"
           >
             <Wallet className="mr-1.5 h-3.5 w-3.5" aria-hidden="true" />

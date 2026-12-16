@@ -203,9 +203,20 @@ describe("PrivyCardPanel", () => {
         }),
     );
 
+    const onTopUp = vi.fn();
     const { container, rerender, unmount } = await renderPanel({
       variant: "modal",
+      onTopUp,
     });
+
+    expect(
+      Array.from(container.querySelectorAll("button")).find((btn) =>
+        btn.textContent?.includes("Top up USDC"),
+      ),
+    ).toBeUndefined();
+    expect(container.textContent).toContain(
+      "Fund this embedded address directly with USDC on Base Sepolia.",
+    );
 
     const cta = Array.from(container.querySelectorAll("button")).find((btn) =>
       btn.textContent?.includes("Get Creative Card"),

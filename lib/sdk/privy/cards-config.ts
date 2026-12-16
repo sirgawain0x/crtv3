@@ -295,3 +295,16 @@ export function selectOpenCard<T extends PrivyCardRecord>(
 export function getCardNetworkLabel(chainId: string): string {
   return CARD_NETWORK_LABELS[chainId] ?? chainId;
 }
+
+/**
+ * Returns true only when the active card configuration matches the existing
+ * Creative Account Send flow (Base mainnet USDC).
+ */
+export function supportsBaseUsdcSendTopUp(config: PrivyCardConfig): boolean {
+  return (
+    config.isConfigured &&
+    config.environment === "production" &&
+    config.chainId === "eip155:8453" &&
+    config.asset === "usdc"
+  );
+}

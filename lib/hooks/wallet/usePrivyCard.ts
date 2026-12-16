@@ -14,6 +14,7 @@ import {
   getPrivyCardConfig,
   getPrivyCardFundingWallet,
   selectOpenCard,
+  supportsBaseUsdcSendTopUp,
   type PrivyCardEnvironment,
   type PrivyCardRecord,
 } from "@/lib/sdk/privy/cards-config";
@@ -308,6 +309,8 @@ export function usePrivyCard(options: UsePrivyCardOptions = {}) {
     !error &&
     !activeCardId;
 
+  const canTopUpFromWallet = supportsBaseUsdcSendTopUp(config);
+
   return {
     config,
     authenticated,
@@ -324,6 +327,7 @@ export function usePrivyCard(options: UsePrivyCardOptions = {}) {
     error,
     embeddedUsdcBalance,
     canSignUp,
+    canTopUpFromWallet,
     refetch,
     openSignUp,
     closeSignUp,

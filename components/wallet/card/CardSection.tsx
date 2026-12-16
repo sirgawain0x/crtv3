@@ -33,8 +33,11 @@ export function CardSection({
     isLoading,
     error,
     canSignUp,
+    canTopUpFromWallet,
     refetch,
   } = usePrivyCard({ isVisible });
+
+  const showTopUp = Boolean(onTopUp && canTopUpFromWallet);
 
   const isFrozen = activeCard?.status === "inactive";
   const networkLabel = config.isConfigured
@@ -121,7 +124,7 @@ export function CardSection({
             {assetLabel} · {networkLabel}
             {activeCard?.last4 ? ` · •••• ${activeCard.last4}` : ""}
           </p>
-          <div className="grid grid-cols-2 gap-2">
+          <div className={showTopUp ? "grid grid-cols-2 gap-2" : "grid grid-cols-1 gap-2"}>
             <Button
               type="button"
               variant="outline"
@@ -132,12 +135,12 @@ export function CardSection({
               <CreditCard className="h-3.5 w-3.5" aria-hidden="true" />
               Manage card
             </Button>
-            {onTopUp ? (
+            {showTopUp ? (
               <Button
                 type="button"
                 variant="outline"
                 size="sm"
-                onClick={() => onTopUp(fundingWallet.address)}
+                onClick={() => onTopUp?.(fundingWallet.address)}
                 className="min-h-[36px] flex items-center justify-center gap-1.5"
               >
                 <Wallet className="h-3.5 w-3.5" aria-hidden="true" />

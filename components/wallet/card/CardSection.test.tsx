@@ -142,7 +142,7 @@ describe("CardSection", () => {
     unmount();
   });
 
-  it("shows Active badge, Manage card, and Top up when user has an active card", async () => {
+  it("hides Top up in sandbox mode and shows Active badge, Manage card, and Top up in production Base USDC", async () => {
     mocks.getCardsForUser.mockResolvedValue({
       data: [
         {
@@ -159,20 +159,50 @@ describe("CardSection", () => {
 
     const onOpenCard = vi.fn();
     const onTopUp = vi.fn();
-    const { container, unmount } = await renderCardSection({
+    const sandboxRender = await renderCardSection({
       onOpenCard,
       onTopUp,
     });
 
-    expect(container.textContent).toContain("Active");
-    expect(container.textContent).toContain("4242");
+    expect(sandboxRender.container.textContent).toContain("Active");
+    expect(sandboxRender.container.textContent).toContain("4242");
+    expect(
+      Array.from(sandboxRender.container.querySelectorAll("button")).find(
+        (btn) => btn.textContent?.includes("Top up"),
+      ),
+    ).toBeUndefined();
+    sandboxRender.unmount();
 
-    const manageButton = Array.from(container.querySelectorAll("button")).find(
-      (btn) => btn.textContent?.includes("Manage card"),
-    );
-    const topUpButton = Array.from(container.querySelectorAll("button")).find(
-      (btn) => btn.textContent?.includes("Top up"),
-    );
+    process.env.NEXT_PUBLIC_PRIVY_CARD_ENV = "production";
+    process.env.NEXT_PUBLIC_PRIVY_CARD_SPENDER_ADDRESS =
+      "0x2222222222222222222222222222222222222222";
+    mocks.getCardsForUser.mockResolvedValue({
+      data: [
+        {
+          id: "card-active-prod",
+          wallet_id: "wallet-1",
+          chain_id: "eip155:8453",
+          asset: "usdc",
+          status: "active",
+          last4: "8888",
+        },
+      ],
+      next_cursor: null,
+    });
+
+    const prodRender = await renderCardSection({
+      onOpenCard,
+      onTopUp,
+    });
+
+    const manageButton = Array.from(
+      prodRender.container.querySelectorAll("button"),
+    ).find((btn) => btn.textContent?.includes("Manage card"));
+    const topUpButton = Array.from(
+      prodRender.container.querySelectorAll("button"),
+    ).find((btn) => btn.textContent?.includes("Top up"));
+
+    expect(topUpButton).toBeDefined();
 
     await act(async () => {
       manageButton?.click();
@@ -184,7 +214,7 @@ describe("CardSection", () => {
       "0x1111111111111111111111111111111111111111",
     );
 
-    unmount();
+    prodRender.unmount();
   });
 
   it("shows Frozen badge for inactive cards", async () => {
