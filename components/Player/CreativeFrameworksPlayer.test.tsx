@@ -7,6 +7,8 @@ const mocks = vi.hoisted(() => ({
   renderedProps: [] as Array<Record<string, unknown>>,
   retryFn: vi.fn(),
   playFn: vi.fn(),
+  getErrorFn: vi.fn<() => string | null>(() => null),
+  setMutedFn: vi.fn(),
   omitVideo: false,
   latestOnStateChange: null as ((state: string, ctx?: Record<string, unknown>) => void) | null,
 }));
@@ -23,6 +25,8 @@ vi.mock('@livepeer-frameworks/player-react', () => {
       React.useImperativeHandle(ref, () => ({
         retry: mocks.retryFn,
         play: mocks.playFn,
+        getError: mocks.getErrorFn,
+        setMuted: mocks.setMutedFn,
         getVideoElement: () => (mocks.omitVideo ? null : videoRef.current),
       }));
 
@@ -34,7 +38,7 @@ vi.mock('@livepeer-frameworks/player-react', () => {
     },
   );
   Player.displayName = 'MockFrameworksPlayer';
-  return { Player };
+  return { Player, PlayerManager: class {} };
 });
 
 import { CreativeFrameworksPlayer, shouldRetryFrameworksHls } from './CreativeFrameworksPlayer';
@@ -47,6 +51,9 @@ beforeEach(() => {
   mocks.renderedProps.length = 0;
   mocks.retryFn.mockReset();
   mocks.playFn.mockReset();
+  mocks.getErrorFn.mockReset();
+  mocks.getErrorFn.mockReturnValue(null);
+  mocks.setMutedFn.mockReset();
   mocks.omitVideo = false;
   mocks.latestOnStateChange = null;
   container = document.createElement('div');
@@ -55,6 +62,7 @@ beforeEach(() => {
 });
 
 afterEach(async () => {
+  vi.useRealTimers();
   await act(async () => root.unmount());
   container.remove();
   vi.restoreAllMocks();
@@ -193,7 +201,7 @@ describe('CreativeFrameworksPlayer POC wrapper', () => {
     expect(alert?.textContent).not.toContain('HLS fatal');
   });
 
-  it('passes weak-signal HLS overrides the SDK watchdog and ABR both read', async () => {
+  it('leaves options.hlsConfig undefined because weak-signal config is injected at PlayerManager level', async () => {
     await act(async () => {
       root.render(
         <CreativeFrameworksPlayer
@@ -204,16 +212,69 @@ describe('CreativeFrameworksPlayer POC wrapper', () => {
     });
 
     const props = mocks.renderedProps.at(-1)!;
-    const hlsConfig = (props.options as Record<string, unknown>).hlsConfig as Record<
-      string,
-      unknown
-    >;
-    expect(hlsConfig.manifestLoadingTimeOut).toBe(45_000);
-    expect(hlsConfig.capLevelToPlayerSize).toBe(true);
-    expect(hlsConfig.abrEwmaDefaultEstimate).toBeLessThanOrEqual(2_000_000);
-    expect(hlsConfig.startLevel).toBe(0);
-    // The newer load policies stay in place alongside the legacy keys.
-    expect(hlsConfig.manifestLoadPolicy).toBeDefined();
+    expect((props.options as Record<string, unknown>).hlsConfig).toBeUndefined();
+  });
+
+  it('reads controller.getError() when player-react omits context on error states', async () => {
+    mocks.getErrorFn.mockReturnValue('HLS fatal startup timed out before media became playable');
+
+    await act(async () => {
+      root.render(
+        <CreativeFrameworksPlayer
+          contentId="soORC6JjEknpRMw1"
+          viewerJwt="es256.viewer.jwt"
+        />,
+      );
+    });
+
+    await act(async () => {
+      mocks.latestOnStateChange?.('error');
+    });
+    expect(mocks.retryFn).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      mocks.latestOnStateChange?.('error');
+    });
+
+    const alert = container.querySelector('[role="alert"]');
+    expect(alert?.textContent).toContain('too slow');
+    expect(alert?.textContent).toContain('Retry');
+  });
+
+  it('shows non-weak-signal controller.getError() text and generic fallback when null', async () => {
+    mocks.getErrorFn.mockReturnValue('Stream not found');
+
+    await act(async () => {
+      root.render(
+        <CreativeFrameworksPlayer
+          contentId="soORC6JjEknpRMw1"
+          viewerJwt="es256.viewer.jwt"
+        />,
+      );
+    });
+
+    await act(async () => {
+      mocks.latestOnStateChange?.('error');
+      mocks.latestOnStateChange?.('error');
+    });
+    expect(container.querySelector('[role="alert"]')?.textContent).toContain('Stream not found');
+
+    mocks.getErrorFn.mockReturnValue(null);
+    await act(async () => {
+      root.render(
+        <CreativeFrameworksPlayer
+          contentId="other-id"
+          viewerJwt="es256.viewer.jwt"
+        />,
+      );
+    });
+    await act(async () => {
+      mocks.latestOnStateChange?.('error');
+      mocks.latestOnStateChange?.('error');
+    });
+    const alert = container.querySelector('[role="alert"]');
+    expect(alert?.textContent).toContain('The stream could not be loaded. Please try again.');
+    expect(alert?.textContent).not.toContain('too slow');
   });
 
   it('renders a center play button when paused/idle, calls controller.play(), and hides once playback starts', async () => {
@@ -404,5 +465,78 @@ describe('CreativeFrameworksPlayer POC wrapper', () => {
     // No broken-image icon or black box left covering the player.
     expect(container.querySelector('div[aria-hidden="true"].z-10')).toBeNull();
     expect(container.querySelector('[data-testid="mock-fw-sdk-player"]')).not.toBeNull();
+  });
+
+  it('starts muted playback immediately when playOnMount is set and offers Tap to unmute', async () => {
+    await act(async () => {
+      root.render(
+        <CreativeFrameworksPlayer
+          contentId="soORC6JjEknpRMw1"
+          viewerJwt="es256.viewer.jwt"
+          playOnMount
+        />,
+      );
+    });
+
+    const props = mocks.renderedProps.at(-1)!;
+    expect((props.options as Record<string, unknown>).muted).toBe(true);
+    expect(mocks.playFn).toHaveBeenCalledTimes(1);
+
+    const playBtn = container.querySelector('button[aria-label="Play video"]');
+    expect(playBtn?.querySelector('.animate-spin')).not.toBeNull();
+
+    const video = container.querySelector('[data-testid="mock-fw-video"]') as HTMLVideoElement;
+    video.muted = true;
+    await act(async () => {
+      video.dispatchEvent(new Event('play'));
+    });
+
+    const unmuteBtn = container.querySelector('button[aria-label="Tap to unmute"]') as HTMLButtonElement;
+    expect(unmuteBtn).not.toBeNull();
+
+    let clickEvent!: MouseEvent;
+    await act(async () => {
+      clickEvent = new MouseEvent('click', { bubbles: true, cancelable: true });
+      unmuteBtn.dispatchEvent(clickEvent);
+    });
+    expect(clickEvent.defaultPrevented).toBe(true);
+    expect(video.muted).toBe(false);
+    expect(mocks.setMutedFn).toHaveBeenCalledWith(false);
+    expect(container.querySelector('button[aria-label="Tap to unmute"]')).toBeNull();
+  });
+
+  it('shows a buffering spinner after waiting for 400ms and hides it when playing resumes', async () => {
+    vi.useFakeTimers();
+
+    await act(async () => {
+      root.render(
+        <CreativeFrameworksPlayer
+          contentId="soORC6JjEknpRMw1"
+          viewerJwt="es256.viewer.jwt"
+        />,
+      );
+    });
+
+    const video = container.querySelector('[data-testid="mock-fw-video"]') as HTMLVideoElement;
+    await act(async () => {
+      video.dispatchEvent(new Event('play'));
+    });
+    expect(container.querySelector('[role="status"][aria-label="Loading video"]')).toBeNull();
+
+    await act(async () => {
+      video.dispatchEvent(new Event('waiting'));
+    });
+    // Debounced so brief stalls do not flash a spinner.
+    expect(container.querySelector('[role="status"][aria-label="Loading video"]')).toBeNull();
+
+    await act(async () => {
+      vi.advanceTimersByTime(400);
+    });
+    expect(container.querySelector('[role="status"][aria-label="Loading video"]')).not.toBeNull();
+
+    await act(async () => {
+      video.dispatchEvent(new Event('playing'));
+    });
+    expect(container.querySelector('[role="status"][aria-label="Loading video"]')).toBeNull();
   });
 });

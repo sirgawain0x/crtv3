@@ -3,10 +3,10 @@ import React, { useState, useEffect, useRef, useCallback } from 'react';
 import Image from 'next/image';
 import { getThumbnailUrl } from '@/lib/utils/thumbnail';
 import { fetchVideoAssetByPlaybackId } from '@/lib/utils/video-assets-client';
-import { Player, PlayerLoading } from '@/components/Player/Player';
+import { Player } from '@/components/Player/Player';
 import { CreativeFrameworksPlayer } from '@/components/Player/CreativeFrameworksPlayer';
 import type { FrameworksPlaybackSession } from '@/lib/video-provider/frameworks/playback-session';
-import { PlayIcon, Volume2, VolumeX } from 'lucide-react';
+import { Loader2, PlayIcon, Volume2, VolumeX } from 'lucide-react';
 import { Src } from '@livepeer/react';
 import { convertFailingGateway, isIpfsUrl, getAllIpfsGateways } from '@/lib/utils/image-gateway';
 import { Skeleton } from '@/components/ui/skeleton';
@@ -397,8 +397,23 @@ const VideoThumbnail: React.FC<VideoThumbnailProps> = ({
   // Show inline full player if clicked (and not in preview mode context usually, but kept for backward compat)
   if (showPlayer && playbackLoading && !src?.length && !frameworksSession) {
     return (
-      <div ref={containerCallbackRef} className={className}>
-        <PlayerLoading title="Loading..." />
+      <div
+        ref={containerCallbackRef}
+        className={`relative h-full w-full overflow-hidden rounded-lg ${className}`}
+      >
+        <img
+          src={thumbnailUrl || "/Creative_TV.png"}
+          alt=""
+          className="absolute inset-0 h-full w-full rounded-lg object-cover"
+        />
+        <div className="absolute inset-0 bg-black/40" aria-hidden="true" />
+        <div
+          role="status"
+          className="absolute inset-0 flex items-center justify-center"
+        >
+          <Loader2 className="h-10 w-10 animate-spin text-white" aria-hidden />
+          <span className="sr-only">Loading video</span>
+        </div>
       </div>
     );
   }
@@ -411,6 +426,7 @@ const VideoThumbnail: React.FC<VideoThumbnailProps> = ({
           contentType="vod"
           viewerJwt={frameworksSession.viewerJwt}
           thumbnailUrl={thumbnailUrl}
+          playOnMount
           onPlay={onPlay}
           className="!aspect-auto h-full"
         />

@@ -22,14 +22,17 @@ vi.mock("@/components/Player/CreativeFrameworksPlayer", () => ({
   CreativeFrameworksPlayer: ({
     contentId,
     viewerJwt,
+    playOnMount,
   }: {
     contentId: string;
     viewerJwt?: string | null;
+    playOnMount?: boolean;
   }) => (
     <div
       data-testid="frameworks-player"
       data-content-id={contentId}
       data-viewer-jwt={viewerJwt ?? ""}
+      data-play-on-mount={playOnMount ? "true" : "false"}
     />
   ),
 }));
@@ -166,6 +169,7 @@ describe("VideoThumbnail click-to-play provider", () => {
     expect(player).not.toBeNull();
     expect(player?.getAttribute("data-content-id")).toBe("fw-1");
     expect(player?.getAttribute("data-viewer-jwt")).toBe("jwt-1");
+    expect(player?.getAttribute("data-play-on-mount")).toBe("true");
     expect(container.querySelector('[data-testid="legacy-player"]')).toBeNull();
   });
 
@@ -184,7 +188,7 @@ describe("VideoThumbnail click-to-play provider", () => {
     ).toBeNull();
   });
 
-  it("shows the loading indicator while a frameworks session is being fetched", async () => {
+  it("shows a centered spinner over the thumbnail while a frameworks session is being fetched", async () => {
     await renderThumbnail({
       videoProvider: "frameworks",
       frameworksSession: null,
@@ -193,9 +197,12 @@ describe("VideoThumbnail click-to-play provider", () => {
 
     await clickThumbnail();
 
-    expect(
-      container.querySelector('[data-testid="player-loading"]'),
-    ).not.toBeNull();
+    const status = container.querySelector('[role="status"]');
+    expect(status).not.toBeNull();
+    expect(status?.textContent).toContain("Loading video");
+    expect(container.querySelector("img")?.getAttribute("src")).toBe(
+      "https://cdn.example/thumb.jpg",
+    );
   });
 });
 
