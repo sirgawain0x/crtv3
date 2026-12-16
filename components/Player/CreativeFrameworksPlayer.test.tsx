@@ -494,9 +494,12 @@ describe('CreativeFrameworksPlayer POC wrapper', () => {
     const unmuteBtn = container.querySelector('button[aria-label="Tap to unmute"]') as HTMLButtonElement;
     expect(unmuteBtn).not.toBeNull();
 
+    let clickEvent!: MouseEvent;
     await act(async () => {
-      unmuteBtn.click();
+      clickEvent = new MouseEvent('click', { bubbles: true, cancelable: true });
+      unmuteBtn.dispatchEvent(clickEvent);
     });
+    expect(clickEvent.defaultPrevented).toBe(true);
     expect(video.muted).toBe(false);
     expect(mocks.setMutedFn).toHaveBeenCalledWith(false);
     expect(container.querySelector('button[aria-label="Tap to unmute"]')).toBeNull();

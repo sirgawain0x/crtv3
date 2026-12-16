@@ -272,6 +272,7 @@ export function CreativeFrameworksPlayer({
   }, [invokeRetry]);
 
   const handleUnmuteClick = useCallback((e: React.MouseEvent<HTMLButtonElement>) => {
+    e.preventDefault();
     e.stopPropagation();
     const video = videoElementRef.current;
     if (video) {
