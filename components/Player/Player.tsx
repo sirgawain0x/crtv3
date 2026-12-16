@@ -317,7 +317,7 @@ export function Player(props: PlayerProps) {
             display: "flex",
             alignItems: "center",
             justifyContent: "center",
-            backgroundColor: "black",
+            backgroundColor: "rgba(0,0,0,0.45)",
             position: "absolute",
             top: 0,
             left: 0,

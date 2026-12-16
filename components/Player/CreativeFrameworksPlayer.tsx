@@ -5,13 +5,18 @@ import { Player, PlayerManager } from "@livepeer-frameworks/player-react";
 import "@livepeer-frameworks/player-react/player.css";
 import { installAndroidHlsJsCompat } from "@/lib/video-provider/frameworks/android-player-compat";
 
-// Runtime fix for the SDK's blanket Android hls.js rejection (see module
-// docs). Installed at module load so it precedes the first selection; the
-// installer is a safe no-op off modern Android.
+// Runtime fixes for the SDK's blanket Android hls.js rejection and
+// stripped hlsConfig option (see module docs). Installed at module load so they
+// precede the first selection; safe no-ops off-browser or if unavailable.
 try {
   installAndroidHlsJsCompat(PlayerManager);
 } catch {
   /* never break module load for compat install */
+}
+try {
+  installFrameworksHlsConfig(PlayerManager);
+} catch {
+  /* never break module load for hls config install */
 }
 import type {
   ContentEndpoints,
@@ -22,15 +27,17 @@ import type {
   PlayerState,
   PlayerStateContext,
 } from "@livepeer-frameworks/player-react";
-import { Loader2, Play } from "lucide-react";
+import { Loader2, Play, VolumeX } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { cn } from "@/lib/utils";
 import {
-  buildWeakSignalHlsConfig,
+  installFrameworksHlsConfig,
   isWeakSignalError,
   WEAK_SIGNAL_MESSAGE,
 } from "@/lib/video-provider/frameworks/hls-startup";
+
+export { shouldRetryFrameworksHls } from "@/lib/video-provider/frameworks/hls-startup";
 
 export type FrameworksContentType = NonNullable<PlayerProps["contentType"]>;
 
@@ -42,6 +49,7 @@ export type CreativeFrameworksPlayerProps = {
   gatewayUrl?: string;
   endpoints?: ContentEndpoints;
   autoplay?: boolean;
+  playOnMount?: boolean;
   muted?: boolean;
   controls?: boolean;
   playbackMode?: PlaybackMode;
@@ -58,22 +66,6 @@ export type CreativeFrameworksPlayerProps = {
 
 const ERROR_STATES = new Set<PlayerState>(["gateway_error", "no_endpoint", "error"]);
 
-export function shouldRetryFrameworksHls(
-  retryConfig: { maxNumRetry: number } | null | undefined,
-  retryCount: number,
-  isTimeout: boolean,
-  loaderResponse?: { code?: number },
-): boolean {
-  if (!retryConfig || retryCount >= retryConfig.maxNumRetry) return false;
-  const status = loaderResponse?.code;
-  if (typeof status === "number" && status >= 400 && status < 500) return false;
-  if (isTimeout) return true;
-  if (typeof status === "number" && status >= 500 && status < 600) return true;
-  if (status === 0) return true;
-  if (status === undefined) return true;
-  return false;
-}
-
 export function CreativeFrameworksPlayer({
   contentId,
   contentType = "vod",
@@ -82,6 +74,7 @@ export function CreativeFrameworksPlayer({
   gatewayUrl,
   endpoints,
   autoplay = false,
+  playOnMount = false,
   muted = false,
   controls = true,
   playbackMode,
@@ -100,13 +93,16 @@ export function CreativeFrameworksPlayer({
   const videoElementRef = useRef<HTMLVideoElement | null>(null);
   const playDispatchedForAttemptRef = useRef(false);
   const autoRetriedRef = useRef(false);
+  const bufferingTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [playerState, setPlayerState] = useState<PlayerState>("booting");
   const [errorDetail, setErrorDetail] = useState<string | null>(null);
   const [hasStarted, setHasStarted] = useState(false);
   const [hasEnded, setHasEnded] = useState(false);
-  const [playRequested, setPlayRequested] = useState(false);
+  const [playRequested, setPlayRequested] = useState(() => playOnMount);
   const [videoReady, setVideoReady] = useState(false);
   const [autoRetrying, setAutoRetrying] = useState(false);
+  const [isBuffering, setIsBuffering] = useState(false);
+  const [isMuted, setIsMuted] = useState(() => Boolean(muted || playOnMount));
   const [posterLoaded, setPosterLoaded] = useState(false);
   const [posterFailed, setPosterFailed] = useState(false);
   const [posterUrl, setPosterUrl] = useState(thumbnailUrl);
@@ -136,88 +132,14 @@ export function CreativeFrameworksPlayer({
     return undefined;
   }, [forcePlayer, contentType]);
 
-  // The Network Information API is missing on iPhones; the helper falls
-  // back to a modest 1 Mbps start estimate in that case.
-  const downlinkMbps =
-    typeof navigator === "undefined"
-      ? undefined
-      : (navigator as Navigator & { connection?: { downlink?: number } })
-          .connection?.downlink;
-
   const playerOptions = useMemo<Partial<PlayerOptions>>(
     () => ({
       autoplay,
-      muted,
+      muted: playOnMount ? true : muted,
       controls,
       animatePreroll: false,
       playbackMode: resolvedMode,
       ...(resolvedForcePlayer ? { forcePlayer: resolvedForcePlayer } : {}),
-      hlsConfig: {
-        // Legacy keys the SDK's startup watchdog reads (it ignores the load
-        // policies below and otherwise gives up after 10 seconds), plus a
-        // connection-aware start estimate instead of the 5 Mbps default.
-        ...buildWeakSignalHlsConfig(downlinkMbps),
-        manifestLoadPolicy: {
-          default: {
-            maxTimeToFirstByteMs: 15_000,
-            maxLoadTimeMs: 30_000,
-            timeoutRetry: {
-              maxNumRetry: 3,
-              retryDelayMs: 1000,
-              maxRetryDelayMs: 8000,
-              backoff: "exponential",
-              shouldRetry: shouldRetryFrameworksHls,
-            },
-            errorRetry: {
-              maxNumRetry: 3,
-              retryDelayMs: 1000,
-              maxRetryDelayMs: 8000,
-              backoff: "exponential",
-              shouldRetry: shouldRetryFrameworksHls,
-            },
-          },
-        },
-        playlistLoadPolicy: {
-          default: {
-            maxTimeToFirstByteMs: 15_000,
-            maxLoadTimeMs: 20_000,
-            timeoutRetry: {
-              maxNumRetry: 2,
-              retryDelayMs: 1000,
-              maxRetryDelayMs: 6000,
-              backoff: "exponential",
-              shouldRetry: shouldRetryFrameworksHls,
-            },
-            errorRetry: {
-              maxNumRetry: 2,
-              retryDelayMs: 1000,
-              maxRetryDelayMs: 6000,
-              backoff: "exponential",
-              shouldRetry: shouldRetryFrameworksHls,
-            },
-          },
-        },
-        fragLoadPolicy: {
-          default: {
-            maxTimeToFirstByteMs: 15_000,
-            maxLoadTimeMs: 20_000,
-            timeoutRetry: {
-              maxNumRetry: 3,
-              retryDelayMs: 1000,
-              maxRetryDelayMs: 8000,
-              backoff: "exponential",
-              shouldRetry: shouldRetryFrameworksHls,
-            },
-            errorRetry: {
-              maxNumRetry: 3,
-              retryDelayMs: 1000,
-              maxRetryDelayMs: 8000,
-              backoff: "exponential",
-              shouldRetry: shouldRetryFrameworksHls,
-            },
-          },
-        },
-      },
       ...(gatewayUrl ? { gatewayUrl } : {}),
       ...(viewerJwt
         ? {
@@ -228,7 +150,7 @@ export function CreativeFrameworksPlayer({
           }
         : {}),
     }),
-    [autoplay, muted, controls, resolvedMode, resolvedForcePlayer, gatewayUrl, viewerJwt, authTransport, downlinkMbps],
+    [autoplay, muted, playOnMount, controls, resolvedMode, resolvedForcePlayer, gatewayUrl, viewerJwt, authTransport],
   );
 
   const invokeRetry = useCallback(() => {
@@ -257,11 +179,12 @@ export function CreativeFrameworksPlayer({
           invokeRetry();
         } else {
           setAutoRetrying(false);
-          setErrorDetail(
+          const detail =
             context?.error ??
-              context?.reason ??
-              "The stream could not be opened. Please retry to start a fresh session.",
-          );
+            context?.reason ??
+            controllerRef.current?.getError?.() ??
+            null;
+          setErrorDetail(detail);
         }
       } else {
         setAutoRetrying(false);
@@ -314,12 +237,17 @@ export function CreativeFrameworksPlayer({
   useEffect(() => {
     playDispatchedForAttemptRef.current = false;
     autoRetriedRef.current = false;
+    if (bufferingTimerRef.current) {
+      clearTimeout(bufferingTimerRef.current);
+      bufferingTimerRef.current = null;
+    }
     setHasStarted(false);
     setHasEnded(false);
-    setPlayRequested(false);
+    setPlayRequested(playOnMount);
     setAutoRetrying(false);
+    setIsBuffering(false);
     setVideoReady(Boolean(videoElementRef.current));
-  }, [contentId, viewerJwt]);
+  }, [contentId, viewerJwt, playOnMount]);
 
   useEffect(() => {
     if (!playRequested || (hasStarted && !hasEnded) || ERROR_STATES.has(playerState)) {
@@ -343,22 +271,62 @@ export function CreativeFrameworksPlayer({
     invokeRetry();
   }, [invokeRetry]);
 
+  const handleUnmuteClick = useCallback((e: React.MouseEvent<HTMLButtonElement>) => {
+    e.stopPropagation();
+    const video = videoElementRef.current;
+    if (video) {
+      video.muted = false;
+      if (video.volume === 0) {
+        video.volume = 1;
+      }
+    }
+    controllerRef.current?.setMuted?.(false);
+    setIsMuted(false);
+  }, []);
+
   useEffect(() => {
     const container = containerRef.current;
     if (!container) return;
 
     let attachedVideo: HTMLVideoElement | null = null;
 
-    const handleVideoPlay = () => {
+    const clearBuffering = () => {
+      if (bufferingTimerRef.current) {
+        clearTimeout(bufferingTimerRef.current);
+        bufferingTimerRef.current = null;
+      }
+      setIsBuffering(false);
+    };
+
+    const startBufferingTimer = () => {
+      if (bufferingTimerRef.current) {
+        clearTimeout(bufferingTimerRef.current);
+      }
+      bufferingTimerRef.current = setTimeout(() => {
+        bufferingTimerRef.current = null;
+        setIsBuffering(true);
+      }, 400);
+    };
+
+    const handleVideoPlay = (event: Event) => {
+      const video = event.currentTarget as HTMLVideoElement;
+      clearBuffering();
       setHasStarted(true);
       setHasEnded(false);
       setPlayRequested(false);
+      setIsMuted(video.muted || video.volume === 0);
       onPlay?.();
     };
 
     const handleVideoEnded = () => {
+      clearBuffering();
       setHasEnded(true);
       setPlayRequested(false);
+    };
+
+    const handleVideoVolumeChange = (event: Event) => {
+      const video = event.currentTarget as HTMLVideoElement;
+      setIsMuted(video.muted || video.volume === 0);
     };
 
     const handleVideoTimeUpdate = (event: Event) => {
@@ -370,15 +338,31 @@ export function CreativeFrameworksPlayer({
       if (attachedVideo === video) return;
       if (attachedVideo) {
         attachedVideo.removeEventListener("play", handleVideoPlay);
+        attachedVideo.removeEventListener("playing", clearBuffering);
+        attachedVideo.removeEventListener("canplay", clearBuffering);
+        attachedVideo.removeEventListener("pause", clearBuffering);
+        attachedVideo.removeEventListener("seeked", clearBuffering);
+        attachedVideo.removeEventListener("waiting", startBufferingTimer);
+        attachedVideo.removeEventListener("stalled", startBufferingTimer);
+        attachedVideo.removeEventListener("volumechange", handleVideoVolumeChange);
         attachedVideo.removeEventListener("timeupdate", handleVideoTimeUpdate);
         attachedVideo.removeEventListener("ended", handleVideoEnded);
       }
+      clearBuffering();
       attachedVideo = video;
       videoElementRef.current = video;
       setVideoReady(Boolean(video));
       onVideoElementChange?.(video);
       if (video) {
+        setIsMuted(video.muted || video.volume === 0);
         video.addEventListener("play", handleVideoPlay);
+        video.addEventListener("playing", clearBuffering);
+        video.addEventListener("canplay", clearBuffering);
+        video.addEventListener("pause", clearBuffering);
+        video.addEventListener("seeked", clearBuffering);
+        video.addEventListener("waiting", startBufferingTimer);
+        video.addEventListener("stalled", startBufferingTimer);
+        video.addEventListener("volumechange", handleVideoVolumeChange);
         video.addEventListener("timeupdate", handleVideoTimeUpdate);
         video.addEventListener("ended", handleVideoEnded);
       }
@@ -469,6 +453,30 @@ export function CreativeFrameworksPlayer({
             )}
           </button>
         </div>
+      ) : null}
+
+      {((autoplay && !hasStarted) || (hasStarted && isBuffering)) && !hasFatalState ? (
+        <div
+          role="status"
+          aria-label="Loading video"
+          className="pointer-events-none absolute inset-0 z-20 flex items-center justify-center"
+        >
+          <div className="rounded-full bg-black/50 p-3">
+            <Loader2 className="h-10 w-10 animate-spin text-white" aria-hidden />
+          </div>
+        </div>
+      ) : null}
+
+      {hasStarted && isMuted && !hasFatalState ? (
+        <button
+          type="button"
+          onClick={handleUnmuteClick}
+          aria-label="Tap to unmute"
+          className="absolute right-3 top-3 z-30 flex items-center gap-1.5 rounded-full bg-black/60 px-3 py-1.5 text-xs font-medium text-white backdrop-blur-sm transition-colors hover:bg-black/80"
+        >
+          <VolumeX className="h-4 w-4 text-white" aria-hidden />
+          Tap to unmute
+        </button>
       ) : null}
 
       {hasFatalState && autoRetrying ? (

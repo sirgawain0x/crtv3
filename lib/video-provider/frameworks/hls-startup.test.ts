@@ -1,13 +1,20 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   FALLBACK_BANDWIDTH_BPS,
   HLS_STARTUP_TIMEOUT_MS,
   MAX_START_BANDWIDTH_BPS,
   WEAK_SIGNAL_MESSAGE,
+  buildFrameworksHlsConfig,
   buildWeakSignalHlsConfig,
   estimateInitialBandwidthBps,
+  installFrameworksHlsConfig,
   isWeakSignalError,
 } from "./hls-startup";
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+  vi.restoreAllMocks();
+});
 
 describe("weak-signal HLS startup", () => {
   it("gives startup 45 seconds instead of the SDK 10 second default", () => {
@@ -61,5 +68,59 @@ describe("weak-signal HLS startup", () => {
     expect(WEAK_SIGNAL_MESSAGE).toContain("too slow");
     expect(WEAK_SIGNAL_MESSAGE).toContain("Retry");
     expect(WEAK_SIGNAL_MESSAGE).not.toMatch(/HLS|manifest|fragment|ABR/i);
+  });
+
+  it("injects weak-signal hlsConfig through PlayerManager.prototype.initializePlayer", () => {
+    vi.stubGlobal("window", {});
+    const original = vi.fn();
+    class FakeManager {}
+    (FakeManager.prototype as Record<string, unknown>).initializePlayer = original;
+
+    expect(installFrameworksHlsConfig(FakeManager)).toBe(true);
+    // Idempotent: a second install does not wrap twice.
+    expect(installFrameworksHlsConfig(FakeManager)).toBe(true);
+
+    const mgr = new FakeManager() as {
+      initializePlayer: (
+        c: unknown,
+        s: unknown,
+        opts: Record<string, unknown>,
+        m: unknown,
+      ) => void;
+    };
+    mgr.initializePlayer("container", "streamInfo", { autoplay: true }, "managerOpts");
+
+    expect(original).toHaveBeenCalledTimes(1);
+    const passedOpts = original.mock.calls[0][2] as {
+      autoplay: boolean;
+      hlsConfig: Record<string, unknown>;
+    };
+    expect(passedOpts.autoplay).toBe(true);
+    expect(passedOpts.hlsConfig.manifestLoadingTimeOut).toBe(45_000);
+    expect(passedOpts.hlsConfig.startLevel).toBe(0);
+    expect(passedOpts.hlsConfig.manifestLoadPolicy).toBeDefined();
+    expect(buildFrameworksHlsConfig().fragLoadPolicy).toBeDefined();
+
+    // Caller-supplied hlsConfig keys win over injected defaults.
+    mgr.initializePlayer(
+      "container",
+      "streamInfo",
+      { autoplay: false, hlsConfig: { startLevel: 2 } },
+      "managerOpts",
+    );
+    const overriddenOpts = original.mock.calls[1][2] as {
+      autoplay: boolean;
+      hlsConfig: Record<string, unknown>;
+    };
+    expect(overriddenOpts.autoplay).toBe(false);
+    expect(overriddenOpts.hlsConfig.startLevel).toBe(2);
+    expect(overriddenOpts.hlsConfig.manifestLoadingTimeOut).toBe(45_000);
+  });
+
+  it("is a no-op during SSR when window is undefined", () => {
+    vi.stubGlobal("window", undefined);
+    class FakeManager {}
+    (FakeManager.prototype as Record<string, unknown>).initializePlayer = vi.fn();
+    expect(installFrameworksHlsConfig(FakeManager)).toBe(false);
   });
 });

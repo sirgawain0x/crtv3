@@ -46,6 +46,22 @@ export function estimateInitialBandwidthBps(
   return FALLBACK_BANDWIDTH_BPS;
 }
 
+export function shouldRetryFrameworksHls(
+  retryConfig: { maxNumRetry: number } | null | undefined,
+  retryCount: number,
+  isTimeout: boolean,
+  loaderResponse?: { code?: number },
+): boolean {
+  if (!retryConfig || retryCount >= retryConfig.maxNumRetry) return false;
+  const status = loaderResponse?.code;
+  if (typeof status === "number" && status >= 400 && status < 500) return false;
+  if (isTimeout) return true;
+  if (typeof status === "number" && status >= 500 && status < 600) return true;
+  if (status === 0) return true;
+  if (status === undefined) return true;
+  return false;
+}
+
 export function buildWeakSignalHlsConfig(
   downlinkMbps?: number | null,
 ): WeakSignalHlsConfig {
@@ -55,6 +71,133 @@ export function buildWeakSignalHlsConfig(
     capLevelToPlayerSize: true,
     startLevel: START_AT_LOWEST_RUNG,
   };
+}
+
+export function buildFrameworksHlsConfig(downlinkMbps?: number | null) {
+  return {
+    ...buildWeakSignalHlsConfig(downlinkMbps),
+    manifestLoadPolicy: {
+      default: {
+        maxTimeToFirstByteMs: 15_000,
+        maxLoadTimeMs: 30_000,
+        timeoutRetry: {
+          maxNumRetry: 3,
+          retryDelayMs: 1000,
+          maxRetryDelayMs: 8000,
+          backoff: "exponential",
+          shouldRetry: shouldRetryFrameworksHls,
+        },
+        errorRetry: {
+          maxNumRetry: 3,
+          retryDelayMs: 1000,
+          maxRetryDelayMs: 8000,
+          backoff: "exponential",
+          shouldRetry: shouldRetryFrameworksHls,
+        },
+      },
+    },
+    playlistLoadPolicy: {
+      default: {
+        maxTimeToFirstByteMs: 15_000,
+        maxLoadTimeMs: 20_000,
+        timeoutRetry: {
+          maxNumRetry: 2,
+          retryDelayMs: 1000,
+          maxRetryDelayMs: 6000,
+          backoff: "exponential",
+          shouldRetry: shouldRetryFrameworksHls,
+        },
+        errorRetry: {
+          maxNumRetry: 2,
+          retryDelayMs: 1000,
+          maxRetryDelayMs: 6000,
+          backoff: "exponential",
+          shouldRetry: shouldRetryFrameworksHls,
+        },
+      },
+    },
+    fragLoadPolicy: {
+      default: {
+        maxTimeToFirstByteMs: 15_000,
+        maxLoadTimeMs: 20_000,
+        timeoutRetry: {
+          maxNumRetry: 3,
+          retryDelayMs: 1000,
+          maxRetryDelayMs: 8000,
+          backoff: "exponential",
+          shouldRetry: shouldRetryFrameworksHls,
+        },
+        errorRetry: {
+          maxNumRetry: 3,
+          retryDelayMs: 1000,
+          maxRetryDelayMs: 8000,
+          backoff: "exponential",
+          shouldRetry: shouldRetryFrameworksHls,
+        },
+      },
+    },
+  };
+}
+
+const HLS_CONFIG_PATCHED = Symbol.for("crtv3.frameworksHlsConfig.patched");
+
+/** Read `navigator.connection.downlink` safely (returns undefined during SSR or on Safari/iOS). */
+export function readDownlinkMbps(): number | undefined {
+  if (typeof navigator === "undefined") return undefined;
+  try {
+    return (navigator as Navigator & { connection?: { downlink?: number } })
+      .connection?.downlink;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * Inject weak-signal `hlsConfig` into `PlayerManager.prototype.initializePlayer`.
+ *
+ * `player-react` and `PlayerController` strip `options.hlsConfig` before calling
+ * `PlayerManager`, so wrapping `initializePlayer` at the manager level is the
+ * deterministic point where `HlsJsPlayer` receives our 45s watchdog timeout,
+ * low starting rendition, and exponential retry policies.
+ */
+export function installFrameworksHlsConfig(managerClass: unknown): boolean {
+  if (typeof window === "undefined") return false;
+  const prototype = (managerClass as { prototype?: unknown } | null)?.prototype;
+  if (typeof prototype !== "object" || prototype === null) return false;
+  const record = prototype as Record<string | symbol, unknown>;
+  const original = record.initializePlayer;
+  if (typeof original !== "function") return false;
+  if (record[HLS_CONFIG_PATCHED]) return true;
+
+  const originalFn = original as (this: unknown, ...args: unknown[]) => unknown;
+  record.initializePlayer = function (this: unknown, ...args: unknown[]) {
+    let nextArgs = args;
+    try {
+      const candidate = args[2];
+      if (candidate && typeof candidate === "object" && !Array.isArray(candidate)) {
+        const playerOptions = candidate as Record<string, unknown>;
+        const existingHlsConfig =
+          playerOptions.hlsConfig &&
+          typeof playerOptions.hlsConfig === "object" &&
+          !Array.isArray(playerOptions.hlsConfig)
+            ? (playerOptions.hlsConfig as Record<string, unknown>)
+            : {};
+        nextArgs = [...args];
+        nextArgs[2] = {
+          ...playerOptions,
+          hlsConfig: {
+            ...buildFrameworksHlsConfig(readDownlinkMbps()),
+            ...existingHlsConfig,
+          },
+        };
+      }
+    } catch {
+      nextArgs = args;
+    }
+    return originalFn.apply(this, nextArgs);
+  };
+  record[HLS_CONFIG_PATCHED] = true;
+  return true;
 }
 
 export const WEAK_SIGNAL_MESSAGE =

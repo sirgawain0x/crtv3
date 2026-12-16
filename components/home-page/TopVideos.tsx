@@ -51,7 +51,6 @@ export function TopVideos({ videoProvider }: TopVideosProps = {}) {
   >({});
   const inFlightPlaybackRef = React.useRef<Set<string>>(new Set());
   const playbackFetchedAtRef = React.useRef<Record<string, number>>({});
-  const playbackSourcesRef = React.useRef<Record<string, Src[] | null>>({});
   const isMountedRef = React.useRef(true);
   const [loading, setLoading] = React.useState(true);
   const [error, setError] = React.useState<string | null>(null);
@@ -63,25 +62,14 @@ export function TopVideos({ videoProvider }: TopVideosProps = {}) {
     };
   }, []);
 
-  // Mirror for the freshness check so event handlers read current sources
-  // without re-subscribing the fetch callback to every state change.
-  React.useEffect(() => {
-    playbackSourcesRef.current = playbackSources;
-  }, [playbackSources]);
-
   const requestPlaybackSource = React.useCallback(async (video: VideoAsset) => {
     if (!video.playback_id || inFlightPlaybackRef.current.has(video.asset_id)) {
       return;
     }
 
-    // Reuse a prefetched source while its viewer token is still fresh, so a
-    // tap plays at once instead of fetching first (fetching on tap spends the
-    // tap's user gesture and forces a second tap on mobile).
-    const cached = playbackSourcesRef.current[video.asset_id];
-    if (
-      cached?.length &&
-      isPlaybackSourceFresh(playbackFetchedAtRef.current[video.asset_id])
-    ) {
+    // Only successful loads get a timestamp. Reuse them across hover, touch
+    // and click, even before React commits the session to the thumbnail.
+    if (isPlaybackSourceFresh(playbackFetchedAtRef.current[video.asset_id])) {
       return;
     }
 
@@ -94,6 +82,7 @@ export function TopVideos({ videoProvider }: TopVideosProps = {}) {
       if (useFrameworksPlayer) {
         const session = await fetchFrameworksPlaybackSession(video.playback_id);
         if (!isMountedRef.current) return;
+        playbackFetchedAtRef.current[video.asset_id] = Date.now();
         setFrameworksSessions((prev) => ({ ...prev, [video.asset_id]: session }));
         return;
       }
@@ -147,8 +136,6 @@ export function TopVideos({ videoProvider }: TopVideosProps = {}) {
         setError(null);
 
         // Fetch 11 videos to ensure we have 10 after excluding the hero video.
-        // Playback URLs are prefetched when a card appears on screen and reused
-        // while fresh, so a tap plays at once and the carousel renders immediately.
         logger.debug("Fetching trending videos from database...");
         const { data: trendingVideos } = await fetchPublishedVideos({
           limit: 11,
@@ -305,6 +292,8 @@ export function TopVideos({ videoProvider }: TopVideosProps = {}) {
                           title={video.title}
                           assetId={video.asset_id}
                           videoProvider={videoProvider}
+                          // Scrolling through the carousel alone can exhaust the signing limit.
+                          prefetchOnVisible={!useFrameworksPlayer}
                           frameworksSession={
                             frameworksSessions[video.asset_id] ?? null
                           }
