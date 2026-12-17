@@ -4,6 +4,7 @@ import { NextRequest } from "next/server";
 const {
   mockCheckBotId,
   mockRpc,
+  mockVideoAssetIn,
   mockSearchMeTokens,
   mockVerifyX402PaymentFromRequest,
   mockVerifyX402AuthorizationFromRequest,
@@ -13,6 +14,7 @@ const {
 } = vi.hoisted(() => ({
   mockCheckBotId: vi.fn(),
   mockRpc: vi.fn(),
+  mockVideoAssetIn: vi.fn(),
   mockSearchMeTokens: vi.fn(),
   mockVerifyX402PaymentFromRequest: vi.fn(),
   mockVerifyX402AuthorizationFromRequest: vi.fn(),
@@ -62,7 +64,14 @@ vi.mock("@/lib/utils/logger", () => ({
 vi.mock("@/lib/sdk/supabase/service", () => ({
   get supabaseService() {
     return mockSupabaseState.available
-      ? { rpc: (...args: unknown[]) => mockRpc(...args) }
+      ? {
+          rpc: (...args: unknown[]) => mockRpc(...args),
+          from: () => ({
+            select: () => ({
+              in: (...args: unknown[]) => mockVideoAssetIn(...args),
+            }),
+          }),
+        }
       : null;
   },
 }));
@@ -138,6 +147,10 @@ describe("search autocomplete routes platform API access", () => {
         };
       }
       return { data: [], error: null };
+    });
+    mockVideoAssetIn.mockResolvedValue({
+      data: [{ id: 42, asset_id: "asset-uuid-42", playback_id: "pb-42" }],
+      error: null,
     });
     mockSearchMeTokens.mockResolvedValue([
       { address: "0xtoken", name: "Creative Coin", symbol: "CRTV" },
@@ -300,4 +313,75 @@ describe("search autocomplete routes platform API access", () => {
       expect(res.headers.get("Access-Control-Allow-Origin")).toBe("*");
     },
   );
+
+  it("returns canonical assetId / playbackId / absolute playback url instead of numeric row id", async () => {
+    const req = new NextRequest("https://tv.creativeplatform.xyz/api/search/videos?q=creative", {
+      headers: { Authorization: "Bearer test_secret" },
+    });
+    const res = await getVideos(req);
+    expect(res.status).toBe(200);
+    const body = await res.json();
+    expect(body.results).toEqual([
+      {
+        id: "42",
+        assetId: "asset-uuid-42",
+        playbackId: "pb-42",
+        title: "Creative Clip",
+        thumbnailUrl: "https://example.com/thumb.png",
+        href: "/discover/asset-uuid-42",
+        url: "https://tv.creativeplatform.xyz/discover/asset-uuid-42",
+      },
+    ]);
+  });
+
+  it("falls back to /watch/<playbackId> when asset_id is null and drops unplayable rows", async () => {
+    mockRpc.mockResolvedValueOnce({
+      data: [
+        { id: 101, title: "Playback Only", thumbnail_url: null },
+        { id: 102, title: "Broken Row", thumbnail_url: null },
+      ],
+      error: null,
+    });
+    mockVideoAssetIn.mockResolvedValueOnce({
+      data: [
+        { id: 101, asset_id: null, playback_id: "pb-101" },
+        { id: 102, asset_id: null, playback_id: null },
+      ],
+      error: null,
+    });
+
+    const req = new NextRequest("https://tv.creativeplatform.xyz/api/search/videos?q=play", {
+      headers: { Authorization: "Bearer test_secret" },
+    });
+    const res = await getVideos(req);
+    expect(res.status).toBe(200);
+    const body = await res.json();
+    expect(body.results).toEqual([
+      {
+        id: "101",
+        playbackId: "pb-101",
+        title: "Playback Only",
+        href: "/watch/pb-101",
+        url: "https://tv.creativeplatform.xyz/watch/pb-101",
+      },
+    ]);
+  });
+
+  it("does NOT settle x402 payment when video_assets lookup fails", async () => {
+    mockVerifyX402AuthorizationFromRequest.mockResolvedValueOnce({
+      ok: true,
+      settle: mockSettleX402,
+    });
+    mockVideoAssetIn.mockResolvedValueOnce({
+      data: null,
+      error: { message: "secret internal asset table error" },
+    });
+    const req = new NextRequest("https://tv.creativeplatform.xyz/api/search/videos?q=creative", {
+      headers: { "PAYMENT-SIGNATURE": "valid_sig" },
+    });
+    const res = await getVideos(req);
+    expect(res.status).toBe(500);
+    expect(mockSettleX402).not.toHaveBeenCalled();
+    expect(await res.json()).toEqual({ error: "Search failed" });
+  });
 });
