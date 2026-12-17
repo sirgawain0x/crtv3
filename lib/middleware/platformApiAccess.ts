@@ -11,6 +11,7 @@ import {
   getX402PriceForResource,
   getX402Recipient,
   PLATFORM_API_CORS_HEADERS,
+  verifyX402AuthorizationFromRequest,
   verifyX402PaymentFromRequest,
 } from "@/lib/middleware/x402Gate";
 import { serverLogger } from "@/lib/utils/logger";
@@ -21,11 +22,32 @@ export type PlatformApiAccessTier = "admin" | "internal" | "x402" | "public";
 export type PlatformApiAccessOptions = {
   resource: string;
   priceUsdc?: string;
+  deferSettlement?: boolean;
 };
 
+export type PlatformApiDeferredSettlement = () => Promise<
+  { ok: true; paymentResponse: string } | { ok: false; response: NextResponse }
+>;
+
 export type PlatformApiAccessResult =
-  | { allowed: true; tier: PlatformApiAccessTier; keyId?: string; paymentResponse?: string }
+  | {
+      allowed: true;
+      tier: PlatformApiAccessTier;
+      keyId?: string;
+      paymentResponse?: string;
+      settlePayment?: PlatformApiDeferredSettlement;
+    }
   | { allowed: false; response: NextResponse };
+
+function isInternalKeyAllowedForRequest(
+  keyId: string | undefined,
+  request: NextRequest,
+): boolean {
+  if (keyId === "hermes") {
+    return request.method.toUpperCase() === "GET";
+  }
+  return true;
+}
 
 function unauthorizedResponse(message: string): NextResponse {
   return NextResponse.json(
@@ -119,7 +141,22 @@ export async function requirePlatformApiAccess(
   if (bearer) {
     const match = matchPlatformApiKey(bearer, keys);
     if (match && match.tier !== "partner") {
-        const rl = await rateLimiters.apiKey(request, `${match.tier}:${match.keyId ?? "admin"}`);
+      if (match.tier === "internal" && !isInternalKeyAllowedForRequest(match.keyId, request)) {
+        serverLogger.warn("[platformApiAccess] internal key denied for method", {
+          keyId: match.keyId,
+          method: request.method,
+          resource: options.resource,
+        });
+        return {
+          allowed: false,
+          response: NextResponse.json(
+            { error: "API key not permitted for this operation", code: "FORBIDDEN" },
+            { status: 403, headers: PLATFORM_API_CORS_HEADERS },
+          ),
+        };
+      }
+
+      const rl = await rateLimiters.apiKey(request, `${match.tier}:${match.keyId ?? "admin"}`);
         if (rl) {
           return {
             allowed: false,
@@ -169,26 +206,69 @@ export async function requirePlatformApiAccess(
   const paymentLimit = await rateLimiters.generous(request);
   if (paymentLimit) return { allowed: false, response: mergePlatformApiHeaders(paymentLimit) };
 
-  const payment = await verifyX402PaymentFromRequest(request, {
-    recipient,
-    priceUsdc,
-    resource: options.resource,
-  });
-  if (payment.ok) {
-    serverLogger.debug("[platformApiAccess] x402 payment verified", {
+  if (options.deferSettlement) {
+    const payment = await verifyX402AuthorizationFromRequest(request, {
+      recipient,
+      priceUsdc,
       resource: options.resource,
     });
-    return { allowed: true, tier: "x402", ...(payment.paymentResponse ? { paymentResponse: payment.paymentResponse } : {}) };
-  }
+    if (payment.ok) {
+      serverLogger.debug("[platformApiAccess] x402 authorization verified (deferred settlement)", {
+        resource: options.resource,
+      });
+      return {
+        allowed: true,
+        tier: "x402",
+        settlePayment: async () => {
+          const settled = await payment.settle();
+          if (settled.ok) {
+            serverLogger.debug("[platformApiAccess] x402 payment settled", {
+              resource: options.resource,
+            });
+            return { ok: true, paymentResponse: settled.paymentResponse };
+          }
+          return {
+            ok: false,
+            response: NextResponse.json(
+              { error: settled.error, code: "PAYMENT_INVALID" },
+              { status: settled.unavailable ? 503 : 402, headers: PLATFORM_API_CORS_HEADERS },
+            ),
+          };
+        },
+      };
+    }
 
-  if (payment.error !== "Missing payment proof") {
-    return {
-      allowed: false,
-      response: NextResponse.json(
-        { error: payment.error, code: "PAYMENT_INVALID" },
-        { status: payment.unavailable ? 503 : 402, headers: PLATFORM_API_CORS_HEADERS },
-      ),
-    };
+    if (payment.error !== "Missing payment proof") {
+      return {
+        allowed: false,
+        response: NextResponse.json(
+          { error: payment.error, code: "PAYMENT_INVALID" },
+          { status: payment.unavailable ? 503 : 402, headers: PLATFORM_API_CORS_HEADERS },
+        ),
+      };
+    }
+  } else {
+    const payment = await verifyX402PaymentFromRequest(request, {
+      recipient,
+      priceUsdc,
+      resource: options.resource,
+    });
+    if (payment.ok) {
+      serverLogger.debug("[platformApiAccess] x402 payment verified", {
+        resource: options.resource,
+      });
+      return { allowed: true, tier: "x402", ...(payment.paymentResponse ? { paymentResponse: payment.paymentResponse } : {}) };
+    }
+
+    if (payment.error !== "Missing payment proof") {
+      return {
+        allowed: false,
+        response: NextResponse.json(
+          { error: payment.error, code: "PAYMENT_INVALID" },
+          { status: payment.unavailable ? 503 : 402, headers: PLATFORM_API_CORS_HEADERS },
+        ),
+      };
+    }
   }
 
   return {

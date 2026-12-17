@@ -6,6 +6,7 @@ import {
 import { PLATFORM_API_CORS_HEADERS } from "@/lib/middleware/x402Gate";
 import { withPlatformApiPaymentHeaders } from "@/lib/payments/payment-response";
 import { meTokenSupabaseService } from "@/lib/sdk/supabase/metokens";
+import { serverLogger } from "@/lib/utils/logger";
 
 import { sanitizeAutocompleteQuery } from "@/lib/search/sanitize-autocomplete-query";
 
@@ -29,6 +30,7 @@ export async function GET(request: NextRequest) {
 
   const access = await requirePlatformApiAccess(request, {
     resource: "search.market",
+    deferSettlement: true,
   });
   if (!access.allowed) return access.response;
 
@@ -41,17 +43,26 @@ export async function GET(request: NextRequest) {
       type: "metoken" as const,
       href: `/market?search=${encodeURIComponent(t.symbol ?? t.name ?? "")}`,
     }));
+
+    if (access.settlePayment) {
+      const settled = await access.settlePayment();
+      if (!settled.ok) return settled.response;
+      return withPlatformApiPaymentHeaders(NextResponse.json({ results }), {
+        paymentResponse: settled.paymentResponse,
+      });
+    }
+
     return withPlatformApiPaymentHeaders(
       NextResponse.json({ results }),
       access
     );
   } catch (e) {
-    return withPlatformApiPaymentHeaders(
-      NextResponse.json(
-        { error: e instanceof Error ? e.message : "Search failed" },
-        { status: 500 }
-      ),
-      access
+    serverLogger.error("[search.market] query failed", {
+      error: e instanceof Error ? e.message : String(e),
+    });
+    return NextResponse.json(
+      { error: "Search failed" },
+      { status: 500, headers: PLATFORM_API_CORS_HEADERS }
     );
   }
 }

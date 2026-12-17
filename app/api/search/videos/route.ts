@@ -6,6 +6,7 @@ import {
 import { PLATFORM_API_CORS_HEADERS } from "@/lib/middleware/x402Gate";
 import { withPlatformApiPaymentHeaders } from "@/lib/payments/payment-response";
 import { supabaseService } from "@/lib/sdk/supabase/service";
+import { serverLogger } from "@/lib/utils/logger";
 
 import { sanitizeAutocompleteQuery } from "@/lib/search/sanitize-autocomplete-query";
 
@@ -36,6 +37,7 @@ export async function GET(request: NextRequest) {
 
   const access = await requirePlatformApiAccess(request, {
     resource: "search.videos",
+    deferSettlement: true,
   });
   if (!access.allowed) return access.response;
 
@@ -45,9 +47,10 @@ export async function GET(request: NextRequest) {
   });
 
   if (error) {
-    return withPlatformApiPaymentHeaders(
-      NextResponse.json({ error: error.message }, { status: 500 }),
-      access
+    serverLogger.error("[search.videos] query failed", { error: error.message });
+    return NextResponse.json(
+      { error: "Search failed" },
+      { status: 500, headers: PLATFORM_API_CORS_HEADERS }
     );
   }
 
@@ -59,6 +62,14 @@ export async function GET(request: NextRequest) {
       href: `/discover/${row.id}`,
     })
   );
+
+  if (access.settlePayment) {
+    const settled = await access.settlePayment();
+    if (!settled.ok) return settled.response;
+    return withPlatformApiPaymentHeaders(NextResponse.json({ results }), {
+      paymentResponse: settled.paymentResponse,
+    });
+  }
 
   return withPlatformApiPaymentHeaders(
     NextResponse.json({ results }),

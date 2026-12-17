@@ -6,12 +6,18 @@ const {
   mockRpc,
   mockSearchMeTokens,
   mockVerifyX402PaymentFromRequest,
+  mockVerifyX402AuthorizationFromRequest,
+  mockSettleX402,
+  mockServerLoggerError,
   mockSupabaseState,
 } = vi.hoisted(() => ({
   mockCheckBotId: vi.fn(),
   mockRpc: vi.fn(),
   mockSearchMeTokens: vi.fn(),
   mockVerifyX402PaymentFromRequest: vi.fn(),
+  mockVerifyX402AuthorizationFromRequest: vi.fn(),
+  mockSettleX402: vi.fn(),
+  mockServerLoggerError: vi.fn(),
   mockSupabaseState: { available: true },
 }));
 
@@ -41,10 +47,16 @@ vi.mock("@/lib/middleware/x402Gate", () => ({
   getX402Recipient: vi.fn(() => "0xrecipient"),
   verifyX402PaymentFromRequest: (...args: unknown[]) =>
     mockVerifyX402PaymentFromRequest(...args),
+  verifyX402AuthorizationFromRequest: (...args: unknown[]) =>
+    mockVerifyX402AuthorizationFromRequest(...args),
 }));
 
 vi.mock("@/lib/utils/logger", () => ({
-  serverLogger: { debug: vi.fn(), warn: vi.fn(), error: vi.fn() },
+  serverLogger: {
+    debug: vi.fn(),
+    warn: vi.fn(),
+    error: (...args: unknown[]) => mockServerLoggerError(...args),
+  },
 }));
 
 vi.mock("@/lib/sdk/supabase/service", () => ({
@@ -103,6 +115,14 @@ describe("search autocomplete routes platform API access", () => {
     mockVerifyX402PaymentFromRequest.mockResolvedValue({
       ok: false,
       error: "Missing payment proof",
+    });
+    mockVerifyX402AuthorizationFromRequest.mockResolvedValue({
+      ok: false,
+      error: "Missing payment proof",
+    });
+    mockSettleX402.mockResolvedValue({
+      ok: true,
+      paymentResponse: "settled_receipt_b64",
     });
     mockRpc.mockImplementation(async (fn: string) => {
       if (fn === "autocomplete_video_assets") {
@@ -171,7 +191,7 @@ describe("search autocomplete routes platform API access", () => {
   );
 
   it.each(SEARCH_ROUTES)(
-    "rejects short or missing query on $name with 400 before BotID or x402 payment settlement",
+    "rejects short or missing query on $name with 400 before BotID or x402 verification/settlement",
     async ({ path, get }) => {
       for (const suffix of ["", "?q=a"]) {
         const req = new NextRequest(`https://tv.creativeplatform.xyz${path}${suffix}`, {
@@ -179,7 +199,9 @@ describe("search autocomplete routes platform API access", () => {
         });
         const res = await get(req);
         expect(res.status).toBe(400);
+        expect(mockVerifyX402AuthorizationFromRequest).not.toHaveBeenCalled();
         expect(mockVerifyX402PaymentFromRequest).not.toHaveBeenCalled();
+        expect(mockSettleX402).not.toHaveBeenCalled();
         expect(mockCheckBotId).not.toHaveBeenCalled();
       }
     },
@@ -189,7 +211,7 @@ describe("search autocomplete routes platform API access", () => {
     { name: "videos", path: "/api/search/videos", get: getVideos },
     { name: "predictions", path: "/api/search/predictions", get: getPredictions },
   ])(
-    "returns 503 on $name when supabaseService is unavailable before BotID or x402 payment settlement",
+    "returns 503 on $name when supabaseService is unavailable before BotID or x402 verification/settlement",
     async ({ path, get }) => {
       mockSupabaseState.available = false;
       const req = new NextRequest(`https://tv.creativeplatform.xyz${path}?q=creative`, {
@@ -197,21 +219,78 @@ describe("search autocomplete routes platform API access", () => {
       });
       const res = await get(req);
       expect(res.status).toBe(503);
+      expect(mockVerifyX402AuthorizationFromRequest).not.toHaveBeenCalled();
       expect(mockVerifyX402PaymentFromRequest).not.toHaveBeenCalled();
+      expect(mockSettleX402).not.toHaveBeenCalled();
       expect(mockCheckBotId).not.toHaveBeenCalled();
     },
   );
 
-  it("returns 500 on predictions when Supabase RPC fails", async () => {
-    mockRpc.mockResolvedValueOnce({ data: null, error: { message: "db error" } });
-    const req = new NextRequest("https://tv.creativeplatform.xyz/api/search/predictions?q=creative", {
-      headers: { Authorization: "Bearer test_secret" },
-    });
-    const res = await getPredictions(req);
-    expect(res.status).toBe(500);
-    const body = await res.json();
-    expect(body.error).toBe("db error");
-  });
+  it.each(SEARCH_ROUTES)(
+    "settles x402 payment after successful query on $name and attaches PAYMENT-RESPONSE",
+    async ({ path, get }) => {
+      mockVerifyX402AuthorizationFromRequest.mockResolvedValueOnce({
+        ok: true,
+        settle: mockSettleX402,
+      });
+      const req = new NextRequest(`https://tv.creativeplatform.xyz${path}?q=creative`, {
+        headers: { "PAYMENT-SIGNATURE": "valid_sig" },
+      });
+      const res = await get(req);
+      expect(res.status).toBe(200);
+      expect(mockSettleX402).toHaveBeenCalledOnce();
+      expect(res.headers.get("PAYMENT-RESPONSE")).toBe("settled_receipt_b64");
+      expect(res.headers.get("Cache-Control")).toBe("private, no-store");
+    },
+  );
+
+  it.each(SEARCH_ROUTES)(
+    "does NOT settle x402 payment and returns generic 500 error when DB fails on $name",
+    async ({ name, path, get }) => {
+      mockVerifyX402AuthorizationFromRequest.mockResolvedValueOnce({
+        ok: true,
+        settle: mockSettleX402,
+      });
+      if (name === "market") {
+        mockSearchMeTokens.mockRejectedValueOnce(new Error("secret internal postgres error"));
+      } else {
+        mockRpc.mockResolvedValueOnce({
+          data: null,
+          error: { message: "secret internal supabase relation error" },
+        });
+      }
+      const req = new NextRequest(`https://tv.creativeplatform.xyz${path}?q=creative`, {
+        headers: { "PAYMENT-SIGNATURE": "valid_sig" },
+      });
+      const res = await get(req);
+      expect(res.status).toBe(500);
+      expect(mockSettleX402).not.toHaveBeenCalled();
+      expect(mockServerLoggerError).toHaveBeenCalledOnce();
+      const body = await res.json();
+      expect(body).toEqual({ error: "Search failed" });
+    },
+  );
+
+  it.each(SEARCH_ROUTES)(
+    "returns 402 without results when deferred x402 settlement fails on $name",
+    async ({ path, get }) => {
+      mockSettleX402.mockResolvedValueOnce({
+        ok: false,
+        error: "Payment settlement not confirmed",
+      });
+      mockVerifyX402AuthorizationFromRequest.mockResolvedValueOnce({
+        ok: true,
+        settle: mockSettleX402,
+      });
+      const req = new NextRequest(`https://tv.creativeplatform.xyz${path}?q=creative`, {
+        headers: { "PAYMENT-SIGNATURE": "valid_sig" },
+      });
+      const res = await get(req);
+      expect(res.status).toBe(402);
+      const body = await res.json();
+      expect(body.results).toBeUndefined();
+    },
+  );
 
   it.each(SEARCH_ROUTES)(
     "handles OPTIONS preflight on $name",

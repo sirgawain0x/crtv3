@@ -2,6 +2,7 @@ import { describe, expect, it, vi, beforeEach, afterEach } from "vitest";
 import { NextRequest } from "next/server";
 
 const mockVerifyX402PaymentFromRequest = vi.fn();
+const mockVerifyX402AuthorizationFromRequest = vi.fn();
 const mockCheckBotId = vi.fn();
 vi.mock("botid/server", () => ({ checkBotId: (...args: unknown[]) => mockCheckBotId(...args) }));
 
@@ -24,6 +25,8 @@ vi.mock("@/lib/middleware/x402Gate", () => ({
   getX402Recipient: vi.fn(() => "0xrecipient"),
   verifyX402PaymentFromRequest: (...args: unknown[]) =>
     mockVerifyX402PaymentFromRequest(...args),
+  verifyX402AuthorizationFromRequest: (...args: unknown[]) =>
+    mockVerifyX402AuthorizationFromRequest(...args),
 }));
 
 vi.mock("@/lib/utils/logger", () => ({
@@ -253,6 +256,63 @@ describe("production cost boundaries", () => {
       headers: { "Sec-Fetch-Site": "same-origin" },
     }), { resource: "rpc.story" });
     expect(result.allowed).toBe(false);
+  });
+
+  it("allows the hermes internal key on GET and denies it with 403 on mutations", async () => {
+    vi.stubEnv("PLATFORM_API_ACCESS_ENABLED", "true");
+    vi.stubEnv("CREATIVE_PLATFORM_INTERNAL_API_KEYS", "hermes:hermes_secret,creative-guide:guide_secret");
+
+    const getRes = await requirePlatformApiAccess(new NextRequest("http://localhost/api/search/videos", {
+      method: "GET",
+      headers: { Authorization: "Bearer hermes_secret" },
+    }), { resource: "search.videos" });
+    expect(getRes).toEqual({ allowed: true, tier: "internal", keyId: "hermes" });
+
+    const postRes = await requirePlatformApiAccess(new NextRequest("http://localhost/api/agent/creative-tv", {
+      method: "POST",
+      headers: { Authorization: "Bearer hermes_secret" },
+    }), { resource: "agent.access" });
+    expect(postRes.allowed).toBe(false);
+    if (!postRes.allowed) {
+      expect(postRes.response.status).toBe(403);
+    }
+
+    const guidePostRes = await requirePlatformApiAccess(new NextRequest("http://localhost/api/agent/creative-tv", {
+      method: "POST",
+      headers: { Authorization: "Bearer guide_secret" },
+    }), { resource: "agent.access" });
+    expect(guidePostRes).toEqual({ allowed: true, tier: "internal", keyId: "creative-guide" });
+  });
+
+  it("defers x402 settlement when deferSettlement is enabled and propagates settlement failures", async () => {
+    vi.stubEnv("PLATFORM_API_ACCESS_ENABLED", "true");
+    vi.stubEnv("X402_API_RECIPIENT", "0x31ee83aef931a1af321c505053040e98545a5614");
+    const mockSettle = vi
+      .fn()
+      .mockResolvedValueOnce({ ok: true, paymentResponse: "receipt_ok" })
+      .mockResolvedValueOnce({ ok: false, error: "Payment settlement not confirmed" });
+    mockVerifyX402AuthorizationFromRequest.mockResolvedValue({ ok: true, settle: mockSettle });
+
+    const first = await requirePlatformApiAccess(new NextRequest("http://localhost/api/search/videos", {
+      headers: { "PAYMENT-SIGNATURE": "sig" },
+    }), { resource: "search.videos", deferSettlement: true });
+    expect(first.allowed).toBe(true);
+    expect(mockSettle).not.toHaveBeenCalled();
+    expect(mockVerifyX402PaymentFromRequest).not.toHaveBeenCalled();
+    if (first.allowed && first.settlePayment) {
+      expect(await first.settlePayment()).toEqual({ ok: true, paymentResponse: "receipt_ok" });
+      expect(mockSettle).toHaveBeenCalledOnce();
+    }
+
+    const second = await requirePlatformApiAccess(new NextRequest("http://localhost/api/search/videos", {
+      headers: { "PAYMENT-SIGNATURE": "sig" },
+    }), { resource: "search.videos", deferSettlement: true });
+    expect(second.allowed).toBe(true);
+    if (second.allowed && second.settlePayment) {
+      const failed = await second.settlePayment();
+      expect(failed.ok).toBe(false);
+      if (!failed.ok) expect(failed.response.status).toBe(402);
+    }
   });
 
 });
