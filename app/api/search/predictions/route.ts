@@ -3,6 +3,7 @@ import {
   platformApiOptionsResponse,
   requirePlatformApiAccess,
 } from "@/lib/middleware/platformApiAccess";
+import { PLATFORM_API_CORS_HEADERS } from "@/lib/middleware/x402Gate";
 import { withPlatformApiPaymentHeaders } from "@/lib/payments/payment-response";
 import { supabaseService } from "@/lib/sdk/supabase/service";
 
@@ -11,11 +12,6 @@ import { sanitizeAutocompleteQuery } from "@/lib/search/sanitize-autocomplete-qu
 export const OPTIONS = platformApiOptionsResponse;
 
 export async function GET(request: NextRequest) {
-  const access = await requirePlatformApiAccess(request, {
-    resource: "search.predictions",
-  });
-  if (!access.allowed) return access.response;
-
   const q = sanitizeAutocompleteQuery(
     request.nextUrl.searchParams.get("q") ?? ""
   );
@@ -25,18 +21,23 @@ export async function GET(request: NextRequest) {
   );
 
   if (q.length < 2) {
-    return withPlatformApiPaymentHeaders(
-      NextResponse.json({ results: [] }),
-      access
+    return NextResponse.json(
+      { error: "Query parameter 'q' must be at least 2 characters", results: [] },
+      { status: 400, headers: PLATFORM_API_CORS_HEADERS }
     );
   }
 
   if (!supabaseService) {
-    return withPlatformApiPaymentHeaders(
-      NextResponse.json({ results: [] }),
-      access
+    return NextResponse.json(
+      { error: "Search service unavailable" },
+      { status: 503, headers: PLATFORM_API_CORS_HEADERS }
     );
   }
+
+  const access = await requirePlatformApiAccess(request, {
+    resource: "search.predictions",
+  });
+  if (!access.allowed) return access.response;
 
   const { data, error } = await supabaseService.rpc(
     "autocomplete_prediction_creations",
@@ -48,7 +49,7 @@ export async function GET(request: NextRequest) {
 
   if (error) {
     return withPlatformApiPaymentHeaders(
-      NextResponse.json({ results: [] }),
+      NextResponse.json({ error: error.message }, { status: 500 }),
       access
     );
   }

@@ -3,6 +3,7 @@ import {
   platformApiOptionsResponse,
   requirePlatformApiAccess,
 } from "@/lib/middleware/platformApiAccess";
+import { PLATFORM_API_CORS_HEADERS } from "@/lib/middleware/x402Gate";
 import { withPlatformApiPaymentHeaders } from "@/lib/payments/payment-response";
 import { meTokenSupabaseService } from "@/lib/sdk/supabase/metokens";
 
@@ -11,11 +12,6 @@ import { sanitizeAutocompleteQuery } from "@/lib/search/sanitize-autocomplete-qu
 export const OPTIONS = platformApiOptionsResponse;
 
 export async function GET(request: NextRequest) {
-  const access = await requirePlatformApiAccess(request, {
-    resource: "search.market",
-  });
-  if (!access.allowed) return access.response;
-
   const q = sanitizeAutocompleteQuery(
     request.nextUrl.searchParams.get("q") ?? ""
   );
@@ -25,11 +21,16 @@ export async function GET(request: NextRequest) {
   );
 
   if (q.length < 2) {
-    return withPlatformApiPaymentHeaders(
-      NextResponse.json({ results: [] }),
-      access
+    return NextResponse.json(
+      { error: "Query parameter 'q' must be at least 2 characters", results: [] },
+      { status: 400, headers: PLATFORM_API_CORS_HEADERS }
     );
   }
+
+  const access = await requirePlatformApiAccess(request, {
+    resource: "search.market",
+  });
+  if (!access.allowed) return access.response;
 
   try {
     const tokens = await meTokenSupabaseService.searchMeTokens(q, limit);

@@ -6,11 +6,13 @@ const {
   mockRpc,
   mockSearchMeTokens,
   mockVerifyX402PaymentFromRequest,
+  mockSupabaseState,
 } = vi.hoisted(() => ({
   mockCheckBotId: vi.fn(),
   mockRpc: vi.fn(),
   mockSearchMeTokens: vi.fn(),
   mockVerifyX402PaymentFromRequest: vi.fn(),
+  mockSupabaseState: { available: true },
 }));
 
 vi.mock("botid/server", () => ({
@@ -46,8 +48,10 @@ vi.mock("@/lib/utils/logger", () => ({
 }));
 
 vi.mock("@/lib/sdk/supabase/service", () => ({
-  supabaseService: {
-    rpc: (...args: unknown[]) => mockRpc(...args),
+  get supabaseService() {
+    return mockSupabaseState.available
+      ? { rpc: (...args: unknown[]) => mockRpc(...args) }
+      : null;
   },
 }));
 
@@ -88,6 +92,7 @@ describe("search autocomplete routes platform API access", () => {
     process.env.PLATFORM_API_ACCESS_ENABLED = "true";
     process.env.CREATIVE_PLATFORM_INTERNAL_API_KEYS = "hermes:test_secret";
     process.env.X402_API_RECIPIENT = "0x31ee83aef931a1af321c505053040e98545a5614";
+    mockSupabaseState.available = true;
 
     mockCheckBotId.mockResolvedValue({
       isHuman: true,
@@ -164,6 +169,49 @@ describe("search autocomplete routes platform API access", () => {
       });
     },
   );
+
+  it.each(SEARCH_ROUTES)(
+    "rejects short or missing query on $name with 400 before BotID or x402 payment settlement",
+    async ({ path, get }) => {
+      for (const suffix of ["", "?q=a"]) {
+        const req = new NextRequest(`https://tv.creativeplatform.xyz${path}${suffix}`, {
+          headers: { "PAYMENT-SIGNATURE": "fake_sig" },
+        });
+        const res = await get(req);
+        expect(res.status).toBe(400);
+        expect(mockVerifyX402PaymentFromRequest).not.toHaveBeenCalled();
+        expect(mockCheckBotId).not.toHaveBeenCalled();
+      }
+    },
+  );
+
+  it.each([
+    { name: "videos", path: "/api/search/videos", get: getVideos },
+    { name: "predictions", path: "/api/search/predictions", get: getPredictions },
+  ])(
+    "returns 503 on $name when supabaseService is unavailable before BotID or x402 payment settlement",
+    async ({ path, get }) => {
+      mockSupabaseState.available = false;
+      const req = new NextRequest(`https://tv.creativeplatform.xyz${path}?q=creative`, {
+        headers: { "PAYMENT-SIGNATURE": "fake_sig" },
+      });
+      const res = await get(req);
+      expect(res.status).toBe(503);
+      expect(mockVerifyX402PaymentFromRequest).not.toHaveBeenCalled();
+      expect(mockCheckBotId).not.toHaveBeenCalled();
+    },
+  );
+
+  it("returns 500 on predictions when Supabase RPC fails", async () => {
+    mockRpc.mockResolvedValueOnce({ data: null, error: { message: "db error" } });
+    const req = new NextRequest("https://tv.creativeplatform.xyz/api/search/predictions?q=creative", {
+      headers: { Authorization: "Bearer test_secret" },
+    });
+    const res = await getPredictions(req);
+    expect(res.status).toBe(500);
+    const body = await res.json();
+    expect(body.error).toBe("db error");
+  });
 
   it.each(SEARCH_ROUTES)(
     "handles OPTIONS preflight on $name",
