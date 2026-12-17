@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
+import { getCostProtectedRoute } from "@/lib/middleware/cost-protected-routes";
 import { rateLimiters } from "@/lib/middleware/rateLimit";
 import {
   extractBearerToken,
@@ -39,12 +40,34 @@ export type PlatformApiAccessResult =
     }
   | { allowed: false; response: NextResponse };
 
+const HERMES_ALLOWED_READ_RESOURCES = new Set<string>([
+  "search.videos",
+  "search.market",
+  "search.predictions",
+  "market.tokens",
+  "market.fresh",
+  "market.history",
+  "metokens.list",
+  "metokens.info",
+  "metokens.stats",
+  "metokens.transactions",
+  "earn.vault",
+  "predictions.claim-status",
+  "predictions.stake-stats",
+  "predictions.by-video",
+  "predictions.precog",
+]);
+
 function isInternalKeyAllowedForRequest(
   keyId: string | undefined,
   request: NextRequest,
+  resource: string,
 ): boolean {
   if (keyId === "hermes") {
-    return request.method.toUpperCase() === "GET";
+    if (request.method.toUpperCase() !== "GET") return false;
+    if (!HERMES_ALLOWED_READ_RESOURCES.has(resource)) return false;
+    const matchedRoute = getCostProtectedRoute(request.nextUrl.pathname, "GET");
+    return matchedRoute?.resource === resource;
   }
   return true;
 }
@@ -141,10 +164,14 @@ export async function requirePlatformApiAccess(
   if (bearer) {
     const match = matchPlatformApiKey(bearer, keys);
     if (match && match.tier !== "partner") {
-      if (match.tier === "internal" && !isInternalKeyAllowedForRequest(match.keyId, request)) {
-        serverLogger.warn("[platformApiAccess] internal key denied for method", {
+      if (
+        match.tier === "internal" &&
+        !isInternalKeyAllowedForRequest(match.keyId, request, options.resource)
+      ) {
+        serverLogger.warn("[platformApiAccess] internal key denied for operation", {
           keyId: match.keyId,
           method: request.method,
+          pathname: request.nextUrl.pathname,
           resource: options.resource,
         });
         return {

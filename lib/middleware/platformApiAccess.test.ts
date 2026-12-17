@@ -258,23 +258,50 @@ describe("production cost boundaries", () => {
     expect(result.allowed).toBe(false);
   });
 
-  it("allows the hermes internal key on GET and denies it with 403 on mutations", async () => {
+  it("allows the hermes internal key only on explicitly allowlisted read-only GET routes", async () => {
     vi.stubEnv("PLATFORM_API_ACCESS_ENABLED", "true");
     vi.stubEnv("CREATIVE_PLATFORM_INTERNAL_API_KEYS", "hermes:hermes_secret,creative-guide:guide_secret");
 
-    const getRes = await requirePlatformApiAccess(new NextRequest("http://localhost/api/search/videos", {
-      method: "GET",
-      headers: { Authorization: "Bearer hermes_secret" },
-    }), { resource: "search.videos" });
-    expect(getRes).toEqual({ allowed: true, tier: "internal", keyId: "hermes" });
+    const allowedReadCases = [
+      { path: "/api/search/videos", resource: "search.videos" },
+      { path: "/api/market/tokens", resource: "market.tokens" },
+      { path: "/api/metokens/0xabc/stats", resource: "metokens.stats" },
+      { path: "/api/earn/vault", resource: "earn.vault" },
+      { path: "/api/predictions/by-video", resource: "predictions.by-video" },
+    ];
+    for (const { path, resource } of allowedReadCases) {
+      const res = await requirePlatformApiAccess(
+        new NextRequest(`http://localhost${path}`, {
+          method: "GET",
+          headers: { Authorization: "Bearer hermes_secret" },
+        }),
+        { resource },
+      );
+      expect(res).toEqual({ allowed: true, tier: "internal", keyId: "hermes" });
+    }
 
-    const postRes = await requirePlatformApiAccess(new NextRequest("http://localhost/api/agent/creative-tv", {
-      method: "POST",
-      headers: { Authorization: "Bearer hermes_secret" },
-    }), { resource: "agent.access" });
-    expect(postRes.allowed).toBe(false);
-    if (!postRes.allowed) {
-      expect(postRes.response.status).toBe(403);
+    const deniedCases = [
+      // State-mutating GET (sync-views updates stored view counts)
+      { path: "/api/video-assets/sync-views/pb_123", method: "GET", resource: "views.metrics" },
+      // Non-allowlisted read resource
+      { path: "/api/earn/position", method: "GET", resource: "earn.position" },
+      // Path-to-resource mismatch (sync-views path cannot borrow an allowlisted resource name)
+      { path: "/api/video-assets/sync-views/pb_123", method: "GET", resource: "search.videos" },
+      // Mutations
+      { path: "/api/agent/creative-tv", method: "POST", resource: "agent.access" },
+    ];
+    for (const { path, method, resource } of deniedCases) {
+      const res = await requirePlatformApiAccess(
+        new NextRequest(`http://localhost${path}`, {
+          method,
+          headers: { Authorization: "Bearer hermes_secret" },
+        }),
+        { resource },
+      );
+      expect(res.allowed).toBe(false);
+      if (!res.allowed) {
+        expect(res.response.status).toBe(403);
+      }
     }
 
     const guidePostRes = await requirePlatformApiAccess(new NextRequest("http://localhost/api/agent/creative-tv", {
