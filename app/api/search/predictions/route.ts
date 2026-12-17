@@ -1,17 +1,20 @@
 import { NextRequest, NextResponse } from "next/server";
-import { checkBotIdDeep } from "@/lib/middleware/botIdGuard";
-import { rateLimiters } from "@/lib/middleware/rateLimit";
+import {
+  platformApiOptionsResponse,
+  requirePlatformApiAccess,
+} from "@/lib/middleware/platformApiAccess";
+import { withPlatformApiPaymentHeaders } from "@/lib/payments/payment-response";
 import { supabaseService } from "@/lib/sdk/supabase/service";
 
 import { sanitizeAutocompleteQuery } from "@/lib/search/sanitize-autocomplete-query";
 
+export const OPTIONS = platformApiOptionsResponse;
+
 export async function GET(request: NextRequest) {
-  const verification = await checkBotIdDeep();
-  if (verification.isBot) {
-    return NextResponse.json({ error: "Access denied" }, { status: 403 });
-  }
-  const rl = await rateLimiters.generous(request);
-  if (rl) return rl;
+  const access = await requirePlatformApiAccess(request, {
+    resource: "search.predictions",
+  });
+  if (!access.allowed) return access.response;
 
   const q = sanitizeAutocompleteQuery(
     request.nextUrl.searchParams.get("q") ?? ""
@@ -22,11 +25,17 @@ export async function GET(request: NextRequest) {
   );
 
   if (q.length < 2) {
-    return NextResponse.json({ results: [] });
+    return withPlatformApiPaymentHeaders(
+      NextResponse.json({ results: [] }),
+      access
+    );
   }
 
   if (!supabaseService) {
-    return NextResponse.json({ results: [] });
+    return withPlatformApiPaymentHeaders(
+      NextResponse.json({ results: [] }),
+      access
+    );
   }
 
   const { data, error } = await supabaseService.rpc(
@@ -38,7 +47,10 @@ export async function GET(request: NextRequest) {
   );
 
   if (error) {
-    return NextResponse.json({ results: [] });
+    return withPlatformApiPaymentHeaders(
+      NextResponse.json({ results: [] }),
+      access
+    );
   }
 
   const results = (data ?? [])
@@ -56,5 +68,8 @@ export async function GET(request: NextRequest) {
       })
     );
 
-  return NextResponse.json({ results });
+  return withPlatformApiPaymentHeaders(
+    NextResponse.json({ results }),
+    access
+  );
 }

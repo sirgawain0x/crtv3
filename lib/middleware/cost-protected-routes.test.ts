@@ -18,4 +18,12 @@ describe('paid route matching', () => {
     expect(isCostProtectedRoute('/api/metokens/indexer/cron', 'GET')).toBe(false);
     expect(isCostProtectedRoute('/api/market/tokens/0xabc/fresh/extra', 'GET')).toBe(false);
   });
+  it('covers autocomplete search routes for GET and OPTIONS', () => {
+    expect(getCostProtectedRoute('/api/search/videos', 'GET')?.resource).toBe('search.videos');
+    expect(getCostProtectedRoute('/api/search/market', 'GET')?.resource).toBe('search.market');
+    expect(getCostProtectedRoute('/api/search/predictions', 'GET')?.resource).toBe('search.predictions');
+    expect(isCostProtectedRoute('/api/search/videos', 'OPTIONS')).toBe(true);
+    expect(isCostProtectedRoute('/api/search/market', 'OPTIONS')).toBe(true);
+    expect(isCostProtectedRoute('/api/search/predictions', 'OPTIONS')).toBe(true);
+  });
 });
