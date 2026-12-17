@@ -79,8 +79,10 @@ export async function GET(request: NextRequest) {
     let meTokens = type === 'content_coin' ? [] : await meTokenSupabaseService.getAllMeTokens(meTokenOptions);
 
     // If Supabase has very few tokens, try to sync from subgraph (similar to profile page)
-    // This ensures the market shows data even if Supabase hasn't been fully synced yet
-    if (type !== 'content_coin' && meTokens.length < 5 && !search) {
+    // This ensures the market shows data even if Supabase hasn't been fully synced yet.
+    // Skip for read-only Hermes requests so GET /api/market/tokens has no write side effects.
+    const isHermesReadOnly = access.tier === 'internal' && access.keyId === 'hermes';
+    if (type !== 'content_coin' && meTokens.length < 5 && !search && !isHermesReadOnly) {
       try {
         serverLogger.debug('Market API: Supabase has few tokens, checking subgraph for sync...');
 

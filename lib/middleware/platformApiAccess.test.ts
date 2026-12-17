@@ -2,6 +2,7 @@ import { describe, expect, it, vi, beforeEach, afterEach } from "vitest";
 import { NextRequest } from "next/server";
 
 const mockVerifyX402PaymentFromRequest = vi.fn();
+const mockVerifyX402AuthorizationFromRequest = vi.fn();
 const mockCheckBotId = vi.fn();
 vi.mock("botid/server", () => ({ checkBotId: (...args: unknown[]) => mockCheckBotId(...args) }));
 
@@ -24,6 +25,8 @@ vi.mock("@/lib/middleware/x402Gate", () => ({
   getX402Recipient: vi.fn(() => "0xrecipient"),
   verifyX402PaymentFromRequest: (...args: unknown[]) =>
     mockVerifyX402PaymentFromRequest(...args),
+  verifyX402AuthorizationFromRequest: (...args: unknown[]) =>
+    mockVerifyX402AuthorizationFromRequest(...args),
 }));
 
 vi.mock("@/lib/utils/logger", () => ({
@@ -253,6 +256,90 @@ describe("production cost boundaries", () => {
       headers: { "Sec-Fetch-Site": "same-origin" },
     }), { resource: "rpc.story" });
     expect(result.allowed).toBe(false);
+  });
+
+  it("allows the hermes internal key only on explicitly allowlisted read-only GET routes", async () => {
+    vi.stubEnv("PLATFORM_API_ACCESS_ENABLED", "true");
+    vi.stubEnv("CREATIVE_PLATFORM_INTERNAL_API_KEYS", "hermes:hermes_secret,creative-guide:guide_secret");
+
+    const allowedReadCases = [
+      { path: "/api/search/videos", resource: "search.videos" },
+      { path: "/api/market/tokens", resource: "market.tokens" },
+      { path: "/api/metokens/0xabc/stats", resource: "metokens.stats" },
+      { path: "/api/earn/vault", resource: "earn.vault" },
+      { path: "/api/predictions/by-video", resource: "predictions.by-video" },
+    ];
+    for (const { path, resource } of allowedReadCases) {
+      const res = await requirePlatformApiAccess(
+        new NextRequest(`http://localhost${path}`, {
+          method: "GET",
+          headers: { Authorization: "Bearer hermes_secret" },
+        }),
+        { resource },
+      );
+      expect(res).toEqual({ allowed: true, tier: "internal", keyId: "hermes" });
+    }
+
+    const deniedCases = [
+      // State-mutating GET (sync-views updates stored view counts)
+      { path: "/api/video-assets/sync-views/pb_123", method: "GET", resource: "views.metrics" },
+      // Non-allowlisted read resource
+      { path: "/api/earn/position", method: "GET", resource: "earn.position" },
+      // Path-to-resource mismatch (sync-views path cannot borrow an allowlisted resource name)
+      { path: "/api/video-assets/sync-views/pb_123", method: "GET", resource: "search.videos" },
+      // Mutations
+      { path: "/api/agent/creative-tv", method: "POST", resource: "agent.access" },
+    ];
+    for (const { path, method, resource } of deniedCases) {
+      const res = await requirePlatformApiAccess(
+        new NextRequest(`http://localhost${path}`, {
+          method,
+          headers: { Authorization: "Bearer hermes_secret" },
+        }),
+        { resource },
+      );
+      expect(res.allowed).toBe(false);
+      if (!res.allowed) {
+        expect(res.response.status).toBe(403);
+      }
+    }
+
+    const guidePostRes = await requirePlatformApiAccess(new NextRequest("http://localhost/api/agent/creative-tv", {
+      method: "POST",
+      headers: { Authorization: "Bearer guide_secret" },
+    }), { resource: "agent.access" });
+    expect(guidePostRes).toEqual({ allowed: true, tier: "internal", keyId: "creative-guide" });
+  });
+
+  it("defers x402 settlement when deferSettlement is enabled and propagates settlement failures", async () => {
+    vi.stubEnv("PLATFORM_API_ACCESS_ENABLED", "true");
+    vi.stubEnv("X402_API_RECIPIENT", "0x31ee83aef931a1af321c505053040e98545a5614");
+    const mockSettle = vi
+      .fn()
+      .mockResolvedValueOnce({ ok: true, paymentResponse: "receipt_ok" })
+      .mockResolvedValueOnce({ ok: false, error: "Payment settlement not confirmed" });
+    mockVerifyX402AuthorizationFromRequest.mockResolvedValue({ ok: true, settle: mockSettle });
+
+    const first = await requirePlatformApiAccess(new NextRequest("http://localhost/api/search/videos", {
+      headers: { "PAYMENT-SIGNATURE": "sig" },
+    }), { resource: "search.videos", deferSettlement: true });
+    expect(first.allowed).toBe(true);
+    expect(mockSettle).not.toHaveBeenCalled();
+    expect(mockVerifyX402PaymentFromRequest).not.toHaveBeenCalled();
+    if (first.allowed && first.settlePayment) {
+      expect(await first.settlePayment()).toEqual({ ok: true, paymentResponse: "receipt_ok" });
+      expect(mockSettle).toHaveBeenCalledOnce();
+    }
+
+    const second = await requirePlatformApiAccess(new NextRequest("http://localhost/api/search/videos", {
+      headers: { "PAYMENT-SIGNATURE": "sig" },
+    }), { resource: "search.videos", deferSettlement: true });
+    expect(second.allowed).toBe(true);
+    if (second.allowed && second.settlePayment) {
+      const failed = await second.settlePayment();
+      expect(failed.ok).toBe(false);
+      if (!failed.ok) expect(failed.response.status).toBe(402);
+    }
   });
 
 });

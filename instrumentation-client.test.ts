@@ -44,3 +44,17 @@ it('registers Stock Vault waitlist and admin routes with BotID deep analysis', a
     ).toEqual([{ ...expected, ...BOTID_DEEP_ANALYSIS_OPTIONS }]);
   }
 });
+
+it('registers autocomplete search routes once with BotID basic verification', async () => {
+  await import('./instrumentation-client');
+  const routes = initBotId.mock.calls[0][0].protect;
+
+  for (const path of ['/api/search/videos', '/api/search/market', '/api/search/predictions']) {
+    expect(
+      routes.filter(
+        (route: { path: string; method: string }) =>
+          route.path === path && route.method === 'GET',
+      ),
+    ).toEqual([{ path, method: 'GET', advancedOptions: { checkLevel: 'basic' } }]);
+  }
+});

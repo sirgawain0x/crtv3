@@ -210,6 +210,21 @@ export const COST_PROTECTED_ROUTES = [
     "path": "/api/livepeer/stream/*/recording",
     "method": "POST",
     "resource": "agent.access"
+  },
+  {
+    "path": "/api/search/videos",
+    "method": "GET",
+    "resource": "search.videos"
+  },
+  {
+    "path": "/api/search/market",
+    "method": "GET",
+    "resource": "search.market"
+  },
+  {
+    "path": "/api/search/predictions",
+    "method": "GET",
+    "resource": "search.predictions"
   }
 ] as const;
 

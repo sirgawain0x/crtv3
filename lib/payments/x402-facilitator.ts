@@ -11,6 +11,17 @@ export type FacilitatedPaymentResult =
   | { ok: true; paymentResponse: string }
   | { ok: false; error: string; unavailable?: boolean };
 
+export interface VerifiedX402Payment {
+  facilitator: HTTPFacilitatorClient;
+  payment: PaymentPayload;
+  requirements: PaymentRequirements;
+  reservationKey: `0x${string}`;
+}
+
+export type VerifyX402PaymentResult =
+  | { ok: true; verified: VerifiedX402Payment }
+  | { ok: false; error: string; unavailable?: boolean };
+
 export function createX402Facilitator() {
   const configuredUrl = process.env.X402_FACILITATOR_URL?.trim() || CDP_FACILITATOR_URL;
   if (configuredUrl.replace(/\/+$/, '') !== CDP_FACILITATOR_URL) {
@@ -44,10 +55,10 @@ export function createX402Facilitator() {
   });
 }
 
-export async function settleX402Payment(
+export async function verifyX402Payment(
   header: string,
   requirements: PaymentRequirements,
-): Promise<FacilitatedPaymentResult> {
+): Promise<VerifyX402PaymentResult> {
   if (header.length > 16_384) return { ok: false, error: 'Payment signature too large' };
   let payment: PaymentPayload;
   try {
@@ -63,7 +74,6 @@ export async function settleX402Payment(
     return { ok: false, error: 'Invalid payment signature' };
   }
 
-  let settlementAttempted = false;
   try {
     const facilitator = createX402Facilitator();
     const supported = await facilitator.getSupported();
@@ -78,21 +88,16 @@ export async function settleX402Payment(
         !/^0x[0-9a-fA-F]{40}$/.test(authorization.from) || !/^0x[0-9a-fA-F]{64}$/.test(authorization.nonce)) {
       return { ok: false, error: 'Invalid payment authorization' };
     }
-    // Reserve before settlement, globally across resources and instances. Keep
-    // reservations after timeouts: the transaction may have been broadcast.
-    const reservation = keccak256(stringToHex([
+
+    const reservationKey = keccak256(stringToHex([
       'x402-v2', requirements.network, requirements.asset.toLowerCase(),
       authorization.from.toLowerCase(), authorization.nonce.toLowerCase(),
     ].join(':')));
-    const reserved = await consumePaymentReceipt(reservation, 'x402-authorization');
-    if (!reserved.ok) return { ok: false, error: reserved.error, unavailable: reserved.error !== 'Payment proof already used' };
 
-    settlementAttempted = true;
-    const settled = await facilitator.settle(payment, requirements);
-    if (!settled.success || settled.network !== X402_NETWORK || !/^0x[0-9a-fA-F]{64}$/.test(settled.transaction)) {
-      return { ok: false, error: 'Payment settlement not confirmed' };
-    }
-    return { ok: true, paymentResponse: encodePaymentResponseHeader(settled) };
+    return {
+      ok: true,
+      verified: { facilitator, payment, requirements, reservationKey },
+    };
   } catch (error) {
     // CDP also reports rejected authorizations as HTTP 400/402. The SDK throws
     // VerifyError for those responses rather than returning isValid: false.
@@ -100,8 +105,46 @@ export async function settleX402Payment(
       return { ok: false, error: 'Payment authorization rejected' };
     }
     // Do not expose facilitator credentials, raw signatures or provider errors.
-    return { ok: false, error: settlementAttempted
-      ? 'Payment service unavailable; settlement may be pending'
-      : 'Payment service unavailable', unavailable: true };
+    return { ok: false, error: 'Payment service unavailable', unavailable: true };
   }
+}
+
+export async function finalizeX402Payment(
+  verified: VerifiedX402Payment,
+): Promise<FacilitatedPaymentResult> {
+  let settlementAttempted = false;
+  try {
+    // Reserve before settlement, globally across resources and instances. Keep
+    // reservations after timeouts: the transaction may have been broadcast.
+    const reserved = await consumePaymentReceipt(verified.reservationKey, 'x402-authorization');
+    if (!reserved.ok) return { ok: false, error: reserved.error, unavailable: reserved.error !== 'Payment proof already used' };
+
+    settlementAttempted = true;
+    const settled = await verified.facilitator.settle(verified.payment, verified.requirements);
+    if (!settled.success || settled.network !== X402_NETWORK || !/^0x[0-9a-fA-F]{64}$/.test(settled.transaction)) {
+      return { ok: false, error: 'Payment settlement not confirmed' };
+    }
+    return { ok: true, paymentResponse: encodePaymentResponseHeader(settled) };
+  } catch (error) {
+    if (error instanceof VerifyError && (error.statusCode === 400 || error.statusCode === 402)) {
+      return { ok: false, error: 'Payment authorization rejected' };
+    }
+    // Do not expose facilitator credentials, raw signatures or provider errors.
+    return {
+      ok: false,
+      error: settlementAttempted
+        ? 'Payment service unavailable; settlement may be pending'
+        : 'Payment service unavailable',
+      unavailable: true,
+    };
+  }
+}
+
+export async function settleX402Payment(
+  header: string,
+  requirements: PaymentRequirements,
+): Promise<FacilitatedPaymentResult> {
+  const verified = await verifyX402Payment(header, requirements);
+  if (!verified.ok) return verified;
+  return finalizeX402Payment(verified.verified);
 }

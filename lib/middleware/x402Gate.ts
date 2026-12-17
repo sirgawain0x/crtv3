@@ -2,7 +2,11 @@ import { NextRequest, NextResponse } from "next/server";
 import { USDC_TOKEN_ADDRESSES } from "@/lib/contracts/USDCToken";
 import { encodePaymentRequiredHeader } from "@x402/core/http";
 import type { PaymentRequired, PaymentRequirements } from "@x402/core/types";
-import { settleX402Payment } from "@/lib/payments/x402-facilitator";
+import {
+  finalizeX402Payment,
+  settleX402Payment,
+  verifyX402Payment,
+} from "@/lib/payments/x402-facilitator";
 import { CREATIVE_TREASURY_ADDRESS, X402_NETWORK } from "@/lib/payments/x402-config";
 
 export type X402GateOptions = {
@@ -81,4 +85,24 @@ export async function verifyX402PaymentFromRequest(
   if (!signature) return { ok: false, error: "Missing payment proof" };
   if (!/^[1-9][0-9]{0,77}$/.test(options.priceUsdc)) return { ok: false, error: "Invalid price configuration" };
   return settleX402Payment(signature, buildX402Requirements(options));
+}
+
+export async function verifyX402AuthorizationFromRequest(
+  request: NextRequest,
+  options: { recipient: string; priceUsdc: string; resource?: string },
+): Promise<
+  | {
+      ok: true;
+      settle: () => Promise<
+        { ok: true; paymentResponse: string } | { ok: false; error: string; unavailable?: boolean }
+      >;
+    }
+  | { ok: false; error: string; unavailable?: boolean }
+> {
+  const signature = request.headers.get("PAYMENT-SIGNATURE");
+  if (!signature) return { ok: false, error: "Missing payment proof" };
+  if (!/^[1-9][0-9]{0,77}$/.test(options.priceUsdc)) return { ok: false, error: "Invalid price configuration" };
+  const verified = await verifyX402Payment(signature, buildX402Requirements(options));
+  if (!verified.ok) return verified;
+  return { ok: true, settle: () => finalizeX402Payment(verified.verified) };
 }

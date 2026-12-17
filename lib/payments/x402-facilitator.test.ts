@@ -11,7 +11,12 @@ vi.mock('@x402/core/server', () => ({ HTTPFacilitatorClient: class {
   settle = mocks.settle;
 } }));
 vi.mock('@/lib/middleware/paymentReplayGuard', () => ({ consumePaymentReceipt: mocks.reserve }));
-import { createX402Facilitator, settleX402Payment } from './x402-facilitator';
+import {
+  createX402Facilitator,
+  finalizeX402Payment,
+  settleX402Payment,
+  verifyX402Payment,
+} from './x402-facilitator';
 import { buildX402Requirements } from '@/lib/middleware/x402Gate';
 const requirements = buildX402Requirements({ priceUsdc: '10000', recipient: CREATIVE_TREASURY_ADDRESS });
 const transaction = '0x' + 'd'.repeat(64);
@@ -131,5 +136,20 @@ describe('Coinbase facilitator settlement boundary', () => {
     vi.stubEnv('X402_FACILITATOR_URL', 'https://another-facilitator.example');
     expect(await settleX402Payment(signature(), requirements)).toMatchObject({ ok: false, unavailable: true });
     expect(mocks.supported).not.toHaveBeenCalled();
+  });
+  it('verifies authorization without reserving or settling until finalizeX402Payment is called', async () => {
+    const verified = await verifyX402Payment(signature(), requirements);
+    expect(verified.ok).toBe(true);
+    expect(mocks.verify).toHaveBeenCalledOnce();
+    expect(mocks.reserve).not.toHaveBeenCalled();
+    expect(mocks.settle).not.toHaveBeenCalled();
+
+    if (verified.ok) {
+      const settled = await finalizeX402Payment(verified.verified);
+      expect(settled.ok).toBe(true);
+      expect(mocks.reserve).toHaveBeenCalledOnce();
+      expect(mocks.settle).toHaveBeenCalledOnce();
+      if (settled.ok) expect(decodePaymentResponseHeader(settled.paymentResponse).transaction).toBe(transaction);
+    }
   });
 });

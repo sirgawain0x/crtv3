@@ -102,9 +102,6 @@ if (!botIdGlobal.__crtvBotIdInit) {
       botIdDeepAnalysisRoute('/api/song-cup/admin/submissions', 'PATCH'),
       botIdDeepAnalysisRoute('/api/heartbit/mint', 'POST'),
       // claim-status omitted: read-only on-chain claim lookup; BotID 403 breaks list badges.
-      botIdDeepAnalysisRoute('/api/search/videos', 'GET'),
-      botIdDeepAnalysisRoute('/api/search/market', 'GET'),
-      botIdDeepAnalysisRoute('/api/search/predictions', 'GET'),
       botIdDeepAnalysisRoute('/api/song-cup/agent/chat', 'POST'),
       botIdDeepAnalysisRoute('/api/agent/creative-guide', 'POST'),
       // Server actions: pages that invoke saveCreatorCollectionAction (Next.js POSTs to page URL)
