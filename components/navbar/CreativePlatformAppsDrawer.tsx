@@ -9,8 +9,6 @@ import {
   Bot,
   Landmark,
   Disc3,
-  Gamepad2,
-  Mic,
   ExternalLink,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -62,18 +60,6 @@ const CREATIVE_PLATFORM_APPS = [
     href: "https://air.creativeplatform.xyz/app",
     icon: Disc3,
     description: "Curate and share music mixes",
-  },
-  {
-    name: "Beat Me",
-    href: "https://beatme.creativeplatform.xyz",
-    icon: Gamepad2,
-    description: "Compete in rhythm challenges",
-  },
-  {
-    name: "Podcast",
-    href: "https://open.spotify.com/show/4zAsBnJwZKquxvI7oPqRam?si=ZCEjVk6VQ4ClhyCsabtn8A",
-    icon: Mic,
-    description: "Listen on Spotify",
   },
 ] as const;
 
