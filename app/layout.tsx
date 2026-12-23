@@ -84,6 +84,32 @@ export default async function RootLayout({
         )}
         suppressHydrationWarning
       >
+        <script
+          type="application/ld+json"
+          dangerouslySetInnerHTML={{
+            __html: JSON.stringify({
+              "@context": "https://schema.org",
+              "@graph": [
+                {
+                  "@type": "Organization",
+                  name: "Creative Platform",
+                  url: "https://creativeplatform.xyz/",
+                  logo: "https://tv.creativeplatform.xyz/images/Creative_TV_Logo.png",
+                },
+                {
+                  "@type": "WebApplication",
+                  name: "Creative TV",
+                  url: "https://tv.creativeplatform.xyz/",
+                  applicationCategory: "MultimediaApplication",
+                  operatingSystem: "Web",
+                  description:
+                    "Decentralized video hosting, livestreaming, and programmable IP for independent creators, fans, and brands.",
+                  image: "https://tv.creativeplatform.xyz/images/Creative_TV_Logo.png",
+                },
+              ],
+            }).replace(/</g, "\\u003c"),
+          }}
+        />
         <div id="alchemy-signer-iframe-container" style={{ display: "none" }} />
         <LayoutClientChunks />
         <Providers livepeerAiFeatures={livepeerAiFeatures}>
