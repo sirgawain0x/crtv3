@@ -423,9 +423,20 @@ const nextConfig = {
   },
   async headers() {
     // Privy CSP requirements: https://docs.privy.io/security/implementation-guide/content-security-policy
+    const privyAuthOrigin = (() => {
+      const raw = process.env.NEXT_PUBLIC_PRIVY_AUTH_DOMAIN?.trim();
+      if (!raw) return "https://privy.creativeplatform.xyz";
+      try {
+        return new URL(raw.startsWith("http") ? raw : `https://${raw}`).origin;
+      } catch {
+        return "https://privy.creativeplatform.xyz";
+      }
+    })();
+
     const privyChildSrc = [
       "'self'",
       "https://auth.privy.io",
+      privyAuthOrigin,
       "https://verify.walletconnect.com",
       "https://verify.walletconnect.org",
     ].join(" ");
@@ -433,6 +444,7 @@ const nextConfig = {
     const privyFrameSrc = [
       "'self'",
       "https://auth.privy.io",
+      privyAuthOrigin,
       "https://verify.walletconnect.com",
       "https://verify.walletconnect.org",
       "https://challenges.cloudflare.com",
@@ -442,6 +454,7 @@ const nextConfig = {
     const privyConnectSrc = [
       "'self'",
       "https://auth.privy.io",
+      privyAuthOrigin,
       "wss://relay.walletconnect.com",
       "wss://relay.walletconnect.org",
       "wss://www.walletlink.org",
@@ -459,6 +472,7 @@ const nextConfig = {
       "'unsafe-eval'",
       "'unsafe-inline'",
       "blob:",
+      privyAuthOrigin,
       "https://challenges.cloudflare.com",
       "https://js.stripe.com",
       "https://va.vercel-scripts.com",

@@ -16,7 +16,7 @@ interface AddToMixtapeButtonProps {
  * Mixtape is a curation/discovery tool for creating playlists, sharing with
  * friends, and broadcasting music.
  *
- * Deep-links to Mixtape (air.creativeplatform.xyz/app) with query params that
+ * Deep-links to Mixtape (mixtape.creativeplatform.xyz/app) with query params that
  * Mixtape's server can resolve via the existing Platform API partner key.
  */
 export function AddToMixtapeButton({
@@ -27,7 +27,7 @@ export function AddToMixtapeButton({
 }: AddToMixtapeButtonProps) {
   const mixtapeBaseUrl =
     process.env.NEXT_PUBLIC_MIXTAPE_URL ||
-    "https://air.creativeplatform.xyz/app";
+    "https://mixtape.creativeplatform.xyz/app";
 
   const params = new URLSearchParams({
     add: "video",

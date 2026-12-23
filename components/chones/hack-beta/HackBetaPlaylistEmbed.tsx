@@ -1,14 +1,25 @@
 "use client";
 
+import { MixtapeEmbed } from "@/components/mixtape/MixtapeEmbed";
+import { useHackBetaSettings } from "@/lib/hooks/hack-beta/useHackBetaSettings";
+import {
+  DEFAULT_MIXTAPE_ORIGIN,
+  resolveMixtapeEmbedUrl,
+} from "@/lib/mixtape/embed-url";
 import { cn } from "@/lib/utils";
 
-const CHONES_PLAYLIST_URL = "https://air.creativeplatform.xyz/app/s/chones";
+const DEFAULT_CHONES_STATION_URL = `${DEFAULT_MIXTAPE_ORIGIN}/app/s/chones`;
 
 type HackBetaPlaylistEmbedProps = {
   className?: string;
 };
 
 export function HackBetaPlaylistEmbed({ className }: HackBetaPlaylistEmbedProps) {
+  const { mixtapePlaylistUrl } = useHackBetaSettings();
+  const activeUrl = mixtapePlaylistUrl?.trim() || DEFAULT_CHONES_STATION_URL;
+  const resolved = resolveMixtapeEmbedUrl(activeUrl);
+  const openUrl = resolved?.openUrl ?? DEFAULT_CHONES_STATION_URL;
+
   return (
     <section
       aria-labelledby="hack-beta-playlist-heading"
@@ -22,7 +33,7 @@ export function HackBetaPlaylistEmbed({ className }: HackBetaPlaylistEmbedProps)
           After Party Playlist
         </h2>
         <a
-          href={CHONES_PLAYLIST_URL}
+          href={openUrl}
           target="_blank"
           rel="noopener noreferrer"
           className="text-sm text-muted-foreground underline-offset-4 hover:text-foreground hover:underline"
@@ -30,16 +41,11 @@ export function HackBetaPlaylistEmbed({ className }: HackBetaPlaylistEmbedProps)
           Open playlist
         </a>
       </div>
-      <div className="overflow-hidden rounded-xl border border-border bg-background">
-        <iframe
-          title="Chones After Party Playlist"
-          src={CHONES_PLAYLIST_URL}
-          className="min-h-[480px] w-full"
-          loading="lazy"
-          referrerPolicy="no-referrer-when-downgrade"
-          allow="autoplay; encrypted-media; fullscreen; picture-in-picture"
-        />
-      </div>
+      <MixtapeEmbed
+        url={activeUrl}
+        title="Chones After Party Playlist"
+        minHeight={480}
+      />
     </section>
   );
 }
