@@ -1,0 +1,23 @@
+# Creative TV
+
+> Decentralized video hosting, livestreaming, and programmable IP for independent creators, fans, and brands.
+
+Creative TV (by Creative Platform) lets musicians, filmmakers, podcasters, and digital artists publish video and host livestreams powered by Livepeer, protect rights via Story Protocol, build supporter economies with meTokens, and engage fans with token-gated content and Reality.eth prediction markets.
+
+## Key Public URLs
+
+- [Home](https://tv.creativeplatform.xyz/): Featured releases and creator discovery.
+- [Discover](https://tv.creativeplatform.xyz/discover): Browse independent videos, music, podcasts, and livestreams.
+- [Leaderboard](https://tv.creativeplatform.xyz/leaderboard): Top creators and community momentum.
+- [Prediction Markets](https://tv.creativeplatform.xyz/predict): Reality.eth milestone markets around creator journeys.
+- [Memberships](https://tv.creativeplatform.xyz/memberships): Ecosystem membership details.
+- [XML Sitemap](https://tv.creativeplatform.xyz/sitemap.xml): Public sitemap.
+- [Documentation](https://creativeplatform.xyz/creativetv/intro): Uploading, livestreaming, token-gating, splits, and programmable IP docs.
+
+## Creative Platform Ecosystem
+
+- [Creative Platform](https://creativeplatform.xyz/): Main site, documentation, and creator guides.
+- [Creative Finance](https://finance.creativeplatform.xyz/): Non-custodial USDC finance, yield vaults, and tax-ready exports on Base.
+- [Creative Mixtape](https://mixtape.creativeplatform.xyz/): Music curation, reusable song libraries, and radio stations.
+- [Creative Pixels](https://create.creativeplatform.xyz/): Browser-based local-first multi-track video editor.
+- [Dear Creative](https://news.creativeplatform.xyz/): Publication for independent creators and onchain builders.
