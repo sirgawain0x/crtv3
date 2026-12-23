@@ -31,4 +31,9 @@ describe("resolveMixtapeEmbedUrl", () => {
     expect(resolveMixtapeEmbedUrl("javascript:alert(1)")).toBeNull();
     expect(resolveMixtapeEmbedUrl("")).toBeNull();
   });
+
+  it("returns null without throwing on malformed percent-encoding", () => {
+    expect(resolveMixtapeEmbedUrl("https://mixtape.creativeplatform.xyz/app/m/%E0%A4%A")).toBeNull();
+    expect(resolveMixtapeEmbedUrl("https://mixtape.creativeplatform.xyz/app/s/%ZZ")).toBeNull();
+  });
 });

@@ -13,6 +13,14 @@ export type ResolvedMixtapeEmbed = {
   origin: string;
 };
 
+function safeEncodeSegment(raw: string): string | null {
+  try {
+    return encodeURIComponent(decodeURIComponent(raw));
+  } catch {
+    return null;
+  }
+}
+
 function getConfiguredMixtapeOrigin(): string {
   const raw = process.env.NEXT_PUBLIC_MIXTAPE_URL?.trim();
   if (!raw) return DEFAULT_MIXTAPE_ORIGIN;
@@ -67,7 +75,8 @@ export function resolveMixtapeEmbedUrl(rawUrl: string | null | undefined): Resol
   // Public mix by slug: /app/m/:slug
   const slugMatch = /^\/app\/m\/([^/]+)$/.exec(pathname);
   if (slugMatch) {
-    const slug = encodeURIComponent(decodeURIComponent(slugMatch[1]));
+    const slug = safeEncodeSegment(slugMatch[1]);
+    if (!slug) return null;
     return {
       embedUrl: `${targetOrigin}/app/embed/m/${slug}`,
       openUrl: `${targetOrigin}/app/m/${slug}`,
@@ -78,7 +87,8 @@ export function resolveMixtapeEmbedUrl(rawUrl: string | null | undefined): Resol
   // Station by handle: /app/s/:handle
   const stationMatch = /^\/app\/s\/([^/]+)$/.exec(pathname);
   if (stationMatch) {
-    const handle = encodeURIComponent(decodeURIComponent(stationMatch[1]));
+    const handle = safeEncodeSegment(stationMatch[1]);
+    if (!handle) return null;
     return {
       embedUrl: `${targetOrigin}/app/embed/s/${handle}`,
       openUrl: `${targetOrigin}/app/s/${handle}`,

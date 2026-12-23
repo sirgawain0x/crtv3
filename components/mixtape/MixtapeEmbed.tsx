@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { resolveMixtapeEmbedUrl } from "@/lib/mixtape/embed-url";
 import { cn } from "@/lib/utils";
 
@@ -18,6 +18,7 @@ export function MixtapeEmbed({
   minHeight = 460,
 }: MixtapeEmbedProps) {
   const resolved = useMemo(() => resolveMixtapeEmbedUrl(url), [url]);
+  const iframeRef = useRef<HTMLIFrameElement>(null);
   const [height, setHeight] = useState(minHeight);
 
   useEffect(() => {
@@ -27,6 +28,12 @@ export function MixtapeEmbed({
   useEffect(() => {
     if (!resolved) return;
     const onMessage = (event: MessageEvent) => {
+      if (
+        !iframeRef.current?.contentWindow ||
+        event.source !== iframeRef.current.contentWindow
+      ) {
+        return;
+      }
       if (event.origin !== resolved.origin) return;
       const data = event.data as { type?: string; height?: unknown } | null;
       if (data?.type !== "mixtape:embed:height") return;
@@ -49,6 +56,7 @@ export function MixtapeEmbed({
       )}
     >
       <iframe
+        ref={iframeRef}
         title={title}
         src={resolved.embedUrl}
         style={{ height: `${height}px` }}
