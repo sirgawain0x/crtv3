@@ -479,6 +479,14 @@ const nextConfig = {
       "https://vercel.live",
       // Chromecast Web Sender (CAF) for Creative TV living-room mode
       "https://www.gstatic.com",
+      // Google AdSense
+      "https://pagead2.googlesyndication.com",
+      "https://*.googlesyndication.com",
+      "https://*.doubleclick.net",
+      "https://*.adtrafficquality.google",
+      "https://www.googleadservices.com",
+      "https://www.google.com",
+      "https://fundingchoicesmessages.google.com",
     ].join(" ");
 
     const mainCsp = [

@@ -76,6 +76,13 @@ export default async function RootLayout({
           href="/icons/CreativeTV_blur-192x192.png"
         />
         <link rel="icon" href="/favicon.ico" sizes="any" />
+        {!isEmbedRoute ? (
+          <script
+            async
+            src="https://pagead2.googlesyndication.com/pagead/js/adsbygoogle.js?client=ca-pub-7793099436624372"
+            crossOrigin="anonymous"
+          />
+        ) : null}
       </head>
       <body
         className={cn(
