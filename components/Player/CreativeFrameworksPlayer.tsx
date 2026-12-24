@@ -60,6 +60,7 @@ export type CreativeFrameworksPlayerProps = {
   onTimeUpdate?: (currentTimeSeconds: number, video: HTMLVideoElement) => void;
   onStateChange?: (state: PlayerState, context?: PlayerStateContext) => void;
   onVideoElementChange?: (video: HTMLVideoElement | null) => void;
+  autoRetry?: boolean;
   onRetry?: () => void;
   overlayChildren?: React.ReactNode;
 };
@@ -85,6 +86,7 @@ export function CreativeFrameworksPlayer({
   onTimeUpdate,
   onStateChange,
   onVideoElementChange,
+  autoRetry = true,
   onRetry,
   overlayChildren,
 }: CreativeFrameworksPlayerProps) {
@@ -173,7 +175,7 @@ export function CreativeFrameworksPlayer({
         setPlayRequested(false);
         // Slow links often fail once while the session warms up: retry a
         // single time behind a "retrying" notice before showing the fatal UI.
-        if (!autoRetriedRef.current) {
+        if (autoRetry && !autoRetriedRef.current) {
           autoRetriedRef.current = true;
           setAutoRetrying(true);
           invokeRetry();
@@ -192,7 +194,7 @@ export function CreativeFrameworksPlayer({
       }
       onStateChange?.(nextState, context);
     },
-    [onStateChange, invokeRetry],
+    [onStateChange, invokeRetry, autoRetry],
   );
 
   const attemptPlay = useCallback(() => {

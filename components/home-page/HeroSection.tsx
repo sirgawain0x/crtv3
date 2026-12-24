@@ -79,7 +79,6 @@ function FrameworksHeroPlayer({
       if (!video) return;
 
       video.playsInline = true;
-      video.loop = true;
 
       const syncState = () => {
         setIsPlaying(!video.paused && !video.ended);
@@ -154,6 +153,7 @@ function FrameworksHeroPlayer({
           setCurrentPlayingId(playerId);
         }}
         onVideoElementChange={handleVideoElementChange}
+        autoRetry={false}
         onRetry={onRetry}
         overlayChildren={
           <>
@@ -214,9 +214,10 @@ const HeroSection: React.FC<HeroSectionProps> = ({ videoProvider }) => {
     useState<FrameworksPlaybackSession | null>(null);
   const [loading, setLoading] = useState<boolean>(true);
   const [error, setError] = useState<string | null>(null);
-  const [reloadNonce, setReloadNonce] = useState(0);
+  const [playRequest, setPlayRequest] = useState(0);
 
   useEffect(() => {
+    if (!playRequest) return;
     let isMounted = true;
     const abortController = new AbortController();
     const signal = abortController.signal;
@@ -279,11 +280,7 @@ const HeroSection: React.FC<HeroSectionProps> = ({ videoProvider }) => {
       isMounted = false;
       abortController.abort();
     };
-  }, [useFrameworks, reloadNonce]);
-
-  if (error) {
-    return <div className="text-center p-4 bg-red-100 rounded-lg">{error}</div>;
-  }
+  }, [useFrameworks, playRequest]);
 
   return (
     <div className="mx-auto max-w-7xl px-4 py-10 sm:px-6 md:py-18">
@@ -353,12 +350,39 @@ const HeroSection: React.FC<HeroSectionProps> = ({ videoProvider }) => {
         </div>
         <div className="w-full md:ml-8 md:flex-1">
           <div className="relative w-full overflow-hidden rounded-2xl bg-black shadow-2xl">
-            {loading ? (
+            {!playRequest ? (
+              <button
+                type="button"
+                aria-label="Play hero video"
+                onClick={() => setPlayRequest(1)}
+                className="group flex aspect-video w-full items-center justify-center bg-cover bg-center focus-visible:outline focus-visible:outline-4 focus-visible:-outline-offset-4 focus-visible:outline-orange-500"
+                style={{ backgroundImage: "url('/Creative_TV.png')" }}
+              >
+                <span className="rounded-full bg-orange-600 p-5 text-white shadow-lg transition-colors group-hover:bg-orange-700">
+                  <Play className="h-8 w-8 fill-current" aria-hidden />
+                </span>
+              </button>
+            ) : loading ? (
               <PlayerLoading title="Loading..." />
+            ) : error ? (
+              <div
+                role="alert"
+                className="flex aspect-video w-full flex-col items-center justify-center gap-3 bg-gray-900 p-6 text-center text-white"
+              >
+                <p className="text-base font-semibold">Unable to load hero video</p>
+                <p className="max-w-md text-sm text-gray-300">{error}</p>
+                <button
+                  type="button"
+                  onClick={() => setPlayRequest((n) => n + 1)}
+                  className="rounded-md border border-white/25 px-4 py-2 text-sm font-medium text-white transition hover:bg-white/10"
+                >
+                  Retry
+                </button>
+              </div>
             ) : useFrameworks && frameworksSession ? (
               <FrameworksHeroPlayer
                 session={frameworksSession}
-                onRetry={() => setReloadNonce((n) => n + 1)}
+                onRetry={() => setPlayRequest((n) => n + 1)}
               />
             ) : (
               <div className="relative touch-none">
