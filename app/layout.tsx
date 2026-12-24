@@ -1,6 +1,6 @@
 import type { Metadata } from "next";
 import { Inter } from "next/font/google";
-import { headers } from "next/headers";
+import { cookies, headers } from "next/headers";
 import "./globals.css";
 import { Providers } from "./providers";
 import Navbar from "@/components/Navbar";
@@ -12,6 +12,7 @@ import { Analytics } from "@vercel/analytics/next";
 import { LayoutClientChunks } from "@/components/LayoutClientChunks";
 import { CreativeGuideChat } from "@/components/agent/CreativeGuideChat";
 import { getLivepeerAiClientFeatureFlags } from "@/lib/livepeer/livepeer-ai-gating";
+import { AD_FREE_COOKIE_NAME } from "@/lib/adsense/ad-free";
 
 const inter = Inter({
   subsets: ["latin"],
@@ -59,6 +60,7 @@ export default async function RootLayout({
   const isEmbedRoute = headersList.get("x-crtv-embed-route") === "1";
   const isTvRoute = headersList.get("x-crtv-tv-route") === "1";
   const hideSiteChrome = isEmbedRoute || isTvRoute;
+  const isAdFree = (await cookies()).get(AD_FREE_COOKIE_NAME)?.value === "1";
   const livepeerAiFeatures = getLivepeerAiClientFeatureFlags();
 
   return (
@@ -76,7 +78,8 @@ export default async function RootLayout({
           href="/icons/CreativeTV_blur-192x192.png"
         />
         <link rel="icon" href="/favicon.ico" sizes="any" />
-        {!isEmbedRoute ? (
+        <meta name="google-adsense-account" content="ca-pub-7793099436624372" />
+        {!isEmbedRoute && !isAdFree ? (
           <script
             async
             src="https://pagead2.googlesyndication.com/pagead/js/adsbygoogle.js?client=ca-pub-7793099436624372"

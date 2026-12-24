@@ -28,6 +28,7 @@ import { LensSessionProvider } from "@/context/LensSessionContext";
 import { ConnectLensModal } from "@/components/auth/ConnectLensModal";
 import NoSSR from "@/components/NoSSR";
 import { MembershipProvider } from "@/lib/context/MembershipContext";
+import { AdFreeMembershipSync } from "@/components/ads/AdFreeMembershipSync";
 import { LivepeerAiFeatureProvider } from "@/context/LivepeerAiFeatureContext";
 import type { LivepeerAiClientFeatureFlags } from "@/lib/livepeer/livepeer-ai-gating";
 
@@ -100,6 +101,7 @@ export const Providers = (
                               <VideoProvider>
                                 <LivepeerAiFeatureProvider value={props.livepeerAiFeatures}>
                                 <MembershipProvider>
+                                  <AdFreeMembershipSync />
                                   <WalletReadyGuard>
                                     <AuthErrorMonitor />
                                     <LensSessionProvider>
