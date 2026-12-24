@@ -20,7 +20,7 @@ const NonLoggedInView: React.FC<NonLoggedInViewProps> = ({ videoProvider }) => {
 
   return (
     <div>
-      <HeroSection videoProvider={videoProvider} />
+      <HeroSection />
       <NewsletterSignupStrip variant="full-width" />
       <div className="w-full max-w-7xl mx-auto py-3 px-4 sm:px-6">
         <ChannelBannersCarousel />
