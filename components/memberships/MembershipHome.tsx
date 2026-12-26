@@ -172,7 +172,7 @@ export function MembershipHome({
 
     const purchaseData = encodeMembershipPurchase(
       parseUnits(selectedTier.price, selectedTier.decimals),
-      address,
+      address as `0x${string}`,
       referrer as `0x${string}`,
     );
 
