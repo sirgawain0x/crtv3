@@ -2,12 +2,12 @@
 
 import { useEffect, useState } from "react";
 import { useSendUserOperation, useSmartAccountClient, useUser, useChain } from "@/lib/wallet/react";
-import { formatUnits, parseUnits, encodeFunctionData, encodeAbiParameters, type Abi, erc20Abi, createPublicClient, http } from "viem";
+import { formatUnits, parseUnits, encodeFunctionData, erc20Abi, createPublicClient, http } from "viem";
 import { MembershipButton } from "./MembershipButton";
 import { MembershipCard } from "./MembershipCard";
 import { MembershipIcon } from "./MembershipIcon";
 import { MembershipFeaturesModal } from "./MembershipFeaturesModal";
-import PublicLockV15Json from "@unlock-protocol/contracts/dist/abis/PublicLock/PublicLockV15.json";
+import { encodeMembershipPurchase } from "@/lib/access/membership-purchase";
 import { toast } from "sonner";
 import { getUsdcTokenContract, USDC_TOKEN_DECIMALS } from "@/lib/contracts/USDCToken";
 import { appendBuilderCode } from "@/lib/utils/builder-code";
@@ -67,7 +67,6 @@ export function MembershipHome({
   const [isPurchaseModalOpen, setIsPurchaseModalOpen] = useState(false);
   const [isFeaturesModalOpen, setIsFeaturesModalOpen] = useState(false);
   const [referrer, setReferrer] = useState<string>("0x1Fde40a4046Eda0cA0539Dd6c77ABF8933B94260");
-  const [email, setEmail] = useState<string>("");
 
   const tiers = MEMBERSHIP_TIERS;
   const currentTierIndex = getTierIndexByAddress(currentMembershipAddress);
@@ -155,11 +154,6 @@ export function MembershipHome({
       return;
     }
 
-    if (!email) {
-      toast.error("Please enter your email address");
-      return;
-    }
-
     const chainKey = chain?.id === 8453 ? "base" : null;
     const usdcAddress = chainKey ? getUsdcTokenContract(chainKey).address : null;
     if (!usdcAddress) {
@@ -176,17 +170,11 @@ export function MembershipHome({
       ],
     });
 
-    const purchaseData = encodeFunctionData({
-      abi: PublicLockV15Json.abi as Abi,
-      functionName: "purchase",
-      args: [
-        [parseUnits(selectedTier.price, selectedTier.decimals)],
-        [address],
-        [referrer],
-        [address],
-        [encodeAbiParameters([{ type: "string", name: "email" }], [email])],
-      ],
-    });
+    const purchaseData = encodeMembershipPurchase(
+      parseUnits(selectedTier.price, selectedTier.decimals),
+      address as `0x${string}`,
+      referrer as `0x${string}`,
+    );
 
     sendUserOperation({
       uo: [
@@ -340,20 +328,9 @@ export function MembershipHome({
                 </div>
               </div>
 
-              <div>
-                <label className="block text-sm font-medium mb-1.5">Email Address</label>
-                <input
-                  type="email"
-                  className="w-full bg-input border border-input rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-primary"
-                  placeholder="name@example.com"
-                  value={email}
-                  onChange={(e) => setEmail(e.target.value)}
-                  required
-                />
-                <p className="text-xs text-muted-foreground mt-1">
-                  Required for membership access and receipts.
-                </p>
-              </div>
+              <p className="text-xs text-muted-foreground">
+                Your membership is linked to your connected wallet. No email is needed for this purchase.
+              </p>
             </div>
 
             <div className="flex flex-col gap-3 sm:flex-row">
