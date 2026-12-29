@@ -22,7 +22,9 @@ import {
   executeCrtvaiCheckoutStep,
   loadPendingCheckout,
   loadWalletMessages,
+  memoryKeyForWallet,
   normalizeWalletKey,
+  pendingCheckoutKeyForWallet,
   saveWalletMessages,
   type ChatMsg,
   type PendingCrtvaiCheckout,
@@ -167,6 +169,39 @@ export function CreativeGuideChat({
   useEffect(() => {
     saveWalletMessages(getBrowserStorage(), walletKey, scopedMessages);
   }, [walletKey, scopedMessages]);
+
+  // Synchronize pending checkout receipts and chat memory across browser tabs.
+  useEffect(() => {
+    if (typeof window === 'undefined' || !walletKey) return;
+    const checkoutKey = pendingCheckoutKeyForWallet(walletKey);
+    const memoryKey = memoryKeyForWallet(walletKey);
+
+    const onStorage = (event: StorageEvent) => {
+      if (event.key !== null && event.key !== checkoutKey && event.key !== memoryKey) {
+        return;
+      }
+      const storage = getBrowserStorage();
+      if (event.key === null || event.key === checkoutKey) {
+        const synced = loadPendingCheckout(storage, walletKey);
+        setPendingCheckout(synced);
+        if (synced) {
+          setNeedsCheckout(true);
+          setCheckoutMessage(
+            synced.permanentError ??
+              'A payment is in progress or pending verification in another tab. Use Resume verification without paying again.',
+          );
+        }
+      }
+      if ((event.key === null || event.key === memoryKey) && !busy) {
+        setScopedMessages(loadWalletMessages(storage, walletKey));
+      }
+    };
+
+    window.addEventListener('storage', onStorage);
+    return () => {
+      window.removeEventListener('storage', onStorage);
+    };
+  }, [walletKey, busy]);
 
   // Cleanup on unmount: abort any in-flight requests.
   useEffect(() => {

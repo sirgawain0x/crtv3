@@ -22,6 +22,7 @@ export interface PendingCrtvaiCheckout {
   wallet: string;
   orderId: string;
   status: PendingCheckoutStatus;
+  submissionId?: string;
   uoHash?: string;
   transactionHash?: string;
   topUp: boolean;
@@ -180,6 +181,9 @@ export function loadPendingCheckout(
       wallet,
       orderId: parsed.orderId,
       status,
+      ...(typeof parsed.submissionId === "string"
+        ? { submissionId: parsed.submissionId }
+        : {}),
       ...(typeof parsed.uoHash === "string" ? { uoHash: parsed.uoHash } : {}),
       ...(typeof parsed.transactionHash === "string"
         ? { transactionHash: parsed.transactionHash }
@@ -207,7 +211,15 @@ export function savePendingCheckout(
   }
   try {
     storage.setItem(pendingCheckoutKeyForWallet(activeWallet), JSON.stringify(pending));
-    return true;
+    // Verify the write persisted cleanly (protects against silent quota/privacy-mode failures).
+    const verified = loadPendingCheckout(storage, activeWallet);
+    return Boolean(
+      verified &&
+        verified.wallet === activeWallet &&
+        verified.orderId === pending.orderId &&
+        verified.status === pending.status &&
+        (pending.submissionId ? verified.submissionId === pending.submissionId : true),
+    );
   } catch {
     return false;
   }
@@ -364,10 +376,12 @@ export async function executeCrtvaiCheckoutStep(
   } = params;
 
   if (action === "quote") {
-    if (pending) {
+    const existingPending = pending ?? loadPendingCheckout(storage, wallet);
+    if (existingPending) {
+      onPendingChange?.(existingPending);
       return {
         kind: "blocked_pending",
-        pending,
+        pending: existingPending,
         message: "Finish verifying your pending receipt before requesting a new quote.",
       };
     }
@@ -386,12 +400,16 @@ export async function executeCrtvaiCheckoutStep(
   let activePending: PendingCrtvaiCheckout | null = pending;
 
   if (action === "pay" || action === "mint") {
-    if (activePending) {
+    // Re-read shared storage immediately so two simultaneous tabs cannot both send.
+    const latestStoredPending = loadPendingCheckout(storage, wallet);
+    const existingPending = activePending ?? latestStoredPending;
+    if (existingPending) {
+      onPendingChange?.(existingPending);
       return {
         kind: "blocked_pending",
-        pending: activePending,
+        pending: existingPending,
         message:
-          "A previous payment is still pending verification. Use Resume verification to recover it without paying again.",
+          "A payment is already in progress or pending verification in this browser. Use Resume verification to recover it without paying again.",
       };
     }
     if (!quote || quote.payer.toLowerCase() !== wallet.toLowerCase()) {
@@ -402,18 +420,32 @@ export async function executeCrtvaiCheckoutStep(
     }
 
     const isTopUp = action === "mint";
+    const submissionId =
+      typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
+        ? crypto.randomUUID()
+        : `${nowMs}-${Math.random().toString(36).slice(2)}`;
 
     // Phase 1: persist checkout intent BEFORE calling the wallet/bundler.
+    // Abort payment entirely if persistence or read-back verification fails.
     activePending = {
       wallet,
       orderId: quote.id,
       status: "submitting",
+      submissionId,
       topUp: isTopUp,
       amount: quote.amount,
       expires: quote.expires,
       createdAt: nowMs,
     };
-    savePendingCheckout(storage, wallet, activePending);
+    const persisted = savePendingCheckout(storage, wallet, activePending);
+    if (!persisted) {
+      return {
+        kind: "error",
+        code: "STORAGE_PERSISTENCE_FAILED",
+        message:
+          "Unable to save payment recovery state in browser storage. Payment was blocked to prevent double-charging.",
+      };
+    }
     onPendingChange?.(activePending);
 
     onStatusMessage?.(

@@ -434,4 +434,110 @@ describe("creative-guide client state isolation & checkout recovery", () => {
     expect(sendUserOperation).toHaveBeenCalledTimes(1);
     expect(loadPendingCheckout(storage, WALLET_A)).toBeNull();
   });
+
+  it("blocks payment completely if saving pending intent fails (quota error, unavailable storage, or read-back mismatch)", async () => {
+    const throwingStorage: StorageLike = {
+      getItem: () => null,
+      setItem: () => {
+        throw new Error("QuotaExceededError");
+      },
+      removeItem: () => {},
+    };
+    const silentDropStorage: StorageLike = {
+      getItem: () => null,
+      setItem: () => {
+        // Silently drops write so read-back fails.
+      },
+      removeItem: () => {},
+    };
+
+    for (const badStorage of [null, throwingStorage, silentDropStorage]) {
+      const sendUserOperation = vi.fn(async () => ({ hash: UO_HASH }));
+      const res = await executeCrtvaiCheckoutStep({
+        wallet: WALLET_A,
+        action: "pay",
+        quote: sampleQuote(WALLET_A),
+        pending: null,
+        storage: badStorage,
+        isCurrent: () => true,
+        nowMs: 1_000_000,
+        sendUserOperation,
+        waitForUserOperationTransaction: vi.fn(),
+        postCheckout: vi.fn(),
+      });
+      expect(res).toMatchObject({
+        kind: "error",
+        code: "STORAGE_PERSISTENCE_FAILED",
+      });
+      expect(sendUserOperation).not.toHaveBeenCalled();
+    }
+  });
+
+  it("prevents double payment and quote refresh across two simultaneous tabs sharing storage", async () => {
+    const sharedStorage = createMemoryStorage();
+    let resolveTabASend!: (val: { hash: string }) => void;
+    const sendTabA = vi.fn(
+      () =>
+        new Promise<{ hash: string }>((resolve) => {
+          resolveTabASend = resolve;
+        }),
+    );
+    const sendTabB = vi.fn(async () => ({ hash: UO_HASH }));
+    const postQuoteTabB = vi.fn();
+
+    const tabAPromise = executeCrtvaiCheckoutStep({
+      wallet: WALLET_A,
+      action: "pay",
+      quote: sampleQuote(WALLET_A),
+      pending: null,
+      storage: sharedStorage,
+      isCurrent: () => true,
+      nowMs: 1_000_000,
+      sendUserOperation: sendTabA,
+      waitForUserOperationTransaction: vi.fn(async () => TX_HASH),
+      postCheckout: vi.fn(async () => ({
+        ok: true,
+        status: 200,
+        data: { verified: true },
+      })),
+    });
+
+    // While Tab A's wallet prompt is in-flight, Tab B (with stale pending: null) tries to pay AND quote.
+    const tabBPay = await executeCrtvaiCheckoutStep({
+      wallet: WALLET_A,
+      action: "pay",
+      quote: sampleQuote(WALLET_A),
+      pending: null,
+      storage: sharedStorage,
+      isCurrent: () => true,
+      nowMs: 1_000_100,
+      sendUserOperation: sendTabB,
+      waitForUserOperationTransaction: vi.fn(),
+      postCheckout: vi.fn(),
+    });
+    const tabBQuote = await executeCrtvaiCheckoutStep({
+      wallet: WALLET_A,
+      action: "quote",
+      quote: null,
+      pending: null,
+      storage: sharedStorage,
+      isCurrent: () => true,
+      nowMs: 1_000_150,
+      sendUserOperation: sendTabB,
+      waitForUserOperationTransaction: vi.fn(),
+      postCheckout: postQuoteTabB,
+    });
+
+    expect(tabBPay.kind).toBe("blocked_pending");
+    expect(tabBQuote.kind).toBe("blocked_pending");
+    expect(sendTabB).not.toHaveBeenCalled();
+    expect(postQuoteTabB).not.toHaveBeenCalled();
+
+    // Now Tab A completes cleanly.
+    resolveTabASend({ hash: UO_HASH });
+    const tabARes = await tabAPromise;
+    expect(tabARes.kind).toBe("verified");
+    expect(sendTabA).toHaveBeenCalledTimes(1);
+    expect(loadPendingCheckout(sharedStorage, WALLET_A)).toBeNull();
+  });
 });
