@@ -53,10 +53,8 @@ export async function GET(request: NextRequest) {
   });
 
   try {
-    const [questionData, finalAnswer] = await Promise.all([
-      getQuestion(publicClient, questionId),
-      getFinalAnswer(publicClient, questionId).catch(() => null),
-    ]);
+    const questionData = await getQuestion(publicClient, questionId);
+    const finalAnswer = await getFinalAnswer(publicClient, questionId, questionData.token).catch(() => null);
 
     const { parsed } = enrichPredictionDisplaySync(
       questionData.question ?? "",
@@ -64,6 +62,7 @@ export async function GET(request: NextRequest) {
     );
 
     const result = await getUserClaimStatus({
+      token: questionData.token,
       publicClient,
       questionId,
       addresses: [address, smartAccount],
@@ -72,6 +71,7 @@ export async function GET(request: NextRequest) {
     });
 
     return withPlatformApiPaymentHeaders(NextResponse.json({
+      token: questionData.token,
       status: result.status,
       winningAnswerLabel: result.winningAnswerLabel,
       winningBondTotal: result.winningBondTotal.toString(),

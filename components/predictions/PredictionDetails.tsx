@@ -6,7 +6,9 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { base } from "@account-kit/infra";
-import { createPublicClient, http, fallback, formatEther } from "viem";
+import { usdcArbitrator, REALITY_ETH_KLEROS_ORACLE_BASE, REALITY_ETH_KLEROS_PRECOG_BASE } from "@/lib/sdk/reality-eth/reality-eth-client";
+import { formatMarketAmount, type MarketToken } from "@/lib/sdk/reality-eth/market-token";
+import { createPublicClient, http, fallback } from "viem";
 import { request } from "graphql-request";
 import {
   getQuestion,
@@ -22,7 +24,6 @@ import {
 import { enrichPredictionDisplay } from "@/lib/predictions/enrich-prediction-display";
 import {
   computeStakeStats,
-  formatEth,
   type StakeStats,
 } from "@/lib/predictions/stake-stats";
 import { BetForm } from "./BetForm";
@@ -225,7 +226,7 @@ export function PredictionDetails({ questionId }: PredictionDetailsProps) {
         setStakeStats(computedStake);
 
         try {
-          const answer = await getFinalAnswer(publicClient, questionId);
+          const answer = await getFinalAnswer(publicClient, questionId, questionDataRaw.token);
           // Zero is the valid finalized boolean answer "No".
           if (answer !== null) {
             setFinalAnswer(answer);
@@ -277,6 +278,8 @@ export function PredictionDetails({ questionId }: PredictionDetailsProps) {
   }
 
   const { parsed } = question;
+  const token: MarketToken = question.token ?? "ETH";
+  const formatAmount = (amount: bigint) => formatMarketAmount(amount, token);
   const now = Math.floor(Date.now() / 1000);
   const isActive =
     question.opening_ts <= now &&
@@ -285,6 +288,8 @@ export function PredictionDetails({ questionId }: PredictionDetailsProps) {
   const isFinalizing = question.finalize_ts && question.finalize_ts > now;
   const isPendingArbitration = question.is_pending_arbitration;
   const isResolved = finalAnswer !== null;
+  const knownProxy = (token === "USDC" ? [usdcArbitrator()] : [REALITY_ETH_KLEROS_ORACLE_BASE, REALITY_ETH_KLEROS_PRECOG_BASE])
+    .some(proxy => proxy && proxy.toLowerCase() === question.arbitrator?.toLowerCase());
 
   const finalLabel = finalAnswer
     ? answerBytesToLabel(finalAnswer, parsed)
@@ -313,8 +318,8 @@ export function PredictionDetails({ questionId }: PredictionDetailsProps) {
           ) : (
             <Badge variant="secondary">Closed</Badge>
           )}
-          {!isResolved && (
-            <EvidenceSubmissionModal questionId={questionId} />
+          {!isResolved && knownProxy && (
+            <EvidenceSubmissionModal questionId={questionId} arbitrator={question.arbitrator} />
           )}
           <Button
             variant="outline"
@@ -349,12 +354,12 @@ export function PredictionDetails({ questionId }: PredictionDetailsProps) {
             </div>
           )}
           {question.bounty && Number(question.bounty) > 0 && (
-            <div>Bounty: {Number(formatEther(question.bounty)).toFixed(3)} ETH</div>
+            <div>Bounty: {formatAmount(question.bounty)} {token}</div>
           )}
           {!isResolved && question.bond && Number(question.bond) > 0 && (
             <div>
               Current bond backing:{" "}
-              {Number(formatEther(question.bond)).toFixed(4)} ETH
+              {formatAmount(question.bond)} {token}
             </div>
           )}
         </div>
@@ -370,17 +375,17 @@ export function PredictionDetails({ questionId }: PredictionDetailsProps) {
             {isResolved ? "Settled pool" : "At stake"}
           </h3>
           <div className="text-2xl font-bold text-violet-900 dark:text-violet-100">
-            {formatEth(stakeStats.totalPrizePool)} ETH
+            {formatAmount(stakeStats.totalPrizePool)} {token}
           </div>
           <div className="mt-2 text-xs text-violet-700/80 dark:text-violet-300/80 space-y-0.5">
             {stakeStats.bounty > 0n && (
-              <div>Bounty: {formatEth(stakeStats.bounty)} ETH</div>
+              <div>Bounty: {formatAmount(stakeStats.bounty)} {token}</div>
             )}
             {!isResolved && stakeStats.totalBonded > 0n && (
-              <div>Total bonded: {formatEth(stakeStats.totalBonded)} ETH</div>
+              <div>Total bonded: {formatAmount(stakeStats.totalBonded)} {token}</div>
             )}
             {!isResolved && stakeStats.minBond > 0n && (
-              <div>Min bond: {formatEth(stakeStats.minBond)} ETH</div>
+              <div>Min bond: {formatAmount(stakeStats.minBond)} {token}</div>
             )}
           </div>
         </Card>
@@ -408,7 +413,7 @@ export function PredictionDetails({ questionId }: PredictionDetailsProps) {
                   {!isResolved &&
                   outcomeStake &&
                   outcomeStake.totalBond > 0n
-                    ? ` · ${formatEth(outcomeStake.totalBond)} ETH`
+                    ? ` · ${formatAmount(outcomeStake.totalBond)} ${token}`
                     : ""}
                   {!isResolved && isLeading ? " · leading" : ""}
                 </Badge>
@@ -429,6 +434,7 @@ export function PredictionDetails({ questionId }: PredictionDetailsProps) {
             </div>
           </Card>
           <ClaimWinningsCard
+            token={token}
             questionId={questionId}
             finalAnswer={finalAnswer}
             parsed={parsed}
@@ -447,7 +453,7 @@ export function PredictionDetails({ questionId }: PredictionDetailsProps) {
             </div>
             {question.bond && Number(question.bond) > 0 && (
               <div className="text-xs text-blue-600/80 mt-2">
-                Bond backing: {Number(formatEther(question.bond)).toFixed(4)} ETH
+                Bond backing: {formatAmount(question.bond)} {token}
               </div>
             )}
             {isFinalizing && (
@@ -483,8 +489,8 @@ export function PredictionDetails({ questionId }: PredictionDetailsProps) {
                     )}
                   </div>
                   <span className="text-muted-foreground text-xs">
-                    {Number(formatEther(BigInt(entry.bond || "0"))).toFixed(4)}{" "}
-                    ETH
+                    {formatAmount(BigInt(entry.bond || "0"))}{" "}
+                    {token}
                   </span>
                 </li>
               ))}
@@ -512,8 +518,8 @@ export function PredictionDetails({ questionId }: PredictionDetailsProps) {
                     )}
                   </div>
                   <span className="text-muted-foreground text-xs">
-                    {Number(formatEther(BigInt(entry.bond || "0"))).toFixed(4)}{" "}
-                    ETH
+                    {formatAmount(BigInt(entry.bond || "0"))}{" "}
+                    {token}
                   </span>
                 </li>
               ))}
@@ -521,7 +527,8 @@ export function PredictionDetails({ questionId }: PredictionDetailsProps) {
           </Card>
         ))}
 
-      {isActive && !isResolved && (
+      {token === "ETH" && !isResolved && <p>Legacy ETH market. New predictions use USDC. Existing claims remain available after resolution.</p>}
+      {token === "USDC" && isActive && !isResolved && !isPendingArbitration && (
         <Card className="p-6">
           <h2 className="text-lg font-bold mb-4">Place Your Bet</h2>
           <BetForm
@@ -529,7 +536,6 @@ export function PredictionDetails({ questionId }: PredictionDetailsProps) {
             questionType={parsed.type as QuestionType}
             outcomes={parsed.outcomes}
             stakeStats={stakeStats}
-            parsed={parsed}
             minBond={question.min_bond}
             leadingBond={question.bond}
             leadingAnswerHex={question.best_answer}

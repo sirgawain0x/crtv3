@@ -1,5 +1,7 @@
 import { BigInt, Bytes } from "@graphprotocol/graph-ts";
 import {
+  LogFundAnswerBounty,
+  LogMinimumBond,
   LogFinalize as LogFinalizeEvent,
   LogNewAnswer as LogNewAnswerEvent,
   LogNewQuestion as LogNewQuestionEvent
@@ -33,6 +35,7 @@ function getOrCreateQuestion(id: Bytes): Question {
 
 export function handleNewQuestion(event: LogNewQuestionEvent): void {
   const question = getOrCreateQuestion(event.params.question_id);
+  question.contract = event.address;
   question.template_id = event.params.template_id;
   question.question = event.params.question;
   question.created = event.params.created;
@@ -57,7 +60,6 @@ export function handleNewAnswer(event: LogNewAnswerEvent): void {
   question.last_bond = event.params.bond;
   question.last_bond_ts = event.params.ts;
   question.history_hash = event.params.history_hash;
-  question.min_bond = BigInt.zero();
   question.is_pending_arbitration = false;
   question.save();
 
@@ -80,5 +82,17 @@ export function handleFinalize(event: LogFinalizeEvent): void {
   question.best_answer = event.params.answer;
   question.finalize_ts = event.block.timestamp;
   question.is_pending_arbitration = false;
+  question.save();
+}
+
+export function handleBounty(event: LogFundAnswerBounty): void {
+  const question = getOrCreateQuestion(event.params.question_id);
+  question.bounty = event.params.bounty;
+  question.save();
+}
+
+export function handleMinimumBond(event: LogMinimumBond): void {
+  const question = getOrCreateQuestion(event.params.question_id);
+  question.min_bond = event.params.min_bond;
   question.save();
 }

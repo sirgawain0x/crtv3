@@ -36,12 +36,12 @@ import {
 import { useWalletStatus } from "@/lib/hooks/accountkit/useWalletStatus";
 import type { UserClaimStatus } from "@/lib/predictions/claim-status";
 import { hasIndexedAnswer, isPredictionResolutionConfirmed } from '@/lib/predictions/resolution-state';
-import {
-  formatEth,
-  type ListStakeSummary,
-} from "@/lib/predictions/stake-stats";
+import type { ListStakeSummary } from "@/lib/predictions/stake-stats";
 
-const APP_ARBITRATOR = "0x0000000000000000000000000000000000000000";
+import { marketToken, formatMarketAmount, type MarketToken } from "@/lib/sdk/reality-eth/market-token";
+import { REALITY_ETH_KLEROS_PRECOG_BASE, usdcArbitrator } from "@/lib/sdk/reality-eth/reality-eth-client";
+
+const NO_ARBITRATOR = "0x0000000000000000000000000000000000000000";
 
 type SourceFilter = "creative_tv" | "all";
 
@@ -77,6 +77,7 @@ interface Question {
   bounty: string;
   best_answer?: string;
   history_hash: string;
+  token: MarketToken;
   arbitrator: string;
   min_bond: string;
   last_bond: string;
@@ -234,6 +235,7 @@ export function PredictionList() {
             bounty: q.bounty?.toString() ?? "0",
             best_answer: q.best_answer,
             history_hash: q.history_hash ?? "",
+            token: marketToken(q.contract),
             arbitrator: q.arbitrator ?? "",
             min_bond: q.min_bond?.toString() ?? "0",
             last_bond: q.last_bond?.toString() ?? "0",
@@ -281,13 +283,15 @@ export function PredictionList() {
   }, []);
 
   const filteredQuestions = useMemo(() => {
-    const appArbNorm = normalizeArbitrator(APP_ARBITRATOR);
+    const proxy = usdcArbitrator()?.toLowerCase();
     let list = rawQuestions;
 
     if (sourceFilter === "creative_tv") {
-      list = list.filter(
-        (q) => normalizeArbitrator(q.arbitrator) === appArbNorm
-      );
+      list = list.filter((q) => {
+        const arbitrator = normalizeArbitrator(q.arbitrator);
+        if (q.token === "USDC") return arbitrator === proxy;
+        return arbitrator === NO_ARBITRATOR || arbitrator === REALITY_ETH_KLEROS_PRECOG_BASE.toLowerCase();
+      });
     }
 
     if (categoryFilter !== ALL_CATEGORIES_VALUE) {
@@ -529,9 +533,7 @@ export function PredictionList() {
           </div>
           {sourceFilter === "creative_tv" && (
             <p className="text-xs text-muted-foreground max-w-xl">
-              Creative TV lists markets created here with{" "}
-              <span className="font-mono">0x0…0</span> arbitrator. Switch to{" "}
-              <strong>All Reality.eth</strong> for external arbitrators (e.g. Kleros).
+              Filtered by the USDC proxy and legacy ETH settings. Other apps may share these settings.
             </p>
           )}
 
@@ -706,12 +708,12 @@ export function PredictionList() {
                           BigInt(stakeSummary.totalPrizePool) > 0n ? (
                           <div>
                             Pool:{" "}
-                            {formatEth(BigInt(stakeSummary.totalPrizePool))} ETH
+                            {formatMarketAmount(BigInt(stakeSummary.totalPrizePool), question.token)} {question.token}
                           </div>
                         ) : question.bounty && Number(question.bounty) > 0 ? (
                           <div>
                             Bounty:{" "}
-                            {(Number(question.bounty) / 1e18).toFixed(4)} ETH
+                            {formatMarketAmount(BigInt(question.bounty), question.token)} {question.token}
                           </div>
                         ) : null;
                       })()}

@@ -1,6 +1,6 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { useState } from "react";
 import { useForm } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { z } from "zod";
@@ -10,7 +10,6 @@ import {
   createPublicClient,
   http,
   fallback,
-  parseEther,
   keccak256,
   stringToHex,
 } from "viem";
@@ -28,16 +27,13 @@ import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group";
 import { Label } from "@/components/ui/label";
 import { Loader2 } from "lucide-react";
 import { toast } from "sonner";
+import { parseUsdc, formatMarketAmount } from "@/lib/sdk/reality-eth/market-token";
 import { submitAnswer } from "@/lib/sdk/reality-eth/reality-eth-question-wrapper";
 import { useWalletStatus } from "@/lib/hooks/accountkit/useWalletStatus";
 import { usePredictionAccess } from "@/lib/hooks/predictions/usePredictionAccess";
 import { logger } from '@/lib/utils/logger';
-import type { ParsedPredictionDisplay } from "@/lib/predictions/parse-prediction-display";
 import {
-  estimateEarningsIfWin,
-  formatEth,
   minBondRequired,
-  resolveSelectedAnswerHex,
   type StakeStats,
 } from "@/lib/predictions/stake-stats";
 import { getAlchemyApiKey } from "@/lib/web3/alchemy-key";
@@ -55,7 +51,6 @@ interface BetFormProps {
   questionType: "bool" | "single-select" | "multiple-select" | "uint";
   outcomes?: string[];
   stakeStats?: StakeStats | null;
-  parsed?: ParsedPredictionDisplay;
   minBond?: bigint;
   leadingBond?: bigint;
   leadingAnswerHex?: string;
@@ -66,7 +61,6 @@ export function BetForm({
   questionType,
   outcomes,
   stakeStats = null,
-  parsed,
   minBond = 0n,
   leadingBond = 0n,
   leadingAnswerHex,
@@ -84,54 +78,15 @@ export function BetForm({
 
   const canBet = isConnected && canBetOnPrediction;
 
+  const formatBond = (amount: bigint) => formatMarketAmount(amount, "USDC");
+  const requiredMinBond = minBondRequired(minBond, leadingBond);
   const form = useForm<BetFormData>({
     resolver: zodResolver(betSchema),
     defaultValues: {
       answer: "",
-      bond: "0.01", // Default 0.01 ETH
+      bond: requiredMinBond > 1000000n ? formatBond(requiredMinBond) : "1",
     },
   });
-
-  const watchedAnswer = form.watch("answer");
-  const watchedBond = form.watch("bond");
-
-  const requiredMinBond = useMemo(
-    () => minBondRequired(minBond, leadingBond),
-    [minBond, leadingBond]
-  );
-
-  const selectedOutcomeLabel = useMemo(() => {
-    if (!watchedAnswer || !parsed) return null;
-    if (questionType === "bool") {
-      return watchedAnswer === "true" ? "Yes" : "No";
-    }
-    if (questionType === "single-select" && outcomes) {
-      const idx = parseInt(watchedAnswer, 10);
-      return outcomes[idx] ?? null;
-    }
-    return null;
-  }, [watchedAnswer, parsed, questionType, outcomes]);
-
-  const estimatedEarnings = useMemo(() => {
-    if (!stakeStats || !parsed || !watchedAnswer || !watchedBond) return null;
-    let userBond: bigint;
-    try {
-      userBond = parseEther(watchedBond);
-    } catch {
-      return null;
-    }
-    const answerHex = resolveSelectedAnswerHex(
-      watchedAnswer,
-      questionType,
-      outcomes
-    );
-    if (!answerHex) return null;
-    return estimateEarningsIfWin({
-      stats: stakeStats,
-      selectedAnswerHex: answerHex,
-      userBond,
-    });
-  }, [stakeStats, parsed, watchedAnswer, watchedBond, questionType, outcomes]);
 
   async function onSubmit(values: BetFormData) {
     setError(null);
@@ -185,21 +140,19 @@ export function BetForm({
         throw new Error("Unsupported question type for betting");
       }
 
-      const bond = parseEther(values.bond);
+      const bond = parseUsdc(values.bond);
 
       if (bond < requiredMinBond) {
         setError(
-          `Bond must be at least ${formatEth(requiredMinBond)} ETH to participate.`
+          `Bond must be at least ${formatBond(requiredMinBond)} USDC to participate.`
         );
         setIsSubmitting(false);
         return;
       }
 
-      const zeroAnswer =
-        "0x0000000000000000000000000000000000000000000000000000000000000000";
       if (
         leadingAnswerHex &&
-        leadingAnswerHex.toLowerCase() !== zeroAnswer &&
+        leadingBond > 0n &&
         answerBytes32.toLowerCase() === leadingAnswerHex.toLowerCase()
       ) {
         setError(
@@ -209,7 +162,7 @@ export function BetForm({
         return;
       }
 
-      const maxPrevious = 0n; // Start with 0, can be increased for higher bonds
+      const maxPrevious = leadingBond;
 
       const hash = await submitAnswer(publicClient, accountKitClient as any, {
         questionId,
@@ -302,40 +255,33 @@ export function BetForm({
           control={form.control}
           render={({ field }) => (
             <FormItem>
-              <FormLabel>Bond Amount (ETH)</FormLabel>
+              <FormLabel>Bond Amount (USDC)</FormLabel>
               <FormControl>
                 <Input
                   type="number"
-                  step="0.001"
-                  placeholder="0.01"
+                  min="0.000001" step="0.000001"
+                  placeholder="1"
                   {...field}
                 />
               </FormControl>
               <FormMessage />
               <p className="text-xs text-gray-500">
-                The bond amount you&apos;re staking on this answer. Higher bonds
-                have more weight.
+                Each new answer requires at least twice the previous bond. Your Reality.eth balance is used first.
                 {requiredMinBond > 0n && (
                   <>
                     {" "}
-                    Minimum: {formatEth(requiredMinBond)} ETH.
+                    Minimum: {formatBond(requiredMinBond)} USDC.
                   </>
                 )}
               </p>
               {stakeStats && stakeStats.totalPrizePool > 0n && (
                 <p className="text-xs text-muted-foreground">
-                  Prize pool: {formatEth(stakeStats.totalPrizePool)} ETH
+                  Prize pool: {formatBond(stakeStats.totalPrizePool)} USDC
                 </p>
               )}
-              {estimatedEarnings != null && selectedOutcomeLabel && (
-                <p
-                  className="text-xs text-emerald-600 dark:text-emerald-400 break-words [overflow-wrap:anywhere]"
-                  title="Approximate payout if this outcome wins. Actual winnings depend on final bonds and bounty distribution."
-                >
-                  If &quot;{selectedOutcomeLabel}&quot; wins, you could earn
-                  ~{formatEth(estimatedEarnings)} ETH (approximate).
-                </p>
-              )}
+              <p className="text-xs text-muted-foreground">
+                You can lose your bond. Payouts depend on answer order and fees.
+              </p>
             </FormItem>
           )}
         />

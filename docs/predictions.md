@@ -2,6 +2,14 @@
 
 Creative TV prediction markets on **Base** using [Reality.eth](https://reality.eth.limo/). Users browse public markets, create questions, bond answers, and claim winnings. On-chain state lives in Reality.eth; Supabase stores creation metadata for quotas, search, and display fallbacks.
 
+## Base USDC rollout
+
+New questions use [Reality.eth ERC-20](https://basescan.org/address/0xFA4fCBb87e21Ab77CcdfA4D513247DEA2be95321#code) with Base USDC (`0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913`, six decimals) and the Base Kleros General Policy Arbitrator Proxy (`0x6116E64366A1D70A270235f31C8Ff29012E58812`). Minimum bond tiers use `askQuestionWithMinBondERC20`: **$1 USDC** (Casual, $1–$10), **$10 USDC** (Creator, $10–$100), and **$100 USDC** (Brand, $100–$1,000+), or a custom amount. Each subsequent answer requires at least twice the previous bond. The smart account uses existing Reality.eth credit first and approves only any shortfall. Optional arbitration on Base routes to Ethereum Mainnet via the official Base bridge (~5 days, ~0.081 ETH requester fee on Ethereum).
+
+1. Deploy and sync the merged subgraph in `subgraphs/creative-platform` before the app. Confirm both sources and the `Question.contract` field are available at the configured Graph endpoint.
+2. Set `NEXT_PUBLIC_REALITY_USDC_ARBITRATOR` to the new Kleros Base proxy. Check that `realitio()` returns the USDC Reality.eth address and verify the evidence ABI and fees with Kleros. The old ETH proxies are incompatible. Unconfigured builds disable creation.
+3. Rebuild the app and verify creation, answers, dispute routing and claims in a preview before promoting it. The ETH contract remains available for history, claims and withdrawals. Funds do not move between contracts.
+
 ## Routes
 
 | Path | Purpose |
@@ -123,7 +131,7 @@ Server-side claim eligibility check. Status values:
 | `not_participant` | No bonded answers or question not finalized |
 | `bonded_lost` | User bonded on a losing answer |
 | `won_pending_claim` | Winning bonds exist, balance not yet withdrawable |
-| `won_withdrawable` | ETH balance available to withdraw |
+| `won_withdrawable` | Market token balance available to withdraw |
 | `already_settled` | (reserved; client handles post-withdraw) |
 
 ### `GET /api/predictions/precog?chainId=8453&marketId=18`
@@ -142,12 +150,12 @@ Batch stake summary for list cards (max 25 IDs). Returns per-question `totalPriz
 
 | Metric | Meaning |
 |--------|---------|
-| **Prize pool** | Bounty + sum of all bonded answers (ETH locked until resolution) |
+| **Prize pool** | Bounty + sum of all bonded answers (gross, before fees) |
 | **Leading bond** | Bond backing the current best answer; minimum to overtake with a different answer |
 | **Min bond** | Floor set when the question was created |
-| **Per-outcome stake** | Total ETH bonded on each outcome label |
+| **Per-outcome stake** | Total market tokens bonded on each outcome label |
 
-Detail page (`/predict/[questionId]`) shows a full breakdown and per-outcome totals. List cards show **Pool: X ETH** when bonds exist; otherwise bounty only. `BetForm` shows prize pool context and an approximate earnings hint when the user selects an outcome and bond amount.
+Detail page (`/predict/[questionId]`) shows a full breakdown and per-outcome totals. List cards show the pool in USDC or legacy ETH when bonds exist; otherwise bounty only. `BetForm` shows the pool and minimum bond.
 
 Computation lives in `lib/predictions/stake-stats.ts`.
 
@@ -204,7 +212,7 @@ Prioritize **X** for reach; enable **Mastodon** as a low-cost secondary channel 
 | Supabase service role (via `supabaseService`) | Quota, record, metadata, search |
 | Twitter / Mastodon vars (optional) | Social sync cron — see `scripts/reality-social/README.md` |
 
-Reality.eth contract on Base: see `REALITY_ETH_SUBGRAPH_CONFIG.md` (`0x2F39f464d16402Ca3D8527dA89617b73DE2F60e8`).
+Legacy ETH deployment on Base, see `REALITY_ETH_SUBGRAPH_CONFIG.md` (`0x2F39f464d16402Ca3D8527dA89617b73DE2F60e8`).
 
 ## Troubleshooting
 

@@ -1,6 +1,5 @@
 import { type Address, type WalletClient, encodeFunctionData, type PublicClient } from "viem";
 import { base } from "@account-kit/infra";
-import { getCanonicalRealityEthArbitratorAddress } from "./reality-eth-client";
 import { serverLogger } from "@/lib/utils/logger";
 import { appendBuilderCode } from "@/lib/utils/builder-code";
 
@@ -22,14 +21,6 @@ export const ARBITRATOR_PROXY_ABI = [
 ] as const;
 
 /**
- * Kleros (or other) Reality.eth arbitrator proxy — same address used at question creation and for `submitEvidence`.
- * @see getCanonicalRealityEthArbitratorAddress
- */
-export function getArbitratorProxyAddress(): Address {
-    return getCanonicalRealityEthArbitratorAddress();
-}
-
-/**
  * Submit evidence to the Kleros Arbitrator for a specific question.
  * 
  * @param walletClient - Viem wallet client or Account Kit smart account client
@@ -41,7 +32,8 @@ export function getArbitratorProxyAddress(): Address {
 export async function submitEvidence(
     walletClient: WalletClient | any,
     questionId: string,
-    evidenceUri: string
+    evidenceUri: string,
+    arbitratorAddress: Address
 ): Promise<`0x${string}`> {
     const account = walletClient.account?.address;
     if (!account) {
@@ -51,7 +43,7 @@ export async function submitEvidence(
     // Convert bytes32 questionID to uint256 as required by Kleros Arbitrator Proxy
     // Removing '0x' prefix if present before BigInt conversion
     const questionIdInt = BigInt(questionId);
-    const arbitratorAddress = getArbitratorProxyAddress();
+    if (/^0x0{40}$/i.test(arbitratorAddress)) throw new Error("This market has no arbitrator.");
 
     serverLogger.debug("⚖️ Submitting evidence to Kleros:", {
         arbitrator: arbitratorAddress,

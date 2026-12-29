@@ -1,4 +1,4 @@
-import { formatEther, keccak256, stringToHex } from "viem";
+import { keccak256, stringToHex } from "viem";
 import {
   answerBytesToLabel,
   type ParsedPredictionDisplay,
@@ -128,10 +128,6 @@ export function computeListStakeSummary(params: {
     leadingBond: leadingBond.toString(),
     answerCount: params.answers.length,
   };
-}
-
-export function formatEth(wei: bigint, decimals = 4): string {
-  return Number(formatEther(wei)).toFixed(decimals);
 }
 
 export function resolveSelectedAnswerHex(

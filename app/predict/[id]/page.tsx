@@ -1,4 +1,4 @@
-import React from "react";
+import React, { cache } from "react";
 import { Metadata, ResolvingMetadata } from "next";
 import {
   Breadcrumb,
@@ -13,8 +13,8 @@ import { Card } from "@/components/ui/card";
 import Link from "next/link";
 import { PredictionDetails } from "@/components/predictions/PredictionDetails";
 import { REALITY_ETH_DAPP_URL, REALITY_ETH_CHAIN_ID } from "@/context/context";
-import { getRealityEthContractAddress } from "@/lib/sdk/reality-eth/reality-eth-client";
-import { createPublicClient, http, fallback, formatEther } from "viem";
+import { marketAddress, formatMarketAmount } from "@/lib/sdk/reality-eth/market-token";
+import { createPublicClient, http, fallback } from "viem";
 import { baseMainnet } from "@/lib/utils/chains/base";
 import { logger } from "@/lib/utils/logger";
 import { getAlchemyApiKey } from "@/lib/web3/alchemy-key";
@@ -32,6 +32,21 @@ const PREDICTION_OG_IMAGE = {
   type: "image/png",
 } as const;
 
+const loadMarket = cache(async (id: string) => {
+  const { getQuestion } = await import("@/lib/sdk/reality-eth/reality-eth-question-wrapper");
+  const publicClient = createPublicClient({
+    chain: baseMainnet,
+    transport: fallback([
+      http(getAlchemyApiKey()
+        ? `https://base-mainnet.g.alchemy.com/v2/${getAlchemyApiKey()}`
+        : undefined),
+      http("https://mainnet.base.org"),
+    ]),
+  });
+
+  return getQuestion(publicClient as any, id);
+});
+
 export async function generateMetadata(
   { params }: PredictionDetailsPageProps,
   parent: ResolvingMetadata
@@ -43,24 +58,11 @@ export async function generateMetadata(
   const defaultDescription = "Predict the outcome of real-world events on Creative TV.";
 
   try {
-    const { getQuestion } = await import(
-      "@/lib/sdk/reality-eth/reality-eth-question-wrapper"
-    );
     const { enrichPredictionDisplaySync } = await import(
       "@/lib/predictions/enrich-prediction-display"
     );
 
-    const publicClient = createPublicClient({
-      chain: baseMainnet,
-      transport: fallback([
-        http(getAlchemyApiKey()
-          ? `https://base-mainnet.g.alchemy.com/v2/${getAlchemyApiKey()}`
-          : undefined),
-        http("https://mainnet.base.org"),
-      ]),
-    });
-
-    const questionData = await getQuestion(publicClient as any, id);
+    const questionData = await loadMarket(id);
     let title = defaultTitle;
     let description = defaultDescription;
 
@@ -73,8 +75,8 @@ export async function generateMetadata(
 
       // Add bounty to description if it exists
       if (questionData.bounty && questionData.bounty > 0n) {
-        const bountyEth = formatEther(questionData.bounty);
-        description = `Reward: ${bountyEth} ETH - ${defaultDescription}`;
+        const bounty = formatMarketAmount(questionData.bounty, questionData.token);
+        description = `Reward: ${bounty} ${questionData.token} - ${defaultDescription}`;
       }
     }
 
@@ -119,7 +121,8 @@ export default async function PredictionDetailsPage({
   params,
 }: PredictionDetailsPageProps) {
   const { id } = await params;
-  const contractAddress = getRealityEthContractAddress();
+  const market = await loadMarket(id).catch(() => null);
+  const contractAddress = market ? marketAddress(market.token) : null;
   const realityEthUrl = `${REALITY_ETH_DAPP_URL}#!/network/${REALITY_ETH_CHAIN_ID}/question/${contractAddress}-${id}`;
 
   return (
@@ -162,7 +165,7 @@ export default async function PredictionDetailsPage({
 
         <p className="text-center text-xs text-muted-foreground">
           <Link
-            href={realityEthUrl}
+            href={contractAddress ? realityEthUrl : REALITY_ETH_DAPP_URL}
             target="_blank"
             rel="noopener noreferrer"
             className="inline-flex items-center gap-1 hover:text-foreground underline-offset-2 hover:underline"

@@ -84,6 +84,7 @@ type MeTokenBalance @entity(immutable: false) {
 }
 
 type Question @entity(immutable: false) {
+  contract: Bytes
   id: Bytes!
   template_id: BigInt!
   question: String!

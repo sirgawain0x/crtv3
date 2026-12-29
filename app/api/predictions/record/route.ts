@@ -144,7 +144,12 @@ export async function POST(request: NextRequest) {
     }
 
     if (unlimited || isPlatformAdmin(normalized)) {
-      return NextResponse.json({ recorded: false, unlimited: true, linked });
+      return NextResponse.json({
+        recorded: false,
+        unlimited: true,
+        linked,
+        questionId: finalQuestionId,
+      });
     }
 
     const used = await countPredictionMarketsThisMonthUtc(normalized);
@@ -174,7 +179,12 @@ export async function POST(request: NextRequest) {
 
     if (insertError) {
       if (insertError.code === "23505") {
-        return NextResponse.json({ recorded: true, duplicate: true, linked });
+        return NextResponse.json({
+          recorded: true,
+          duplicate: true,
+          linked,
+          questionId: finalQuestionId,
+        });
       }
       return NextResponse.json(
         { error: insertError.message },
@@ -182,7 +192,12 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    return NextResponse.json({ recorded: true, unlimited: false, linked });
+    return NextResponse.json({
+      recorded: true,
+      unlimited: false,
+      linked,
+      questionId: finalQuestionId,
+    });
   } catch (e) {
     return NextResponse.json(
       { error: e instanceof Error ? e.message : "Failed to record" },

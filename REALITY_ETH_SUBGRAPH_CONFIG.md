@@ -1,6 +1,12 @@
 # Reality.eth Subgraph Configuration
 
-## Contract Information for Base Network
+## Base USDC markets
+
+Index `0xFA4fCBb87e21Ab77CcdfA4D513247DEA2be95321` from block **68001879** on Base (8453). USDC uses six decimal places. The deployed app needs the merged [manifest](subgraphs/creative-platform/subgraph.yaml) with both sources. Its shared event ABI includes question funding and minimum bond events. Use `Question.contract` to identify the token. See [rollout steps](docs/predictions.md#base-usdc-rollout).
+
+## Legacy ETH reference
+
+The following configuration describes only the historical native ETH source.
 
 ### Contract Address
 ```

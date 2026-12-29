@@ -4,6 +4,7 @@ const PER_QUERY = 100;
 
 export type GraphQuestionEntity = {
   id: string;
+  contract?: string;
   question: string;
   created: string;
   best_answer: string;
@@ -24,6 +25,7 @@ export function buildSocialSyncQuestionQueries(afterTimestamp: number): {
 
   const fields = `
         id
+        contract
         question
         created
         best_answer

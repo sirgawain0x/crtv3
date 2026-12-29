@@ -23,11 +23,13 @@ import { useIpfsService } from "@/lib/hooks/ipfs/useIpfsService";
 
 interface EvidenceSubmissionModalProps {
   questionId: string;
+  arbitrator: `0x${string}`;
   trigger?: React.ReactNode;
 }
 
 export function EvidenceSubmissionModal({
   questionId,
+  arbitrator,
   trigger,
 }: EvidenceSubmissionModalProps) {
   const [open, setOpen] = useState(false);
@@ -121,7 +123,7 @@ export function EvidenceSubmissionModal({
     setIsSubmitting(true);
 
     try {
-      const txHash = await submitEvidence(smartAccountClient, questionId, uri);
+      const txHash = await submitEvidence(smartAccountClient, questionId, uri, arbitrator);
 
       toast({
         title: "Evidence Submitted",

@@ -1,4 +1,4 @@
-import { getRealityEthContractAddress } from "@/lib/sdk/reality-eth/reality-eth-client";
+import { REALITY_ETH } from "@/lib/sdk/reality-eth/market-token";
 import {
   buildSubgraphRequestHeaders,
   resolveSubgraphEndpoints,
@@ -71,7 +71,7 @@ async function queryWithFallback<T>(
 export async function fetchNewAndAnsweredQuestions(
   afterTimestamp: number,
 ): Promise<SubgraphQuestionRow[]> {
-  const contractAddress = getRealityEthContractAddress();
+
   const { newQuestionsQuery, answeredQuestionsQuery } =
     buildSocialSyncQuestionQueries(afterTimestamp);
 
@@ -87,7 +87,7 @@ export async function fetchNewAndAnsweredQuestions(
 
   const byId = new Map<string, SubgraphQuestionRow>();
   for (const row of [...newData.questions, ...answeredData.questions]) {
-    byId.set(row.id, mapGraphQuestionToRow(row, contractAddress));
+    byId.set(row.id, mapGraphQuestionToRow(row, row.contract ?? REALITY_ETH));
   }
   return [...byId.values()];
 }

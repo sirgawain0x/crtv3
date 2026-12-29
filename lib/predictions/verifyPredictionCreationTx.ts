@@ -1,5 +1,5 @@
 import { decodeEventLog, parseAbi, type Hash } from "viem";
-import { getRealityEthContractAddress } from "@/lib/sdk/reality-eth/reality-eth-client";
+import { getRealityEthContractAddress, getCanonicalRealityEthArbitratorAddress } from "@/lib/sdk/reality-eth/reality-eth-client";
 import {
   getVerifiedTransactionReceipt,
   TransactionVerificationError,
@@ -28,6 +28,7 @@ export async function verifyPredictionCreationTx(
   });
 
   const realityAddress = getRealityEthContractAddress().toLowerCase();
+  const proxy = getCanonicalRealityEthArbitratorAddress().toLowerCase();
   let sawUserMismatch = false;
 
   for (const log of receipt.logs) {
@@ -46,7 +47,9 @@ export async function verifyPredictionCreationTx(
       const args = decoded.args as {
         question_id: Hash;
         user: string;
+        arbitrator: string;
       };
+      if (args.arbitrator.toLowerCase() !== proxy) continue;
       if (args.user.toLowerCase() !== normalizedCreator) {
         sawUserMismatch = true;
         continue;

@@ -1,3 +1,4 @@
+import { REALITY_USDC } from "@/lib/sdk/reality-eth/market-token";
 import reality_eth_contracts from "@reality.eth/contracts";
 
 export type ContractTokenMap = {
@@ -22,5 +23,9 @@ export function buildContractTokenMap(chainId: number): ContractTokenMap {
     }
   }
 
+  if (chainId === 8453) {
+    contractTokens[REALITY_USDC.toLowerCase()] = "USDC";
+    tokenDecimals.USDC = 6;
+  }
   return { contractTokens, tokenDecimals };
 }

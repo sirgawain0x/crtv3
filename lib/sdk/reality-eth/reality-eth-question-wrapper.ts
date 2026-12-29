@@ -1,17 +1,11 @@
-import { type Address, type PublicClient, type WalletClient, encodeFunctionData, parseAbi, keccak256, encodePacked } from "viem";
+import { zeroHash, type Hex, type Address, type PublicClient, type WalletClient, erc20Abi, encodeFunctionData, parseAbi, keccak256, encodePacked } from "viem";
 import { base } from "@account-kit/infra";
-import { getRealityEthContract, getRealityEthContractAddress, getRealityEthABI } from "./reality-eth-client";
+import { getRealityEthContract, getCanonicalRealityEthArbitratorAddress, getRealityEthABI } from "./reality-eth-client";
 import { queryRealityEthSubgraph } from "@/lib/subgraph/query-reality-eth-subgraph";
 import type { QuestionData } from "./reality-eth-utils";
 import { serverLogger } from '@/lib/utils/logger';
 import { appendBuilderCode } from "@/lib/utils/builder-code";
-
-
-/**
- * Reality.eth Question Wrapper
- * 
- * Handles question creation and answer submission to Reality.eth contracts
- */
+import { BASE_USDC, REALITY_ETH, REALITY_USDC, marketAddress, type MarketToken } from "./market-token";
 
 export interface CreateQuestionParams {
   templateId: number;
@@ -20,287 +14,101 @@ export interface CreateQuestionParams {
   timeout: number; // seconds
   openingTs: number; // unix timestamp
   nonce: bigint;
-  bond?: bigint; // Optional bond amount in wei
+  bounty?: bigint; // USDC base units
+  minBond?: bigint; // USDC base units (uses askQuestionWithMinBondERC20 when > 0)
 }
 
 export interface SubmitAnswerParams {
   questionId: string; // bytes32 as hex string
   answer: string; // bytes32 as hex string
   maxPrevious: bigint;
-  bond: bigint; // Bond amount in wei
+  bond: bigint; // USDC base units
 }
 
-/**
- * Create a new question on Reality.eth
- * 
- * @param publicClient - Viem public client
- * @param walletClient - Viem wallet client or Account Kit smart account client
- * @param params - Question creation parameters
- * @returns Transaction hash
- */
-export async function createQuestion(
-  publicClient: PublicClient,
-  walletClient: WalletClient | any, // Allow Account Kit client
-  params: CreateQuestionParams
-): Promise<`0x${string}`> {
-  const contractAddress = getRealityEthContractAddress();
-  const account = walletClient.account?.address;
-
-  if (!account) {
-    throw new Error("Wallet account not found");
-  }
-
-  const { templateId, questionText, arbitrator, timeout, openingTs, nonce, bond = 0n } = params;
-
-  // Validate all required parameters
-  if (questionText === undefined || questionText === null || questionText === "") {
-    throw new Error("Question text is required and cannot be empty");
-  }
-
-  if (arbitrator === undefined || arbitrator === null) {
-    throw new Error("Arbitrator address is required");
-  }
-
-  if (timeout === undefined || timeout === null || isNaN(timeout)) {
-    throw new Error("Timeout is required and must be a valid number");
-  }
-
-  if (openingTs === undefined || openingTs === null || isNaN(openingTs)) {
-    throw new Error("Opening timestamp is required and must be a valid number");
-  }
-
-  serverLogger.debug("🔍 Encoding function data with params:", {
-    templateId,
-    questionText: questionText.substring(0, 50) + "...",
-    arbitrator,
-    timeout,
-    openingTs,
-    nonce: nonce.toString(),
-  });
-
-  let abi: any[];
-  try {
-    abi = getRealityEthABI();
-  } catch (abiError: any) {
-    serverLogger.error("❌ Failed to get Reality.eth ABI:", abiError);
-    throw new Error(`Failed to load Reality.eth ABI: ${abiError?.message || 'Unknown error'}`);
-  }
-
-  if (!abi || !Array.isArray(abi) || abi.length === 0) {
-    serverLogger.error("❌ ABI validation failed:", {
-      abiType: typeof abi,
-      abiIsArray: Array.isArray(abi),
-      abiLength: Array.isArray(abi) ? abi.length : 'N/A',
-      abiValue: abi,
-    });
-    throw new Error("Reality.eth ABI is not available or invalid");
-  }
-
-  serverLogger.debug("✅ ABI loaded successfully, length:", abi.length);
-
-  // Verify the function exists in the ABI
-  const askQuestionFunction = abi.find(
-    (item: any) => item.type === "function" &&
-      (item.name === "askQuestion" || item.name === "ask_question")
-  );
-
-  if (!askQuestionFunction) {
-    serverLogger.error("❌ askQuestion function not found in ABI. Available functions:",
-      abi.filter((item: any) => item.type === "function").map((item: any) => item.name)
-    );
-    throw new Error("askQuestion function not found in Reality.eth ABI. The ABI may be incorrect or the function name may be different.");
-  }
-
-  serverLogger.debug("✅ Found askQuestion function in ABI:", {
-    name: askQuestionFunction.name,
-    inputs: askQuestionFunction.inputs?.length || 0,
-  });
-
-  let data: `0x${string}`;
-  try {
-    // Use the actual function name from the ABI
-    const functionName = askQuestionFunction.name;
-    data = encodeFunctionData({
-      abi,
-      functionName: functionName,
-      args: [BigInt(templateId), questionText, arbitrator, Number(timeout), Number(openingTs), nonce],
-    });
-
-    serverLogger.debug("✅ Function data encoded successfully, length:", data?.length || 0);
-  } catch (encodeError: any) {
-    serverLogger.error("❌ Error encoding function data:", encodeError);
-    serverLogger.error("❌ Error details:", {
-      abiLength: abi?.length,
-      templateId,
-      questionTextType: typeof questionText,
-      questionTextValue: questionText,
-      arbitrator,
-      timeout,
-      openingTs,
-      nonce: nonce?.toString(),
-    });
-    throw new Error(`Failed to encode function call: ${encodeError?.message || 'Unknown error'}`);
-  }
-
-  // Check if this is an Account Kit smart account client (has sendUserOperation)
-  if (walletClient.sendUserOperation && typeof walletClient.sendUserOperation === 'function') {
-    serverLogger.debug("📦 Using Account Kit sendUserOperation");
-
-    try {
-      // Use Account Kit's sendUserOperation
-      const operation = await walletClient.sendUserOperation({
-        uo: {
-          target: contractAddress,
-          data: appendBuilderCode(data as `0x${string}`),
-          value: bond,
-        },
+// Reality uses an existing withdrawable balance before calling USDC.transferFrom.
+// Approve only the shortfall and batch the approval with the action on Account Kit.
+async function sendUsdc(publicClient: PublicClient, wallet: any, data: Hex, amount: bigint): Promise<Hex> {
+  const account = wallet.account?.address as Address;
+  if (!account) throw new Error("Wallet account not found");
+  if (wallet.chain?.id !== undefined && wallet.chain.id !== base.id) throw new Error("Switch to Base.");
+  const action = { target: REALITY_USDC, data: appendBuilderCode(data), value: 0n };
+  const calls: { target: Address; data: Hex; value: bigint }[] = [];
+  if (amount > 0n) {
+    const credit = await getBalanceOf(publicClient, account, "USDC");
+    const needed = amount - credit;
+    if (needed > 0n) {
+      const allowance = await publicClient.readContract({
+        address: BASE_USDC, abi: erc20Abi, functionName: "allowance", args: [account, REALITY_USDC],
       });
-
-      serverLogger.debug("✅ User operation sent, hash:", operation.hash);
-
-      // Wait for the transaction to be mined
-      if (walletClient.waitForUserOperationTransaction) {
-        const receipt = await walletClient.waitForUserOperationTransaction({
-          hash: operation.hash,
-        });
-        serverLogger.debug("✅ Transaction receipt received:", receipt);
-
-        if (typeof receipt === 'string') {
-          return receipt as `0x${string}`;
-        }
-
-        if (receipt && typeof receipt === 'object') {
-          // Check for direct transactionHash property (viem TransactionReceipt)
-          if ('transactionHash' in receipt) {
-            return (receipt as any).transactionHash as `0x${string}`;
-          }
-          // Check for nested receipt property (Account Kit potential return)
-          if ('receipt' in receipt && (receipt as any).receipt && (receipt as any).receipt.transactionHash) {
-            return (receipt as any).receipt.transactionHash as `0x${string}`;
-          }
-        }
-
-        serverLogger.error("❌ Invalid receipt format:", receipt);
-        throw new Error("Failed to retrieve transaction hash from user operation receipt");
+      if (allowance < needed) {
+        calls.push({ target: BASE_USDC, value: 0n, data: encodeFunctionData({
+          abi: erc20Abi, functionName: "approve", args: [REALITY_USDC, needed],
+        }) });
       }
-
-      // If no wait method, return the operation hash
-      return operation.hash as `0x${string}`;
-    } catch (uoError: any) {
-      serverLogger.error("❌ Error sending user operation:", uoError);
-      throw new Error(`Failed to send user operation: ${uoError?.message || 'Unknown error'}`);
     }
   }
-
-  // Fallback to regular wallet client sendTransaction
-  serverLogger.debug("📝 Using regular wallet sendTransaction");
-  try {
-    const hash = await walletClient.sendTransaction({
-      chain: walletClient.chain || base,
-      to: contractAddress,
-      data,
-      value: bond,
-      account,
-    });
-
+  if (wallet.sendUserOperation) {
+    if (!wallet.waitForUserOperationTransaction) throw new Error("Cannot confirm smart account transaction");
+    const op = await wallet.sendUserOperation({ uo: calls.length ? [...calls, action] : action });
+    const receipt = await wallet.waitForUserOperationTransaction({ hash: op.hash });
+    const hash = typeof receipt === "string" ? receipt : receipt?.transactionHash ?? receipt?.receipt?.transactionHash;
+    if (!hash) throw new Error("Missing transaction hash");
     return hash;
-  } catch (txError: any) {
-    serverLogger.error("❌ Error sending transaction:", txError);
-    throw new Error(`Failed to send transaction: ${txError?.message || 'Unknown error'}`);
   }
+  for (const approval of calls) {
+    const hash = await wallet.sendTransaction({ account, chain: base, to: approval.target, data: approval.data, value: 0n });
+    const receipt = await publicClient.waitForTransactionReceipt({ hash });
+    if (receipt.status !== "success") throw new Error("USDC approval failed");
+  }
+  return wallet.sendTransaction({ account, chain: base, to: action.target, data: action.data, value: 0n });
 }
 
-/**
- * Submit an answer to a Reality.eth question
- * 
- * @param publicClient - Viem public client
- * @param walletClient - Viem wallet client
- * @param params - Answer submission parameters
- * @returns Transaction hash
- */
-export async function submitAnswer(
-  publicClient: PublicClient,
-  walletClient: WalletClient | any,
-  params: SubmitAnswerParams
-): Promise<`0x${string}`> {
-  const contractAddress = getRealityEthContractAddress();
-  const account = walletClient.account?.address;
-
-  if (!account) {
-    throw new Error("Wallet account not found");
-  }
-
-  const { questionId, answer, maxPrevious, bond } = params;
-
-  const abi = getRealityEthABI();
-  const data = encodeFunctionData({
-    abi,
-    functionName: "submitAnswer",
-    args: [questionId as `0x${string}`, answer as `0x${string}`, maxPrevious],
+export async function createQuestion(publicClient: PublicClient, wallet: any, params: CreateQuestionParams) {
+  const { templateId, questionText, arbitrator, timeout, openingTs, nonce, bounty = 0n, minBond = 0n } = params;
+  if (!questionText.trim() || !timeout) throw new Error("Question and timeout are required");
+  if (arbitrator !== getCanonicalRealityEthArbitratorAddress()) throw new Error("Incorrect USDC arbitrator");
+  const oracle = await publicClient.readContract({
+    address: arbitrator, abi: parseAbi(["function realitio() view returns (address)"]), functionName: "realitio",
   });
-
-  // Check if this is an Account Kit smart account client (has sendUserOperation)
-  if (walletClient.sendUserOperation && typeof walletClient.sendUserOperation === 'function') {
-    serverLogger.debug("📦 Using Account Kit sendUserOperation for submitAnswer");
-
-    try {
-      const operation = await walletClient.sendUserOperation({
-        uo: {
-          target: contractAddress,
-          data: appendBuilderCode(data as `0x${string}`),
-          value: bond,
-        },
+  if (oracle.toLowerCase() !== REALITY_USDC.toLowerCase()) throw new Error("Kleros proxy does not point to USDC Reality.eth");
+  const fee = await getRealityEthContract(publicClient).read.arbitrator_question_fees([arbitrator]) as bigint;
+  if (bounty < fee) throw new Error("Question funding must cover the Kleros question fee.");
+  const data = minBond > 0n
+    ? encodeFunctionData({
+        abi: getRealityEthABI(),
+        functionName: "askQuestionWithMinBondERC20",
+        args: [BigInt(templateId), questionText, arbitrator, timeout, openingTs, nonce, minBond, bounty],
+      })
+    : encodeFunctionData({
+        abi: getRealityEthABI(),
+        functionName: "askQuestionERC20",
+        args: [BigInt(templateId), questionText, arbitrator, timeout, openingTs, nonce, bounty],
       });
-
-      serverLogger.debug("✅ User operation sent, hash:", operation.hash);
-
-      if (walletClient.waitForUserOperationTransaction) {
-        const receipt = await walletClient.waitForUserOperationTransaction({
-          hash: operation.hash,
-        });
-        serverLogger.debug("✅ Transaction receipt received:", receipt);
-
-        if (typeof receipt === 'string') {
-          return receipt as `0x${string}`;
-        }
-
-        if (receipt && typeof receipt === 'object') {
-          if ('transactionHash' in receipt) {
-            return (receipt as any).transactionHash as `0x${string}`;
-          }
-          if ('receipt' in receipt && (receipt as any).receipt && (receipt as any).receipt.transactionHash) {
-            return (receipt as any).receipt.transactionHash as `0x${string}`;
-          }
-        }
-
-        // If we can't find the hash but the op succeeded, return op hash
-        return operation.hash as `0x${string}`;
-      }
-
-      return operation.hash as `0x${string}`;
-    } catch (uoError: any) {
-      serverLogger.error("❌ Error sending user operation:", uoError);
-      throw new Error(`Failed to send user operation: ${uoError?.message || 'Unknown error'}`);
-    }
-  }
-
-  // Fallback to regular wallet client sendTransaction
-  serverLogger.debug("📝 Using regular wallet sendTransaction");
-  const hash = await walletClient.sendTransaction({
-    chain: walletClient.chain || base,
-    to: contractAddress,
-    data,
-    value: bond,
-    account,
-  });
-
-  return hash;
+  return sendUsdc(publicClient, wallet, data, bounty);
 }
 
-/**
- * Question data structure from Reality.eth contract
- */
+export async function submitAnswer(publicClient: PublicClient, wallet: any, params: SubmitAnswerParams) {
+  const { questionId, answer, maxPrevious, bond } = params;
+  if (bond <= 0n) throw new Error("Bond must be positive.");
+  const data = encodeFunctionData({
+    abi: getRealityEthABI(), functionName: "submitAnswerERC20",
+    args: [questionId, answer, maxPrevious, bond],
+  });
+  return sendUsdc(publicClient, wallet, data, bond);
+}
+
+export async function readMarket(publicClient: PublicClient, questionId: string) {
+  const read = (address: Address) => getRealityEthContract(publicClient, address).read.questions([questionId as Hex]);
+  const current = await read(REALITY_USDC);
+  if (Number((current as any)[3]) > 0) return { token: "USDC" as const, data: current };
+  const legacy = await read(REALITY_ETH);
+  if (!Number((legacy as any)[3])) throw new Error("Unknown Reality.eth question");
+  return { token: "ETH" as const, data: legacy };
+}
+
 export interface RealityEthQuestion {
+  token: MarketToken;
+  arbitrator: Address;
   question: string;
   template_id?: bigint | number;
   opening_ts: bigint;
@@ -326,12 +134,9 @@ export async function getQuestion(
   publicClient: PublicClient,
   questionId: string
 ): Promise<RealityEthQuestion> {
-  const contract = getRealityEthContract(publicClient);
-  const contractAddress = getRealityEthContractAddress();
-
   try {
-    // 1. Fetch question data from contract state
-    const questionDataRaw = await contract.read.questions([questionId as `0x${string}`]);
+    const { token, data: questionDataRaw } = await readMarket(publicClient, questionId);
+    const contractAddress = marketAddress(token);
 
     // Map the raw data (which might be an array/tuple) to our interface
     // struct Question {
@@ -422,6 +227,7 @@ export async function getQuestion(
 
     return {
       ...structData,
+      token,
       question: questionText,
       // Ensure bigints are returned as is, conversions happen in UI
     } as RealityEthQuestion;
@@ -441,9 +247,10 @@ export async function getQuestion(
  */
 export async function getFinalAnswer(
   publicClient: PublicClient,
-  questionId: string
+  questionId: string,
+  token: MarketToken
 ): Promise<string | null> {
-  const contract = getRealityEthContract(publicClient);
+  const contract = getRealityEthContract(publicClient, marketAddress(token));
 
   try {
     const answer = await contract.read.getFinalAnswer([questionId as `0x${string}`]);
@@ -472,282 +279,72 @@ export interface AnswerHistoryEntry {
   is_commitment: boolean;
 }
 
-/**
- * Attempt to reconstruct missing initial history entry by brute-force hashing common values.
- * Useful if the first answer log is missing but we know its resulting hash (the history_hash of the next answer).
- */
-function reconstructMissingEntry(targetHash: string, questionCreator: Address, arbitrator: Address, minBond: bigint): AnswerHistoryEntry | null {
-  const zero = "0x0000000000000000000000000000000000000000000000000000000000000000" as `0x${string}`;
-  const potentialAnswers: `0x${string}`[] = [
-    zero, // 0 (No / Unresolved)
-    "0x0000000000000000000000000000000000000000000000000000000000000001", // 1 (Yes)
-    "0xffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff" // Invalid
-  ];
-  // Try 0, minBond, and common bond amounts (0.001, 0.01, 0.1, 1 ETH)
-  const potentialBonds = [0n, minBond, 1000000000000000n, 10000000000000000n, 100000000000000000n, 1000000000000000000n];
-  // Deduplicate bonds
-  const uniqueBonds = [...new Set(potentialBonds)];
-
-  const potentialUsers = [questionCreator, arbitrator, "0x0000000000000000000000000000000000000000" as Address];
-
-  for (const ans of potentialAnswers) {
-    for (const bond of uniqueBonds) {
-      for (const user of potentialUsers) {
-        for (const isCommitment of [false, true]) {
-          try {
-            const hash = keccak256(
-              encodePacked(
-                ['bytes32', 'bytes32', 'uint256', 'address', 'bool'],
-                [zero, ans, bond, user, isCommitment]
-              )
-            );
-            if (hash === targetHash) {
-              serverLogger.info(`🔧 RECONSTRUCTED MISSING HISTORY! Answer: ${ans}, Bond: ${bond}, User: ${user}, Commit: ${isCommitment}`);
-              return {
-                answer: ans,
-                history_hash: zero,
-                user: user,
-                bond: bond,
-                ts: 0n, // Unknown
-                is_commitment: isCommitment
-              };
-            }
-          } catch (e) { /* ignore */ }
-        }
-      }
-    }
+// LogNewAnswer contains the hash AFTER each answer. Claims consume the
+// preceding hashes, newest answer first, starting at the remaining chain tip.
+function orderedHistory(entries: AnswerHistoryEntry[], tip: Hex) {
+  const pending = [...entries];
+  const ordered: AnswerHistoryEntry[] = [];
+  let previous: Hex = zeroHash;
+  while (pending.length) {
+    const index = pending.findIndex(entry =>
+      keccak256(encodePacked(
+        ["bytes32", "bytes32", "uint256", "address", "bool"],
+        [previous, entry.answer, entry.bond, entry.user, entry.is_commitment]
+      )) === entry.history_hash
+    );
+    if (index < 0) break;
+    const [entry] = pending.splice(index, 1);
+    ordered.push(entry);
+    previous = entry.history_hash;
+    if (previous === tip) return ordered;
   }
-  return null;
+  throw new Error("Incomplete answer history. Wait for indexing before claiming.");
 }
-
 
 export async function getAnswerHistory(
   publicClient: PublicClient,
   questionId: string
 ): Promise<AnswerHistoryEntry[]> {
-  const contractAddress = getRealityEthContractAddress();
-
-  // 0. CRITICAL CHECK: Verify on-chain history hash first.
-  // If the contract says history_hash is 0, we MUST provide an empty history for claimWinnings to succeed.
-  // This handles edge cases where state might be paradoxical (e.g. Best Answer set but History 0).
+  const { token, data } = await readMarket(publicClient, questionId);
+  const tip = (data as Hex[])[8];
+  if (tip === zeroHash) return [];
   try {
-    const questionAbi = parseAbi(["function questions(bytes32) view returns (bytes32, address, uint32, uint32, uint32, bool, uint256, bytes32, bytes32, uint256, uint256)"]);
-    const qData = await publicClient.readContract({
-      address: contractAddress,
-      abi: questionAbi,
-      functionName: 'questions',
-      args: [questionId as `0x${string}`]
-    }) as any;
-
-    // qData[8] is history_hash
-    if (Array.isArray(qData) && qData.length >= 9) {
-      const onChainHistoryHash = qData[8];
-      const zeroHash = "0x0000000000000000000000000000000000000000000000000000000000000000";
-      if (onChainHistoryHash === zeroHash) {
-        serverLogger.warn(`⚠️ On-chain history hash is ZERO for ${questionId}. Returning empty history to match contract state.`);
-        return [];
+    const result = await queryRealityEthSubgraph<{
+      answers: Array<{ answer: Hex; history_hash: Hex; answerer: Address; bond: string; created: string; is_commitment: boolean }>;
+    }>(`query GetHistory($qId: String!) {
+      answers(first: 1000, where: {question: $qId}, orderBy: created, orderDirection: asc) {
+        answer history_hash answerer bond created is_commitment
       }
-    }
-  } catch (e) {
-    serverLogger.warn("Could not fetch on-chain history hash, proceeding with logs...", e);
-  }
-
-  // 1. Try fetching from RPC logs
-  const logNewAnswerAbi = parseAbi([
-    "event LogNewAnswer(bytes32 answer, bytes32 indexed question_id, bytes32 history_hash, address indexed user, uint256 bond, uint256 ts, bool is_commitment)",
-  ])[0] as any;
-
-  let entries: AnswerHistoryEntry[] = [];
-
-  try {
+    }`, { qId: questionId.toLowerCase() });
+    return orderedHistory((result?.answers ?? []).map(a => ({
+      answer: a.answer, history_hash: a.history_hash, user: a.answerer,
+      bond: BigInt(a.bond), ts: BigInt(a.created), is_commitment: a.is_commitment,
+    })), tip);
+  } catch {
     const logs = await publicClient.getLogs({
-      address: contractAddress,
-      event: logNewAnswerAbi,
-      args: { question_id: questionId as `0x${string}` },
-      fromBlock: 'earliest', // Ensure we look from the beginning
+      address: marketAddress(token),
+      event: parseAbi(["event LogNewAnswer(bytes32 answer, bytes32 indexed question_id, bytes32 history_hash, address indexed user, uint256 bond, uint256 ts, bool is_commitment)"])[0],
+      args: { question_id: questionId as Hex },
+      fromBlock: token === "USDC" ? 68001879n : 26260675n,
+      strict: true,
     });
-
-    const withMeta = logs.map((log) => {
-      const a = (log as { args?: Record<string, unknown> }).args;
-      if (!a || typeof a !== "object") throw new Error("LogNewAnswer: missing args");
-      return {
-        answer: a.answer as `0x${string}`,
-        history_hash: a.history_hash as `0x${string}`,
-        user: a.user as Address,
-        bond: BigInt(String(a.bond)),
-        ts: BigInt(String(a.ts)),
-        is_commitment: Boolean(a.is_commitment),
-        blockNumber: log.blockNumber,
-        logIndex: log.logIndex,
-      };
-    });
-
-    withMeta.sort((x, y) => {
-      if (x.blockNumber !== y.blockNumber) return x.blockNumber < y.blockNumber ? -1 : 1;
-      return x.logIndex < y.logIndex ? -1 : x.logIndex > y.logIndex ? 1 : 0;
-    });
-
-    entries = withMeta.map(({ blockNumber: _, logIndex: __, ...e }) => e);
-  } catch (err) {
-    serverLogger.warn("Error fetching logs from RPC, trying subgraph...", err);
+    return orderedHistory(logs.map(log => log.args), tip);
   }
-
-  // 2. Check for missing start or empty logs -> Fallback to Subgraph
-  const zeroHash = "0x0000000000000000000000000000000000000000000000000000000000000000";
-
-  if (entries.length === 0 || entries[0].history_hash !== zeroHash) {
-    serverLogger.info(`⚠️ RPC logs incomplete for ${questionId} (Start hash: ${entries[0]?.history_hash || 'none'}). Fetching from Subgraph...`);
-
-    const query = `
-      query GetHistory($qId: ID!) {
-        question(id: $qId) {
-          id
-          arbitrator
-        }
-        answers(where: { question: $qId }, orderBy: created, orderDirection: asc) {
-          answer
-          history_hash
-          answerer
-          bond
-          created
-          is_commitment
-        }
-      }
-    `;
-
-    try {
-      const result = await queryRealityEthSubgraph<{
-        question?: { id: string; arbitrator: string };
-        answers?: Array<{
-          answer: string;
-          history_hash: string;
-          answerer: string;
-          bond: string;
-          created: string;
-          is_commitment: boolean;
-        }>;
-      }>(query, { qId: questionId });
-
-      const answerLogs = result?.answers;
-      const questionMeta = result?.question;
-
-      if (answerLogs && Array.isArray(answerLogs)) {
-        entries = answerLogs.map((a: any) => ({
-          answer: a.answer as `0x${string}`,
-          history_hash: a.history_hash as `0x${string}`,
-          user: a.answerer as Address,
-          bond: BigInt(a.bond),
-          ts: BigInt(a.created),
-          is_commitment: Boolean(a.is_commitment),
-        }));
-
-        serverLogger.info(`✅ Fetched ${entries.length} entries from Subgraph`);
-
-        // 3. Attempt Reconstruction if STILL missing start
-        if (entries.length > 0 && entries[0].history_hash !== zeroHash) {
-          serverLogger.warn("⚠️ Still missing initial history after Subgraph fetch. Attempting reconstruction...");
-
-          // Fetch min_bond from contract to help reconstruction
-          let minBond = 0n;
-          try {
-            const questionAbi = parseAbi(["function questions(bytes32) view returns (bytes32, address, uint32, uint32, uint32, bool, uint256, bytes32, bytes32, uint256, uint256)"]);
-            // Note: ABI might vary, using a generous read or standard
-            const qData = await publicClient.readContract({
-              address: contractAddress,
-              abi: questionAbi,
-              functionName: 'questions',
-              args: [questionId as `0x${string}`]
-            }) as any;
-            // min_bond is typically the last or near-last field
-            // Based on Realitio v2.1: ... bond, min_bond
-            if (Array.isArray(qData) && qData.length >= 11) {
-              minBond = qData[10];
-            }
-          } catch (e) {
-            serverLogger.warn("Could not fetch min_bond from contract", e);
-          }
-
-          const zeroAddr = "0x0000000000000000000000000000000000000000" as Address;
-          const creator = zeroAddr;
-          const arbitrator = (questionMeta?.arbitrator as Address) || zeroAddr;
-
-          const reconstructed = reconstructMissingEntry(entries[0].history_hash, creator, arbitrator, minBond);
-
-          if (reconstructed) {
-            entries.unshift(reconstructed);
-          } else {
-            serverLogger.error("❌ Failed to reconstruct missing history entry. Claim will likely fail.");
-          }
-        }
-      }
-    } catch (graphErr) {
-      serverLogger.error("Error fetching from subgraph:", graphErr);
-      // Fallback: stick with what we have from RPC if subgraph fails, but likely doomed.
-    }
-  }
-
-  return entries;
 }
 
-/**
- * Build arrays for claimWinnings from answer history.
- * Order: chronological (oldest first). history_hashes[i] = hash before entry i.
- */
-export function buildClaimWinningsParams(entries: AnswerHistoryEntry[]): {
-  history_hashes: `0x${string}`[];
-  addrs: Address[];
-  bonds: bigint[];
-  answers: `0x${string}`[];
-} {
-  const history_hashes: `0x${string}`[] = [];
-  const addrs: Address[] = [];
-  const bonds: bigint[] = [];
-  const answers: `0x${string}`[] = [];
-
-  const zero = "0x0000000000000000000000000000000000000000000000000000000000000000" as `0x${string}`;
-  let current_hash = zero;
-
-  serverLogger.debug(`🔨 Building claim params for ${entries.length} entries`);
-
-  for (let i = 0; i < entries.length; i++) {
-    const entry = entries[i];
-
-    // Check for consistency with event log (debug only)
-    if (current_hash !== entry.history_hash) {
-      serverLogger.warn(`⚠️ Hash mismatch at input ${i}! Comp: ${current_hash}, Event: ${entry.history_hash}`);
-      // We continue with *our* calculated hash to ensure the arrays are internally consistent 
-      // for the claimWinnings transaction loop.
-    }
-
-    history_hashes.push(current_hash);
-    addrs.push(entry.user);
-    bonds.push(entry.bond);
-    answers.push(entry.answer);
-
-    // Calculate next hash for next iteration
-    // Reality.eth 2.0/3.0 hash: keccak256(abi.encodePacked(history_hash, answer, bond, sender, is_commitment))
-    try {
-      current_hash = keccak256(
-        encodePacked(
-          ['bytes32', 'bytes32', 'uint256', 'address', 'bool'],
-          [current_hash, entry.answer, entry.bond, entry.user, entry.is_commitment]
-        )
-      );
-    } catch (e) {
-      serverLogger.error("Error calculating hash:", e);
-      // Fallback to event's next hash if calculation fails (unlikely)
-      // We can't know the *next* hash from the *current* entry's event data directly 
-      // (entry.history_hash is the *previous* hash). 
-      // We would need entries[i+1].history_hash, or just trust the loop will fail.
-    }
-  }
-
-  return { history_hashes, addrs, bonds, answers };
+export function buildClaimWinningsParams(entries: AnswerHistoryEntry[]) {
+  const newestFirst = [...entries].reverse();
+  return {
+    history_hashes: newestFirst.map((_, i) => newestFirst[i + 1]?.history_hash ?? zeroHash),
+    addrs: newestFirst.map(entry => entry.user),
+    bonds: newestFirst.map(entry => entry.bond),
+    answers: newestFirst.map(entry => entry.answer),
+  };
 }
 
 /**
  * Claim winnings for a finalized question. Distributes bounty and bonds to winners' contract balances.
- * Anyone can call this. Winners must then call withdraw() to receive ETH.
+ * Anyone can call this. Winners must then call withdraw() to receive the market token.
  */
 export async function claimWinnings(
   publicClient: PublicClient,
@@ -760,7 +357,7 @@ export async function claimWinnings(
     answers: `0x${string}`[];
   }
 ): Promise<`0x${string}`> {
-  const contractAddress = getRealityEthContractAddress();
+  const contractAddress = marketAddress((await readMarket(publicClient, params.questionId)).token);
   const account = walletClient.account?.address;
   if (!account) throw new Error("Wallet account not found");
 
@@ -809,9 +406,10 @@ export async function claimWinnings(
  */
 export async function withdraw(
   publicClient: PublicClient,
-  walletClient: WalletClient | any
+  walletClient: WalletClient | any,
+  token: MarketToken
 ): Promise<`0x${string}`> {
-  const contractAddress = getRealityEthContractAddress();
+  const contractAddress = marketAddress(token);
   const account = walletClient.account?.address;
   if (!account) throw new Error("Wallet account not found");
 
@@ -848,9 +446,10 @@ export async function withdraw(
  */
 export async function getBalanceOf(
   publicClient: PublicClient,
-  address: Address
+  address: Address,
+  token: MarketToken
 ): Promise<bigint> {
-  const contract = getRealityEthContract(publicClient);
+  const contract = getRealityEthContract(publicClient, marketAddress(token));
   const r = await contract.read.balanceOf([address]);
   return typeof r === "bigint" ? r : (r as unknown as bigint[])[0];
 }
@@ -860,9 +459,10 @@ export async function getBalanceOf(
  */
 export async function isQuestionFinalized(
   publicClient: PublicClient,
-  questionId: string
+  questionId: string,
+  token: MarketToken
 ): Promise<boolean> {
-  const contract = getRealityEthContract(publicClient);
+  const contract = getRealityEthContract(publicClient, marketAddress(token));
   const r = await contract.read.isFinalized([questionId as `0x${string}`]);
   return typeof r === "boolean" ? r : (r as unknown as boolean[])[0];
 }

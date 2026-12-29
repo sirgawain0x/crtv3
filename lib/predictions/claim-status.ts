@@ -1,3 +1,4 @@
+import type { MarketToken } from "@/lib/sdk/reality-eth/market-token";
 import type { Address, PublicClient } from "viem";
 import { getAddress, isAddress } from "viem";
 import {
@@ -23,9 +24,6 @@ export type UserClaimStatusResult = {
   contractBalance: bigint;
   userEntries: AnswerHistoryEntry[];
 };
-
-const ZERO_ANSWER =
-  "0x0000000000000000000000000000000000000000000000000000000000000000";
 
 function normalizeAddresses(addresses: (string | null | undefined)[]): Address[] {
   const seen = new Set<string>();
@@ -65,6 +63,7 @@ function sumWinningBonds(
 }
 
 export async function getUserClaimStatus(params: {
+  token: MarketToken;
   publicClient: PublicClient;
   questionId: string;
   addresses: (string | null | undefined)[];
@@ -80,7 +79,7 @@ export async function getUserClaimStatus(params: {
     userEntries: [],
   };
 
-  if (!params.finalAnswer || params.finalAnswer === ZERO_ANSWER) {
+  if (!params.finalAnswer) {
     return empty;
   }
 
@@ -90,15 +89,24 @@ export async function getUserClaimStatus(params: {
 
   const finalized = await isQuestionFinalized(
     params.publicClient,
-    params.questionId
+    params.questionId,
+    params.token
   );
   if (!finalized) {
     return empty;
   }
 
+  let contractBalance = 0n;
+  for (const addr of addrs) {
+    contractBalance += await getBalanceOf(params.publicClient, addr, params.token);
+  }
+
   const history = await getAnswerHistory(params.publicClient, params.questionId);
   const userEntries = filterUserEntries(history, addrs);
 
+  if (contractBalance > 0n && history.length === 0) {
+    return { ...empty, status: "won_withdrawable", contractBalance };
+  }
   if (userEntries.length === 0) {
     return empty;
   }
@@ -108,11 +116,6 @@ export async function getUserClaimStatus(params: {
     params.finalAnswer,
     params.parsed
   );
-
-  let contractBalance = 0n;
-  for (const addr of addrs) {
-    contractBalance += await getBalanceOf(params.publicClient, addr);
-  }
 
   if (winningBondTotal > 0n) {
     if (contractBalance > 0n) {

@@ -40,6 +40,7 @@ export const GET_QUESTIONS_LIST = gql`
       orderDirection: desc
     ) {
       id
+      contract
       template_id
       question
       created
@@ -71,6 +72,7 @@ export const GET_QUESTIONS_LIST_BY_OPENING_TS = gql`
       orderDirection: desc
     ) {
       id
+      contract
       template_id
       question
       created
@@ -130,6 +132,7 @@ export const GET_QUESTIONS = gql`
       orderDirection: desc
     ) {
       id
+      contract
       template_id
       question
       created
@@ -155,6 +158,7 @@ export const GET_QUESTION = gql`
   query GetQuestion($id: ID!) {
     question(id: $id) {
       id
+      contract
       template_id
       question
       created

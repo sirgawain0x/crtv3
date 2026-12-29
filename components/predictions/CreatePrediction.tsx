@@ -8,7 +8,7 @@ import { useChain, useAuthModal, useSmartAccountClient } from "@/lib/wallet/reac
 import { useRouter } from "next/navigation";
 import Link from "next/link";
 import { base } from "@account-kit/infra";
-import { createPublicClient, http, parseEther, type Address } from "viem";
+import { createPublicClient, http, type Address } from "viem";
 import {
   Form,
   FormField,
@@ -32,7 +32,12 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { createQuestionWithData } from "@/lib/sdk/reality-eth/reality-eth-question-wrapper";
-import { getCanonicalRealityEthArbitratorAddress } from "@/lib/sdk/reality-eth/reality-eth-client";
+import {
+  buildRealityDappQuestionUrl,
+  parseUsdc,
+  USDC_BOND_TIERS,
+} from "@/lib/sdk/reality-eth/market-token";
+import { usdcArbitrator, getCanonicalRealityEthArbitratorAddress } from "@/lib/sdk/reality-eth/reality-eth-client";
 import type { QuestionType, QuestionData } from "@/lib/sdk/reality-eth/reality-eth-utils";
 import { logger } from "@/lib/utils/logger";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
@@ -89,7 +94,9 @@ const predictionSchema = z.object({
   description: z.string().optional(),
   closeDate: z.string().min(1, "Close date is required"),
   closeTime: z.string().min(1, "Close time is required"),
-  bond: z.string().optional(),
+  minBondTier: z.enum(["casual", "creator", "brand", "custom"]).optional(),
+  minBond: z.string().optional(),
+  bounty: z.string().optional(),
 }).refine((data) => {
   // For bool and uint types, outcomes are optional (will be auto-generated)
   if (data.type === "bool" || data.type === "uint") {
@@ -230,6 +237,7 @@ function CreatePrediction({
   const [createdMeta, setCreatedMeta] = useState<{
     title: string;
     category: string;
+    questionId?: string | null;
   } | null>(null);
 
   const form = useForm<PredictionForm>({
@@ -242,7 +250,9 @@ function CreatePrediction({
       description: "",
       closeDate: "",
       closeTime: "23:59",
-      bond: "0",
+      minBondTier: "casual",
+      minBond: "1",
+      bounty: "0",
     },
   });
 
@@ -535,7 +545,8 @@ function CreatePrediction({
 
       logger.debug("✅ Validation passed, timeout:", timeout);
 
-      const bond = values.bond ? parseEther(values.bond) : 0n;
+      const bounty = values.bounty ? parseUsdc(values.bounty) : 0n;
+      const minBond = values.minBond?.trim() ? parseUsdc(values.minBond.trim()) : 0n;
       const nonce = BigInt(Date.now());
 
       // Must match Kleros proxy used for disputes / submitEvidence (see getCanonicalRealityEthArbitratorAddress).
@@ -549,7 +560,8 @@ function CreatePrediction({
         timeout,
         openingTs,
         nonce: nonce.toString(),
-        bond: bond.toString(),
+        minBond: minBond.toString(),
+        bounty: bounty.toString(),
         questionData,
       });
 
@@ -568,13 +580,14 @@ function CreatePrediction({
           timeout,
           openingTs,
           nonce,
-          bond,
+          minBond,
+          bounty,
         }
       );
 
       logger.debug("✅ Transaction hash:", hash);
 
-      let recData: { duplicate?: boolean; linked?: boolean | null } | null = null;
+      let recData: { duplicate?: boolean; linked?: boolean | null; questionId?: string | null } | null = null;
       try {
         const authHeaders = await getAuthHeaders();
         const rec = await fetch("/api/predictions/record", {
@@ -617,6 +630,7 @@ function CreatePrediction({
       setCreatedMeta({
         title: values.title,
         category,
+        questionId: recData?.questionId ?? null,
       });
       setShareOpen(true);
       // Let the host page (video strip) refresh its server data now, while
@@ -640,7 +654,7 @@ function CreatePrediction({
       if (errorMessage.includes("user rejected") || errorMessage.includes("User rejected")) {
         errorMessage = "Transaction was cancelled. Please try again.";
       } else if (errorMessage.includes("insufficient funds") || errorMessage.includes("balance")) {
-        errorMessage = "Insufficient funds. Please ensure you have enough ETH for gas and bond.";
+        errorMessage = "Insufficient funds. Please ensure you have enough USDC for funding and ETH for any unsponsored gas.";
       } else if (errorMessage.includes("network") || errorMessage.includes("chain")) {
         errorMessage = "Network error. Please check your connection and try again.";
       }
@@ -973,20 +987,86 @@ function CreatePrediction({
             />
           </div>
 
+          <div className="space-y-2">
+            <FormLabel>Minimum Bond Tier (USDC)</FormLabel>
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+              {USDC_BOND_TIERS.map((tier) => {
+                const active = form.watch("minBondTier") === tier.id;
+                return (
+                  <Button
+                    key={tier.id}
+                    type="button"
+                    variant={active ? "default" : "outline"}
+                    size="sm"
+                    className="h-auto py-2 px-2.5 flex flex-col items-start text-left"
+                    onClick={() => {
+                      form.setValue("minBondTier", tier.id);
+                      form.setValue("minBond", tier.minBondUsdc);
+                    }}
+                  >
+                    <span className="text-xs font-semibold">{tier.label}</span>
+                    <span className="text-[11px] opacity-80">{tier.rangeLabel}</span>
+                  </Button>
+                );
+              })}
+              <Button
+                type="button"
+                variant={form.watch("minBondTier") === "custom" ? "default" : "outline"}
+                size="sm"
+                className="h-auto py-2 px-2.5 flex flex-col items-start text-left"
+                onClick={() => form.setValue("minBondTier", "custom")}
+              >
+                <span className="text-xs font-semibold">Custom</span>
+                <span className="text-[11px] opacity-80">Any USDC</span>
+              </Button>
+            </div>
+            <FormField
+              name="minBond"
+              control={form.control}
+              render={({ field }) => (
+                <FormItem>
+                  <FormControl>
+                    <Input
+                      type="number"
+                      min="0"
+                      step="0.000001"
+                      placeholder="1"
+                      {...field}
+                      onChange={(e) => {
+                        field.onChange(e);
+                        const match = USDC_BOND_TIERS.find(
+                          (t) => t.minBondUsdc === e.target.value.trim()
+                        );
+                        form.setValue("minBondTier", match ? match.id : "custom");
+                      }}
+                    />
+                  </FormControl>
+                  <p className="text-xs text-muted-foreground">
+                    First answer must meet this USDC bond; each challenge doubles it.
+                    Arbitration via Kleros General Policy on Base is optional (~0.081 ETH on
+                    Ethereum, ~5 days via Base bridge if disputed).
+                  </p>
+                  <FormMessage />
+                </FormItem>
+              )}
+            />
+          </div>
+
           <FormField
-            name="bond"
+            name="bounty"
             control={form.control}
             render={({ field }) => (
               <FormItem>
-                <FormLabel>Bond Amount (ETH, optional)</FormLabel>
+                <FormLabel>Question funding (USDC, optional, includes any proxy fee)</FormLabel>
                 <FormControl>
-                  <Input type="number" step="0.001" placeholder="0" {...field} />
+                  <Input type="number" min="0" step="0.000001" placeholder="0" {...field} />
                 </FormControl>
                 <FormMessage />
               </FormItem>
             )}
           />
 
+          {!usdcArbitrator() && <p role="status">USDC market creation is waiting for the Kleros proxy on Base.</p>}
           {formError && (
             <div className="text-red-500 text-sm font-medium whitespace-pre-line">
               {formError}
@@ -997,6 +1077,7 @@ function CreatePrediction({
             type="submit"
             className="w-full"
             disabled={
+              !usdcArbitrator() ||
               isSubmitting ||
               !isConnected ||
               isLoadingClient ||
@@ -1031,6 +1112,26 @@ function CreatePrediction({
             embedded ? "p-0 pt-3" : "p-5 md:w-2/5",
           )}
         >
+          {createdMeta.questionId && (
+            <>
+              <Button
+                type="button"
+                className="w-full"
+                onClick={() => router.push(`/predict/${createdMeta.questionId}`)}
+              >
+                Open market page
+              </Button>
+              <Button type="button" variant="outline" className="w-full" asChild>
+                <a
+                  href={buildRealityDappQuestionUrl(createdMeta.questionId)}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                >
+                  Verify on Reality.eth (Base USDC)
+                </a>
+              </Button>
+            </>
+          )}
           <Button
             type="button"
             variant="secondary"
@@ -1039,9 +1140,12 @@ function CreatePrediction({
             onClick={() => {
               const origin =
                 typeof window !== "undefined" ? window.location.origin : "";
+              const sharePath = createdMeta.questionId
+                ? `/predict/${createdMeta.questionId}`
+                : successHref;
               void createPost({
                 feedId: songchainConfig.publicFeedId!,
-                content: `New prediction: ${createdMeta.title}\n\n${origin}${successHref}`,
+                content: `New prediction: ${createdMeta.title}\n\n${origin}${sharePath}`,
                 title: createdMeta.title,
               });
             }}

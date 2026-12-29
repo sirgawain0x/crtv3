@@ -13,7 +13,8 @@ import {
   answerBytesToLabel,
   formatCategoryLabel,
 } from "@/lib/predictions/parse-prediction-display";
-import { formatEth, type ListStakeSummary } from "@/lib/predictions/stake-stats";
+import { formatMarketAmount, marketToken } from "@/lib/sdk/reality-eth/market-token";
+import { type ListStakeSummary } from "@/lib/predictions/stake-stats";
 import { GET_QUESTIONS } from "@/lib/sdk/reality-eth/reality-eth-subgraph";
 
 export type PredictionStripItem = {
@@ -26,6 +27,7 @@ export type PredictionStripItem = {
 };
 
 type SubgraphQuestion = {
+  contract?: string;
   id: string;
   template_id: string;
   question: string;
@@ -57,7 +59,7 @@ type HydratedPrediction = {
   isClosed: boolean;
   isResolved: boolean;
   closingDate: string | null;
-  poolEth: string | null;
+  poolAmount: string | null;
 };
 
 interface ActivePredictionsStripProps {
@@ -143,7 +145,7 @@ export function ActivePredictionsStrip({
           isClosed: false,
           isResolved: false,
           closingDate: null,
-          poolEth: null,
+          poolAmount: null,
         }));
         if (!cancelled) {
           setHydrated(allPending);
@@ -245,7 +247,7 @@ export function ActivePredictionsStrip({
             timeout > 0
               ? new Date((openingTs + timeout) * 1000).toLocaleString()
               : null,
-          poolEth: poolWei != null ? formatEth(poolWei) : null,
+          poolAmount: poolWei != null ? `${formatMarketAmount(poolWei, marketToken(q.contract))} ${marketToken(q.contract)}` : null,
         };
       });
 
@@ -268,7 +270,7 @@ export function ActivePredictionsStrip({
         isClosed: false,
         isResolved: false,
         closingDate: null,
-        poolEth: null,
+        poolAmount: null,
       }));
 
       if (!cancelled) {
@@ -351,7 +353,7 @@ export function ActivePredictionsStrip({
                         Closes {p.closingDate}
                       </span>
                     )}
-                    {p.poolEth && <span>Pool: {p.poolEth} ETH</span>}
+                    {p.poolAmount && <span>Pool: {p.poolAmount}</span>}
                     {p.leadingLabel && !p.isResolved && (
                       <span>Leading: {p.leadingLabel}</span>
                     )}

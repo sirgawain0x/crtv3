@@ -62,6 +62,40 @@ dataSources:
           handler: handleNewAnswer
         - event: LogFinalize(indexed bytes32,indexed bytes32)
           handler: handleFinalize
+        - event: LogFundAnswerBounty(indexed bytes32,uint256,uint256,indexed address)
+          handler: handleBounty
+        - event: LogMinimumBond(indexed bytes32,uint256)
+          handler: handleMinimumBond
+
+  - kind: ethereum
+    name: RealityUSDC
+    network: base
+    source:
+      address: "0xFA4fCBb87e21Ab77CcdfA4D513247DEA2be95321"
+      abi: RealityETH
+      startBlock: 68001879
+    mapping:
+      kind: ethereum/events
+      apiVersion: 0.0.9
+      language: wasm/assemblyscript
+      file: ./src/realityEth.ts
+      entities:
+        - Question
+        - Answer
+      abis:
+        - name: RealityETH
+          file: ./abis/RealityETH-3.0.json
+      eventHandlers:
+        - event: LogNewQuestion(indexed bytes32,indexed address,uint256,string,indexed bytes32,address,uint32,uint32,uint256,uint256)
+          handler: handleNewQuestion
+        - event: LogNewAnswer(bytes32,indexed bytes32,bytes32,indexed address,uint256,uint256,bool)
+          handler: handleNewAnswer
+        - event: LogFinalize(indexed bytes32,indexed bytes32)
+          handler: handleFinalize
+        - event: LogFundAnswerBounty(indexed bytes32,uint256,uint256,indexed address)
+          handler: handleBounty
+        - event: LogMinimumBond(indexed bytes32,uint256)
+          handler: handleMinimumBond
 
 templates:
   - kind: ethereum

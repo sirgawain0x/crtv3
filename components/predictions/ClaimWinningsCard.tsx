@@ -5,7 +5,8 @@ import { Card } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { useSmartAccountClient } from "@/lib/wallet/react";
 import { base } from "@account-kit/infra";
-import { createPublicClient, http, fallback, formatEther } from "viem";
+import { formatMarketAmount, type MarketToken } from "@/lib/sdk/reality-eth/market-token";
+import { createPublicClient, http, fallback } from "viem";
 import {
   getAnswerHistory,
   buildClaimWinningsParams,
@@ -24,6 +25,7 @@ import type { ParsedPredictionDisplay } from "@/lib/predictions/parse-prediction
 import { getAlchemyApiKey } from "@/lib/web3/alchemy-key";
 
 interface ClaimWinningsCardProps {
+  token: MarketToken;
   questionId: string;
   finalAnswer: string | null;
   parsed: ParsedPredictionDisplay;
@@ -32,10 +34,12 @@ interface ClaimWinningsCardProps {
 type ClaimStep = "idle" | "fetching" | "claiming" | "withdrawing" | "done" | "error";
 
 export function ClaimWinningsCard({
+  token,
   questionId,
   finalAnswer,
   parsed,
 }: ClaimWinningsCardProps) {
+  const formatAmount = (amount: bigint) => formatMarketAmount(amount, token);
   const [claimStatus, setClaimStatus] = useState<UserClaimStatus | null>(null);
   const [winningBondTotal, setWinningBondTotal] = useState<bigint>(0n);
   const [contractBalance, setContractBalance] = useState<bigint | null>(null);
@@ -69,9 +73,10 @@ export function ClaimWinningsCard({
     setError(null);
     try {
       const result = await getUserClaimStatus({
+        token,
         publicClient,
         questionId,
-        addresses: [walletAddress, smartAccountAddress],
+        addresses: [accountKitClient?.account?.address ?? smartAccountAddress],
         finalAnswer,
         parsed,
       });
@@ -84,6 +89,8 @@ export function ClaimWinningsCard({
       setError((e as { message?: string })?.message ?? "Failed to check status");
     }
   }, [
+    accountKitClient,
+    token,
     walletAddress,
     smartAccountAddress,
     finalAnswer,
@@ -147,15 +154,16 @@ export function ClaimWinningsCard({
 
       setStep("withdrawing");
       const result = await getUserClaimStatus({
+        token,
         publicClient,
         questionId,
-        addresses: [walletAddress, smartAccountAddress],
+        addresses: [accountKitClient?.account?.address ?? smartAccountAddress],
         finalAnswer,
         parsed,
       });
 
       if (result.contractBalance > 0n) {
-        await withdraw(publicClient, accountKitClient as any);
+        await withdraw(publicClient, accountKitClient as any, token);
         toast.success("Withdrawal successful!");
       } else {
         toast.info("No funds to withdraw yet.");
@@ -180,7 +188,7 @@ export function ClaimWinningsCard({
     setError(null);
     setStep("withdrawing");
     try {
-      await withdraw(publicClient, accountKitClient as any);
+      await withdraw(publicClient, accountKitClient as any, token);
       toast.success("Withdrawal successful!");
       setStep("done");
       await refreshStatus();
@@ -242,7 +250,7 @@ export function ClaimWinningsCard({
               <>
                 You bonded{" "}
                 <strong>
-                  {Number(formatEther(winningBondTotal)).toFixed(4)} ETH
+                  {formatAmount(winningBondTotal)} {token}
                 </strong>{" "}
                 on{" "}
                 <strong>{winningAnswerLabel ?? "the winning answer"}</strong>.
@@ -252,7 +260,7 @@ export function ClaimWinningsCard({
               <>
                 You have{" "}
                 <strong>
-                  {Number(formatEther(contractBalance ?? 0n)).toFixed(4)} ETH
+                  {formatAmount(contractBalance ?? 0n)} {token}
                 </strong>{" "}
                 ready to withdraw from Reality.eth
                 {contractBalance && contractBalance > winningBondTotal
@@ -278,7 +286,7 @@ export function ClaimWinningsCard({
               <span className="inline-flex items-center gap-1 text-sm text-emerald-800 dark:text-emerald-200">
                 <Wallet className="h-4 w-4" aria-hidden />
                 Withdrawable balance:{" "}
-                {Number(formatEther(contractBalance)).toFixed(4)} ETH
+                {formatAmount(contractBalance)} {token}
               </span>
             )}
           </div>
