@@ -11,6 +11,8 @@ const mocks = vi.hoisted(() => ({
   createQuote: vi.fn(),
   verifyPayment: vi.fn(),
   reconcilePayment: vi.fn(),
+  claimSubmission: vi.fn(),
+  releaseSubmission: vi.fn(),
 }));
 
 vi.mock("@/lib/middleware/botIdGuard", () => ({
@@ -33,6 +35,8 @@ vi.mock("@/lib/agent/crtvai-billing", async (importOriginal) => {
     createCrtvaiOrderQuote: (...args: unknown[]) => mocks.createQuote(...args),
     verifyCrtvaiOrderPayment: (...args: unknown[]) => mocks.verifyPayment(...args),
     reconcileCrtvaiOrderPayment: (...args: unknown[]) => mocks.reconcilePayment(...args),
+    claimCrtvaiOrderSubmission: (...args: unknown[]) => mocks.claimSubmission(...args),
+    releaseCrtvaiOrderSubmission: (...args: unknown[]) => mocks.releaseSubmission(...args),
   };
 });
 
@@ -71,6 +75,14 @@ describe("agent checkout POST", () => {
     });
     mocks.verifyPayment.mockResolvedValue({ verified: true });
     mocks.reconcilePayment.mockResolvedValue({ status: "pending", verified: false, expiresAt: 9999999999 });
+    mocks.claimSubmission.mockResolvedValue({
+      claimed: true,
+      activeOrderId: ORDER_ID,
+      activeState: "submitting",
+      submissionToken: "44444444-4444-4444-8444-444444444444",
+      reason: "claimed",
+    });
+    mocks.releaseSubmission.mockResolvedValue(true);
   });
 
   afterEach(() => {
@@ -161,6 +173,54 @@ describe("agent checkout POST", () => {
       checkoutReq({ action: "reconcile", orderId: ORDER_ID }),
     );
     expect(notFoundRes.status).toBe(404);
+  });
+
+  it("claims and releases atomic checkout submissions and blocks concurrent attempts with 409", async () => {
+    const token = "44444444-4444-4444-8444-444444444444";
+    const okClaim = await POST(checkoutReq({ action: "claim", orderId: ORDER_ID }));
+    expect(okClaim.status).toBe(200);
+    expect(await okClaim.json()).toMatchObject({
+      claimed: true,
+      orderId: ORDER_ID,
+      submissionToken: token,
+    });
+
+    mocks.claimSubmission.mockResolvedValueOnce({
+      claimed: false,
+      activeOrderId: ORDER_ID,
+      activeState: "submitting",
+      submissionToken: null,
+      reason: "another_submission_active",
+    });
+    const busyClaim = await POST(checkoutReq({ action: "claim", orderId: ORDER_ID }));
+    expect(busyClaim.status).toBe(409);
+    expect(await busyClaim.json()).toMatchObject({
+      claimed: false,
+      code: "SUBMISSION_IN_PROGRESS",
+      activeOrderId: ORDER_ID,
+    });
+
+    mocks.claimSubmission.mockResolvedValueOnce({
+      claimed: false,
+      activeOrderId: null,
+      activeState: "has_credit",
+      submissionToken: null,
+      reason: "already_has_credit",
+    });
+    mocks.getEntitlement.mockResolvedValueOnce({ remainingFree: 0, availableCredits: 1, isMember: false });
+    const hasCredit = await POST(checkoutReq({ action: "claim", orderId: ORDER_ID }));
+    expect(hasCredit.status).toBe(200);
+    expect(await hasCredit.json()).toMatchObject({
+      claimed: false,
+      reason: "already_has_credit",
+      entitlement: { availableCredits: 1 },
+    });
+
+    const releaseRes = await POST(
+      checkoutReq({ action: "release", orderId: ORDER_ID, submissionToken: token }),
+    );
+    expect(releaseRes.status).toBe(200);
+    expect(await releaseRes.json()).toEqual({ released: true });
   });
 
   it("returns wallet-bound entitlement status when allowed", async () => {

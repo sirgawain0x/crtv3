@@ -23,6 +23,7 @@ export interface PendingCrtvaiCheckout {
   orderId: string;
   status: PendingCheckoutStatus;
   submissionId?: string;
+  submissionToken?: string;
   uoHash?: string;
   transactionHash?: string;
   topUp: boolean;
@@ -184,6 +185,9 @@ export function loadPendingCheckout(
       ...(typeof parsed.submissionId === "string"
         ? { submissionId: parsed.submissionId }
         : {}),
+      ...(typeof parsed.submissionToken === "string"
+        ? { submissionToken: parsed.submissionToken }
+        : {}),
       ...(typeof parsed.uoHash === "string" ? { uoHash: parsed.uoHash } : {}),
       ...(typeof parsed.transactionHash === "string"
         ? { transactionHash: parsed.transactionHash }
@@ -313,6 +317,10 @@ export type CheckoutVerifyHttpResult = {
   data: {
     status?: "verified" | "pending" | "expired_unpaid" | "not_found";
     verified?: boolean;
+    claimed?: boolean;
+    activeOrderId?: string | null;
+    submissionToken?: string | null;
+    reason?: string;
     permanent?: boolean;
     transactionHash?: string;
     error?: string;
@@ -425,13 +433,73 @@ export async function executeCrtvaiCheckoutStep(
         ? crypto.randomUUID()
         : `${nowMs}-${Math.random().toString(36).slice(2)}`;
 
+    let serverSubmissionToken: string | undefined;
+    if (!isTopUp) {
+      // Atomic server-side reservation per wallet prevents simultaneous tabs/devices
+      // from both broadcasting even when both start with empty localStorage.
+      const claimRes = await postCheckout({ action: "claim", orderId: quote.id });
+      if (!isCurrent()) {
+        if (claimRes.ok && claimRes.data.claimed && claimRes.data.submissionToken) {
+          void postCheckout({
+            action: "release",
+            orderId: quote.id,
+            submissionToken: claimRes.data.submissionToken,
+          }).catch(() => {});
+        }
+        return { kind: "stale" };
+      }
+      if (claimRes.status === 401 || claimRes.status === 403) {
+        return {
+          kind: "error",
+          code: "AUTH_EXPIRED",
+          message: "Your wallet login expired. Please re-authorize and try again.",
+        };
+      }
+      if (claimRes.ok && claimRes.data.reason === "already_has_credit") {
+        return { kind: "verified", entitlement: claimRes.data.entitlement };
+      }
+      if (!claimRes.ok || !claimRes.data.claimed) {
+        if (
+          (claimRes.data.reason === "already_submitting" ||
+            claimRes.data.reason === "another_submission_active") &&
+          claimRes.data.activeOrderId
+        ) {
+          const blockedPending: PendingCrtvaiCheckout = {
+            wallet,
+            orderId: claimRes.data.activeOrderId,
+            status: "submitting",
+            topUp: false,
+            amount: quote.amount,
+            expires: quote.expires,
+            createdAt: nowMs,
+          };
+          savePendingCheckout(storage, wallet, blockedPending);
+          onPendingChange?.(blockedPending);
+          return {
+            kind: "blocked_pending",
+            pending: blockedPending,
+            message:
+              claimRes.data.error ||
+              "A payment is already in progress in another tab or session. Use Resume verification without paying again.",
+          };
+        }
+        return {
+          kind: "error",
+          code: claimRes.data.code,
+          message: claimRes.data.error || "Could not reserve checkout submission.",
+        };
+      }
+      serverSubmissionToken = claimRes.data.submissionToken ?? undefined;
+    }
+
     // Phase 1: persist checkout intent BEFORE calling the wallet/bundler.
-    // Abort payment entirely if persistence or read-back verification fails.
+    // Abort payment and release the server claim if persistence fails.
     activePending = {
       wallet,
       orderId: quote.id,
       status: "submitting",
       submissionId,
+      ...(serverSubmissionToken ? { submissionToken: serverSubmissionToken } : {}),
       topUp: isTopUp,
       amount: quote.amount,
       expires: quote.expires,
@@ -439,6 +507,13 @@ export async function executeCrtvaiCheckoutStep(
     };
     const persisted = savePendingCheckout(storage, wallet, activePending);
     if (!persisted) {
+      if (!isTopUp && serverSubmissionToken) {
+        await postCheckout({
+          action: "release",
+          orderId: quote.id,
+          submissionToken: serverSubmissionToken,
+        }).catch(() => {});
+      }
       return {
         kind: "error",
         code: "STORAGE_PERSISTENCE_FAILED",
@@ -461,6 +536,13 @@ export async function executeCrtvaiCheckoutStep(
     } catch (err) {
       if (isDefiniteUserRejection(err)) {
         clearPendingCheckout(storage, wallet);
+        if (!isTopUp && serverSubmissionToken) {
+          await postCheckout({
+            action: "release",
+            orderId: quote.id,
+            submissionToken: serverSubmissionToken,
+          }).catch(() => {});
+        }
         if (!isCurrent()) return { kind: "stale" };
         onPendingChange?.(null);
         return { kind: "error", message: "Transaction cancelled in wallet." };

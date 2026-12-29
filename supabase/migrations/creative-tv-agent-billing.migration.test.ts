@@ -351,6 +351,85 @@ describe("creative_tv_agent_billing migration", () => {
     expect(afterFinalize.rows[0].renew_creative_tv_agent_turn_lease).toBe(false);
   });
 
+  it("atomically claims a single submitting order per wallet and enforces the partial unique index and token-bound release", async () => {
+    const nowEpoch = Math.floor(Date.now() / 1000);
+    await db.query(
+      `insert into public.creative_tv_agent_orders
+        (id, wallet_address, treasury, amount, start_block, expires)
+       values
+        ($1, $2, $3, '1000', 10, $4),
+        ($5, $2, $3, '1000', 10, $4)`,
+      [ORDER_1, WALLET_A, TREASURY, nowEpoch + 120, ORDER_2],
+    );
+
+    type ClaimRow = {
+      claimed: boolean;
+      active_order_id: string | null;
+      active_state: string;
+      submission_token: string | null;
+      reason: string;
+    };
+
+    // Truly simultaneous claim attempts for the same wallet & order: exactly 1 wins.
+    const [claimA, claimB] = await Promise.all([
+      db.query<ClaimRow>(
+        "select * from public.claim_creative_tv_agent_order_submission($1, $2, $3)",
+        [WALLET_A, ORDER_1, nowEpoch],
+      ),
+      db.query<ClaimRow>(
+        "select * from public.claim_creative_tv_agent_order_submission($1, $2, $3)",
+        [WALLET_A, ORDER_1, nowEpoch],
+      ),
+    ]);
+    const results = [claimA.rows[0], claimB.rows[0]];
+    const winners = results.filter((r) => r.claimed);
+    const losers = results.filter((r) => !r.claimed);
+    expect(winners).toHaveLength(1);
+    expect(losers).toHaveLength(1);
+    expect(losers[0].reason).toBe("already_submitting");
+    expect(losers[0].active_order_id).toBe(ORDER_1);
+
+    // Second order for the same wallet is rejected while ORDER_1 is submitting.
+    const secondOrder = await db.query<ClaimRow>(
+      "select * from public.claim_creative_tv_agent_order_submission($1, $2, $3)",
+      [WALLET_A, ORDER_2, nowEpoch],
+    );
+    expect(secondOrder.rows[0]).toMatchObject({
+      claimed: false,
+      active_order_id: ORDER_1,
+      active_state: "submitting",
+      reason: "another_submission_active",
+    });
+
+    // Partial unique index directly rejects a second submitting row for WALLET_A.
+    await expect(
+      db.query(
+        "update public.creative_tv_agent_orders set submission_state = 'submitting' where id = $1",
+        [ORDER_2],
+      ),
+    ).rejects.toThrow(/duplicate key value/i);
+
+    // Wrong token / wrong wallet cannot release the claim.
+    const badRelease = await db.query<{ release_creative_tv_agent_order_submission: boolean }>(
+      "select public.release_creative_tv_agent_order_submission($1, $2, $3)",
+      [WALLET_B, ORDER_1, winners[0].submission_token],
+    );
+    expect(badRelease.rows[0].release_creative_tv_agent_order_submission).toBe(false);
+
+    // Valid token releases cleanly and allows claiming ORDER_2.
+    const okRelease = await db.query<{ release_creative_tv_agent_order_submission: boolean }>(
+      "select public.release_creative_tv_agent_order_submission($1, $2, $3)",
+      [WALLET_A, ORDER_1, winners[0].submission_token],
+    );
+    expect(okRelease.rows[0].release_creative_tv_agent_order_submission).toBe(true);
+
+    const reclaim = await db.query<ClaimRow>(
+      "select * from public.claim_creative_tv_agent_order_submission($1, $2, $3)",
+      [WALLET_A, ORDER_2, nowEpoch],
+    );
+    expect(reclaim.rows[0].claimed).toBe(true);
+  });
+
   it("denies anon and authenticated roles access to tables and RPC functions", async () => {
     for (const role of ["anon", "authenticated"]) {
       await db.exec(`set role ${role}`);
@@ -372,6 +451,12 @@ describe("creative_tv_agent_billing migration", () => {
         ).rejects.toThrow(/permission denied/i);
         await expect(
           db.query("select public.renew_creative_tv_agent_turn_lease($1, $2, 60)", [WALLET_A, ORDER_1]),
+        ).rejects.toThrow(/permission denied/i);
+        await expect(
+          db.query("select * from public.claim_creative_tv_agent_order_submission($1, $2, 100)", [WALLET_A, ORDER_1]),
+        ).rejects.toThrow(/permission denied/i);
+        await expect(
+          db.query("select public.release_creative_tv_agent_order_submission($1, $2, $3)", [WALLET_A, ORDER_1, ORDER_2]),
         ).rejects.toThrow(/permission denied/i);
       } finally {
         await db.exec("reset role");

@@ -12,11 +12,13 @@ import {
 import {
   AgentBillingError,
   agentBillingInternalOnlyResponse,
+  claimCrtvaiOrderSubmission,
   createCrtvaiOrderQuote,
   getAgentBillingMode,
   getWalletAgentEntitlement,
   isAgentBillingAllowedForWallet,
   reconcileCrtvaiOrderPayment,
+  releaseCrtvaiOrderSubmission,
   verifyCrtvaiOrderPayment,
 } from "@/lib/agent/crtvai-billing";
 
@@ -104,6 +106,68 @@ export async function POST(req: NextRequest) {
           ? body.hash.trim()
           : "";
 
+    if (action === "claim" && UUID_RE.test(orderId)) {
+      const claimed = await claimCrtvaiOrderSubmission(verifiedAddress, orderId);
+      if (claimed.claimed) {
+        return withPlatformApiPaymentHeaders(
+          NextResponse.json({
+            claimed: true,
+            orderId,
+            submissionToken: claimed.submissionToken,
+          }),
+          botGuard,
+        );
+      }
+      if (claimed.reason === "already_has_credit") {
+        const entitlement = await getWalletAgentEntitlement(verifiedAddress);
+        return withPlatformApiPaymentHeaders(
+          NextResponse.json({
+            claimed: false,
+            reason: claimed.reason,
+            entitlement,
+          }),
+          botGuard,
+        );
+      }
+      const inProgress =
+        claimed.reason === "already_submitting" ||
+        claimed.reason === "another_submission_active";
+      return withPlatformApiPaymentHeaders(
+        NextResponse.json(
+          {
+            claimed: false,
+            activeOrderId: claimed.activeOrderId,
+            reason: claimed.reason,
+            ...(inProgress
+              ? {
+                  code: "SUBMISSION_IN_PROGRESS",
+                  error:
+                    "A CRTVAI payment is already in progress for your wallet. Resume verification instead of paying again.",
+                }
+              : { error: "Order cannot be claimed for submission." }),
+          },
+          { status: 409 },
+        ),
+        botGuard,
+      );
+    }
+
+    const submissionToken =
+      typeof body.submissionToken === "string" ? body.submissionToken.trim() : "";
+
+    if (
+      action === "release" &&
+      UUID_RE.test(orderId) &&
+      UUID_RE.test(submissionToken)
+    ) {
+      const released = await releaseCrtvaiOrderSubmission(
+        verifiedAddress,
+        orderId,
+        submissionToken,
+      );
+      return withPlatformApiPaymentHeaders(NextResponse.json({ released }), botGuard);
+    }
+
     if (action === "reconcile" && UUID_RE.test(orderId)) {
       const reconciled = await reconcileCrtvaiOrderPayment(verifiedAddress, orderId);
       if (reconciled.status === "not_found") {
@@ -167,7 +231,11 @@ export async function POST(req: NextRequest) {
     if (err instanceof AgentBillingError) {
       return withPlatformApiPaymentHeaders(
         NextResponse.json(
-          { error: err.message, ...(err.code ? { code: err.code } : {}) },
+          {
+            error: err.message,
+            ...(err.code ? { code: err.code } : {}),
+            ...(err.activeOrderId ? { activeOrderId: err.activeOrderId } : {}),
+          },
           { status: err.status },
         ),
         botGuard,

@@ -110,11 +110,20 @@ export type ReconcileOrderResult =
       error: string;
     };
 
+export type ClaimSubmissionResult = {
+  claimed: boolean;
+  activeOrderId: string | null;
+  activeState: string;
+  submissionToken: string | null;
+  reason: string;
+};
+
 export class AgentBillingError extends Error {
   constructor(
     public status: number,
     message: string,
     public code?: string,
+    public activeOrderId?: string | null,
   ) {
     super(message);
     this.name = "AgentBillingError";
@@ -318,6 +327,82 @@ async function readQuoteChainSnapshot(payer: Address) {
   }
 }
 
+export async function claimCrtvaiOrderSubmission(
+  verifiedWallet: string,
+  orderId: string,
+): Promise<ClaimSubmissionResult> {
+  const wallet = normalizeWallet(verifiedWallet);
+  if (!UUID_RE.test(orderId)) {
+    return {
+      claimed: false,
+      activeOrderId: null,
+      activeState: "not_found",
+      submissionToken: null,
+      reason: "order_not_found",
+    };
+  }
+
+  const supabase = getSupabase();
+  const { data, error } = await supabase.rpc(
+    "claim_creative_tv_agent_order_submission",
+    {
+      p_wallet_address: wallet,
+      p_order_id: orderId,
+    },
+  );
+
+  if (error) {
+    serverLogger.error("[crtvai-billing] claim order submission RPC failed", error);
+    throw new AgentBillingUnavailableError();
+  }
+
+  const row = (Array.isArray(data) ? data[0] : data) as
+    | {
+        claimed: boolean;
+        active_order_id: string | null;
+        active_state: string;
+        submission_token: string | null;
+        reason: string;
+      }
+    | undefined;
+
+  return {
+    claimed: Boolean(row?.claimed),
+    activeOrderId: row?.active_order_id ?? null,
+    activeState: row?.active_state ?? "unknown",
+    submissionToken: row?.submission_token ?? null,
+    reason: row?.reason ?? "unknown",
+  };
+}
+
+export async function releaseCrtvaiOrderSubmission(
+  verifiedWallet: string,
+  orderId: string,
+  submissionToken: string,
+): Promise<boolean> {
+  const wallet = normalizeWallet(verifiedWallet);
+  if (!UUID_RE.test(orderId) || !UUID_RE.test(submissionToken)) {
+    return false;
+  }
+
+  const supabase = getSupabase();
+  const { data, error } = await supabase.rpc(
+    "release_creative_tv_agent_order_submission",
+    {
+      p_wallet_address: wallet,
+      p_order_id: orderId,
+      p_submission_token: submissionToken,
+    },
+  );
+
+  if (error) {
+    serverLogger.error("[crtvai-billing] release order submission RPC failed", error);
+    return false;
+  }
+
+  return data === true;
+}
+
 export async function createCrtvaiOrderQuote(
   verifiedWallet: string,
 ): Promise<CrtvaiQuote> {
@@ -334,6 +419,25 @@ export async function createCrtvaiOrderQuote(
   }
 
   const supabase = getSupabase();
+  const nowEpoch = Math.floor(Date.now() / 1000);
+  const { data: activeOrder } = await supabase
+    .from("creative_tv_agent_orders")
+    .select("id")
+    .eq("wallet_address", wallet)
+    .eq("submission_state", "submitting")
+    .is("tx_log_key", null)
+    .gt("expires", nowEpoch - ORDER_EXPIRY_GRACE_SECONDS)
+    .maybeSingle();
+
+  if (activeOrder?.id) {
+    throw new AgentBillingError(
+      409,
+      "A CRTVAI payment is already in progress for your wallet. Resume verification instead of requesting a new quote.",
+      "SUBMISSION_IN_PROGRESS",
+      String(activeOrder.id),
+    );
+  }
+
   const { block, amount, balance, usdcBalance, mintEstimate, hub } =
     await readQuoteChainSnapshot(payer);
 
@@ -466,6 +570,9 @@ export async function verifyCrtvaiOrderPayment(
     .from("creative_tv_agent_orders")
     .update({
       tx_log_key: txLogKey,
+      submission_state: "verified",
+      submission_token: null,
+      submission_lease_until: null,
       updated_at: new Date().toISOString(),
     })
     .eq("id", typedOrder.id)
@@ -589,6 +696,18 @@ export async function reconcileCrtvaiOrderPayment(
   if (Number(currentBlock.timestamp) <= expiresAt) {
     return { status: "pending", verified: false, expiresAt };
   }
+
+  await supabase
+    .from("creative_tv_agent_orders")
+    .update({
+      submission_state: "expired",
+      submission_token: null,
+      submission_lease_until: null,
+      updated_at: new Date().toISOString(),
+    })
+    .eq("id", typedOrder.id)
+    .eq("wallet_address", wallet)
+    .is("tx_log_key", null);
 
   return { status: "expired_unpaid", verified: false, expiresAt };
 }

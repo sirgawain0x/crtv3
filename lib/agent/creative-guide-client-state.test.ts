@@ -18,6 +18,16 @@ const ORDER_ID = "11111111-1111-4111-8111-111111111111";
 const UO_HASH = ("0x" + "c".repeat(64)) as `0x${string}`;
 const TX_HASH = ("0x" + "d".repeat(64)) as `0x${string}`;
 
+const SUBMISSION_TOKEN = "44444444-4444-4444-8444-444444444444";
+
+function claimOk() {
+  return {
+    ok: true,
+    status: 200,
+    data: { claimed: true, orderId: ORDER_ID, submissionToken: SUBMISSION_TOKEN },
+  };
+}
+
 function createMemoryStorage(): StorageLike {
   const map = new Map<string, string>();
   return {
@@ -92,9 +102,21 @@ describe("creative-guide client state isolation & checkout recovery", () => {
     const storage = createMemoryStorage();
     const sendUserOperation = vi.fn(async () => ({ hash: UO_HASH }));
     const waitForUserOperationTransaction = vi.fn(async () => TX_HASH);
-    const postCheckout = vi
-      .fn()
-      .mockRejectedValueOnce(new Error("timeout"));
+    const postCheckout = vi.fn(async (payload: Record<string, unknown>) => {
+      if (payload.action === "claim") return claimOk();
+      if (payload.action === "release") return { ok: true, status: 200, data: {} };
+      if (postCheckout.mock.calls.filter((c) => c[0].action === "verify").length === 1) {
+        throw new Error("timeout");
+      }
+      return {
+        ok: true,
+        status: 200,
+        data: {
+          verified: true,
+          entitlement: { remainingFree: 0, availableCredits: 1, isMember: false },
+        },
+      };
+    });
 
     const firstAttempt = await executeCrtvaiCheckoutStep({
       wallet: WALLET_A,
@@ -140,14 +162,6 @@ describe("creative-guide client state isolation & checkout recovery", () => {
     expect(sendUserOperation).toHaveBeenCalledTimes(1);
 
     // Resume recovers and verifies the exact persisted orderId + txHash with 0 new payments.
-    postCheckout.mockResolvedValueOnce({
-      ok: true,
-      status: 200,
-      data: {
-        verified: true,
-        entitlement: { remainingFree: 0, availableCredits: 1, isMember: false },
-      },
-    });
     const resumed = await executeCrtvaiCheckoutStep({
       wallet: WALLET_A,
       action: "resume",
@@ -179,14 +193,17 @@ describe("creative-guide client state isolation & checkout recovery", () => {
       .fn()
       .mockRejectedValueOnce(new Error("bundler timeout"))
       .mockResolvedValueOnce(TX_HASH);
-    const postCheckout = vi.fn(async () => ({
-      ok: true,
-      status: 200,
-      data: {
-        verified: true,
-        entitlement: { remainingFree: 0, availableCredits: 1, isMember: false },
-      },
-    }));
+    const postCheckout = vi.fn(async (payload: Record<string, unknown>) => {
+      if (payload.action === "claim") return claimOk();
+      return {
+        ok: true,
+        status: 200,
+        data: {
+          verified: true,
+          entitlement: { remainingFree: 0, availableCredits: 1, isMember: false },
+        },
+      };
+    });
 
     const first = await executeCrtvaiCheckoutStep({
       wallet: WALLET_A,
@@ -244,7 +261,11 @@ describe("creative-guide client state isolation & checkout recovery", () => {
       throw new Error("Bundler response lost after broadcast");
     });
     const waitForUserOperationTransaction = vi.fn();
-    const postCheckout = vi.fn();
+    const postCheckout = vi.fn(async (payload: Record<string, unknown>) => {
+      if (payload.action === "claim") return claimOk();
+      if (payload.action === "release") return { ok: true, status: 200, data: {} };
+      return { ok: true, status: 200, data: { status: "pending", verified: false } };
+    });
 
     const first = await executeCrtvaiCheckoutStep({
       wallet: WALLET_A,
@@ -281,11 +302,6 @@ describe("creative-guide client state isolation & checkout recovery", () => {
     expect(sendUserOperation).toHaveBeenCalledTimes(1);
 
     // Reconcile pending keeps the receipt persisted.
-    postCheckout.mockResolvedValueOnce({
-      ok: true,
-      status: 200,
-      data: { status: "pending", verified: false },
-    });
     const stillPending = await executeCrtvaiCheckoutStep({
       wallet: WALLET_A,
       action: "resume",
@@ -337,6 +353,10 @@ describe("creative-guide client state isolation & checkout recovery", () => {
     const rejectedSend = vi.fn(async () => {
       throw Object.assign(new Error("User rejected the request"), { code: 4001 });
     });
+    const releaseSpy = vi.fn(async (payload: Record<string, unknown>) => {
+      if (payload.action === "claim") return claimOk();
+      return { ok: true, status: 200, data: { released: true } };
+    });
     const rejected = await executeCrtvaiCheckoutStep({
       wallet: WALLET_A,
       action: "pay",
@@ -347,10 +367,15 @@ describe("creative-guide client state isolation & checkout recovery", () => {
       nowMs: 1_000_000,
       sendUserOperation: rejectedSend,
       waitForUserOperationTransaction: vi.fn(),
-      postCheckout: vi.fn(),
+      postCheckout: releaseSpy,
     });
     expect(rejected.kind).toBe("error");
     expect(loadPendingCheckout(storage, WALLET_A)).toBeNull();
+    expect(releaseSpy).toHaveBeenCalledWith({
+      action: "release",
+      orderId: ORDER_ID,
+      submissionToken: SUBMISSION_TOKEN,
+    });
 
     const expiredPending = {
       wallet: WALLET_A,
@@ -385,10 +410,25 @@ describe("creative-guide client state isolation & checkout recovery", () => {
     const storage = createMemoryStorage();
     const sendUserOperation = vi.fn(async () => ({ hash: UO_HASH }));
     const waitForUserOperationTransaction = vi.fn(async () => TX_HASH);
-    const postCheckout = vi.fn().mockResolvedValueOnce({
-      ok: false,
-      status: 401,
-      data: { error: "Auth signature is too old" },
+    let verifyCalls = 0;
+    const postCheckout = vi.fn(async (payload: Record<string, unknown>) => {
+      if (payload.action === "claim") return claimOk();
+      verifyCalls += 1;
+      if (verifyCalls === 1) {
+        return {
+          ok: false,
+          status: 401,
+          data: { error: "Auth signature is too old" },
+        };
+      }
+      return {
+        ok: true,
+        status: 200,
+        data: {
+          verified: true,
+          entitlement: { remainingFree: 0, availableCredits: 1, isMember: false },
+        },
+      };
     });
 
     const first = await executeCrtvaiCheckoutStep({
@@ -410,14 +450,6 @@ describe("creative-guide client state isolation & checkout recovery", () => {
     expect(persisted?.permanentError).toBeUndefined();
 
     // After re-auth, resume verifies the exact same receipt with zero new payments.
-    postCheckout.mockResolvedValueOnce({
-      ok: true,
-      status: 200,
-      data: {
-        verified: true,
-        entitlement: { remainingFree: 0, availableCredits: 1, isMember: false },
-      },
-    });
     const resumed = await executeCrtvaiCheckoutStep({
       wallet: WALLET_A,
       action: "resume",
@@ -453,6 +485,10 @@ describe("creative-guide client state isolation & checkout recovery", () => {
 
     for (const badStorage of [null, throwingStorage, silentDropStorage]) {
       const sendUserOperation = vi.fn(async () => ({ hash: UO_HASH }));
+      const postCheckout = vi.fn(async (payload: Record<string, unknown>) => {
+        if (payload.action === "claim") return claimOk();
+        return { ok: true, status: 200, data: { released: true } };
+      });
       const res = await executeCrtvaiCheckoutStep({
         wallet: WALLET_A,
         action: "pay",
@@ -463,25 +499,34 @@ describe("creative-guide client state isolation & checkout recovery", () => {
         nowMs: 1_000_000,
         sendUserOperation,
         waitForUserOperationTransaction: vi.fn(),
-        postCheckout: vi.fn(),
+        postCheckout,
       });
       expect(res).toMatchObject({
         kind: "error",
         code: "STORAGE_PERSISTENCE_FAILED",
       });
       expect(sendUserOperation).not.toHaveBeenCalled();
+      expect(postCheckout).toHaveBeenCalledWith({
+        action: "release",
+        orderId: ORDER_ID,
+        submissionToken: SUBMISSION_TOKEN,
+      });
     }
   });
 
   it("prevents double payment and quote refresh across two simultaneous tabs sharing storage", async () => {
     const sharedStorage = createMemoryStorage();
     let resolveTabASend!: (val: { hash: string }) => void;
-    const sendTabA = vi.fn(
-      () =>
-        new Promise<{ hash: string }>((resolve) => {
-          resolveTabASend = resolve;
-        }),
-    );
+    let tabASendStarted!: () => void;
+    const sendStartedPromise = new Promise<void>((resolve) => {
+      tabASendStarted = resolve;
+    });
+    const sendTabA = vi.fn(() => {
+      tabASendStarted();
+      return new Promise<{ hash: string }>((resolve) => {
+        resolveTabASend = resolve;
+      });
+    });
     const sendTabB = vi.fn(async () => ({ hash: UO_HASH }));
     const postQuoteTabB = vi.fn();
 
@@ -495,12 +540,17 @@ describe("creative-guide client state isolation & checkout recovery", () => {
       nowMs: 1_000_000,
       sendUserOperation: sendTabA,
       waitForUserOperationTransaction: vi.fn(async () => TX_HASH),
-      postCheckout: vi.fn(async () => ({
-        ok: true,
-        status: 200,
-        data: { verified: true },
-      })),
+      postCheckout: vi.fn(async (payload: Record<string, unknown>) => {
+        if (payload.action === "claim") return claimOk();
+        return {
+          ok: true,
+          status: 200,
+          data: { verified: true },
+        };
+      }),
     });
+
+    await sendStartedPromise;
 
     // While Tab A's wallet prompt is in-flight, Tab B (with stale pending: null) tries to pay AND quote.
     const tabBPay = await executeCrtvaiCheckoutStep({

@@ -44,6 +44,20 @@ async function pgliteRpc(fnName: string, args: Record<string, unknown>) {
       );
       return { data: rows, error: null };
     }
+    if (fnName === "claim_creative_tv_agent_order_submission") {
+      const { rows } = await db.query(
+        "select * from public.claim_creative_tv_agent_order_submission($1, $2, $3)",
+        [args.p_wallet_address, args.p_order_id, args.p_now_epoch ?? null],
+      );
+      return { data: rows, error: null };
+    }
+    if (fnName === "release_creative_tv_agent_order_submission") {
+      const { rows } = await db.query<{ release_creative_tv_agent_order_submission: boolean }>(
+        "select public.release_creative_tv_agent_order_submission($1, $2, $3)",
+        [args.p_wallet_address, args.p_order_id, args.p_submission_token],
+      );
+      return { data: rows[0]?.release_creative_tv_agent_order_submission ?? false, error: null };
+    }
     throw new Error(`Unexpected RPC: ${fnName}`);
   } catch (error) {
     return { data: null, error };
@@ -224,12 +238,63 @@ describe("PR #570 isolated staging verification (4 required scenarios)", () => {
     expect(blocked5.status).toBe(402);
   });
 
-  it("Scenario 2: handles storage failure, two simultaneous tabs, lost response, refresh, and expired login without double payment", async () => {
+  it("Scenario 2: handles storage failure, truly simultaneous two-tab race (empty storage), lost response, refresh, and expired login without double payment", async () => {
+    const quote = makeQuote();
+    await state.db!.query(
+      `insert into public.creative_tv_agent_orders
+        (id, wallet_address, treasury, amount, start_block, expires)
+       values ($1, $2, $3, '500000000000000000', 100, $4)`,
+      [ORDER_ID, TEST_WALLET_A, TREASURY, quote.expires],
+    );
+
+    const makeServerPost = () => async (payload: Record<string, unknown>) => {
+      if (payload.action === "claim") {
+        const res = await pgliteRpc("claim_creative_tv_agent_order_submission", {
+          p_wallet_address: TEST_WALLET_A,
+          p_order_id: payload.orderId,
+        });
+        const row = (res.data as Array<{
+          claimed: boolean;
+          active_order_id: string | null;
+          submission_token: string | null;
+          reason: string;
+        }>)?.[0];
+        if (row?.claimed) {
+          return {
+            ok: true,
+            status: 200,
+            data: { claimed: true, orderId: payload.orderId, submissionToken: row.submission_token },
+          };
+        }
+        return {
+          ok: false,
+          status: 409,
+          data: {
+            claimed: false,
+            code: "SUBMISSION_IN_PROGRESS",
+            activeOrderId: row?.active_order_id,
+            reason: row?.reason,
+            error: "A CRTVAI payment is already in progress.",
+          },
+        };
+      }
+      if (payload.action === "release") {
+        const res = await pgliteRpc("release_creative_tv_agent_order_submission", {
+          p_wallet_address: TEST_WALLET_A,
+          p_order_id: payload.orderId,
+          p_submission_token: payload.submissionToken,
+        });
+        return { ok: true, status: 200, data: { released: Boolean(res.data) } };
+      }
+      return { ok: true, status: 200, data: { status: "pending", verified: false } };
+    };
+
+    // 2a) Storage failure blocks payment AND releases server claim cleanly.
     const sendBlocked = vi.fn(async () => ({ hash: UO_HASH }));
     const blockedRes = await executeCrtvaiCheckoutStep({
       wallet: TEST_WALLET_A,
       action: "pay",
-      quote: makeQuote(),
+      quote,
       pending: null,
       storage: {
         getItem: () => null,
@@ -241,7 +306,7 @@ describe("PR #570 isolated staging verification (4 required scenarios)", () => {
       isCurrent: () => true,
       sendUserOperation: sendBlocked,
       waitForUserOperationTransaction: vi.fn(),
-      postCheckout: vi.fn(),
+      postCheckout: makeServerPost(),
     });
     expect(blockedRes).toMatchObject({
       kind: "error",
@@ -249,51 +314,54 @@ describe("PR #570 isolated staging verification (4 required scenarios)", () => {
     });
     expect(sendBlocked).not.toHaveBeenCalled();
 
-    // Shared storage across two tabs + lost wallet response after broadcast.
-    const sharedStorage = createMemoryStorage();
-    let rejectLostResponse!: (err: Error) => void;
-    const sendTabA = vi.fn(
-      () =>
-        new Promise<{ hash: string }>((_resolve, reject) => {
-          rejectLostResponse = reject;
-        }),
-    );
-    const sendTabB = vi.fn(async () => ({ hash: UO_HASH }));
-
-    const tabAPromise = executeCrtvaiCheckoutStep({
-      wallet: TEST_WALLET_A,
-      action: "pay",
-      quote: makeQuote(),
-      pending: null,
-      storage: sharedStorage,
-      isCurrent: () => true,
-      sendUserOperation: sendTabA,
-      waitForUserOperationTransaction: vi.fn(),
-      postCheckout: vi.fn(),
+    // 2b) Truly simultaneous Promise.all two-tab race with TWO SEPARATE EMPTY storages.
+    // Atomic server-side checkout reservation ensures EXACTLY ONE tab broadcasts.
+    const storageA = createMemoryStorage();
+    const storageB = createMemoryStorage();
+    const sendTabA = vi.fn(async () => {
+      throw new Error("RPC connection lost after broadcast");
+    });
+    const sendTabB = vi.fn(async () => {
+      throw new Error("RPC connection lost after broadcast");
     });
 
-    // Tab B tries paying simultaneously with stale pending: null -> blocked!
-    const tabBRes = await executeCrtvaiCheckoutStep({
-      wallet: TEST_WALLET_A,
-      action: "pay",
-      quote: makeQuote(),
-      pending: null,
-      storage: sharedStorage,
-      isCurrent: () => true,
-      sendUserOperation: sendTabB,
-      waitForUserOperationTransaction: vi.fn(),
-      postCheckout: vi.fn(),
-    });
-    expect(tabBRes.kind).toBe("blocked_pending");
-    expect(sendTabB).not.toHaveBeenCalled();
+    const [resA, resB] = await Promise.all([
+      executeCrtvaiCheckoutStep({
+        wallet: TEST_WALLET_A,
+        action: "pay",
+        quote,
+        pending: null,
+        storage: storageA,
+        isCurrent: () => true,
+        sendUserOperation: sendTabA,
+        waitForUserOperationTransaction: vi.fn(),
+        postCheckout: makeServerPost(),
+      }),
+      executeCrtvaiCheckoutStep({
+        wallet: TEST_WALLET_A,
+        action: "pay",
+        quote,
+        pending: null,
+        storage: storageB,
+        isCurrent: () => true,
+        sendUserOperation: sendTabB,
+        waitForUserOperationTransaction: vi.fn(),
+        postCheckout: makeServerPost(),
+      }),
+    ]);
 
-    // Tab A loses the wallet response after broadcast.
-    rejectLostResponse(new Error("RPC connection lost"));
-    const tabARes = await tabAPromise;
-    expect(tabARes.kind).toBe("verification_pending");
+    const totalSends = sendTabA.mock.calls.length + sendTabB.mock.calls.length;
+    expect(totalSends).toBe(1);
+    const pair = [resA, resB];
+    const winnerRes = pair.find((r) => r.kind === "verification_pending");
+    const loserRes = pair.find((r) => r.kind === "blocked_pending");
+    expect(winnerRes).toBeDefined();
+    expect(loserRes).toBeDefined();
 
-    // Simulate page refresh + expired login (401) during reconcile.
-    const afterRefresh = loadPendingCheckout(sharedStorage, TEST_WALLET_A);
+    const winningStorage = sendTabA.mock.calls.length === 1 ? storageA : storageB;
+
+    // 2c) Refresh + expired login (401) preserves receipt without permanentError.
+    const afterRefresh = loadPendingCheckout(winningStorage, TEST_WALLET_A);
     expect(afterRefresh).toMatchObject({
       wallet: TEST_WALLET_A,
       orderId: ORDER_ID,
@@ -305,9 +373,9 @@ describe("PR #570 isolated staging verification (4 required scenarios)", () => {
       action: "resume",
       quote: null,
       pending: afterRefresh,
-      storage: sharedStorage,
+      storage: winningStorage,
       isCurrent: () => true,
-      sendUserOperation: sendTabB,
+      sendUserOperation: vi.fn(),
       waitForUserOperationTransaction: vi.fn(),
       postCheckout: vi.fn(async () => ({
         ok: false,
@@ -316,18 +384,21 @@ describe("PR #570 isolated staging verification (4 required scenarios)", () => {
       })),
     });
     expect(authExpired.kind).toBe("auth_expired");
-    expect(loadPendingCheckout(sharedStorage, TEST_WALLET_A)?.permanentError).toBeUndefined();
+    expect(loadPendingCheckout(winningStorage, TEST_WALLET_A)?.permanentError).toBeUndefined();
 
-    // After re-auth, resume reconciles the exact same order with 0 duplicate payments.
-    await seedPaidCredit(TEST_WALLET_A);
+    // 2d) After re-auth, resume reconciles the exact same order with 0 duplicate payments.
+    await state.db!.query(
+      "update public.creative_tv_agent_orders set tx_log_key = $1, submission_state = 'verified' where id = $2",
+      [TX_LOG_1, ORDER_ID],
+    );
     const recovered = await executeCrtvaiCheckoutStep({
       wallet: TEST_WALLET_A,
       action: "resume",
       quote: null,
-      pending: loadPendingCheckout(sharedStorage, TEST_WALLET_A),
-      storage: sharedStorage,
+      pending: loadPendingCheckout(winningStorage, TEST_WALLET_A),
+      storage: winningStorage,
       isCurrent: () => true,
-      sendUserOperation: sendTabB,
+      sendUserOperation: vi.fn(),
       waitForUserOperationTransaction: vi.fn(),
       postCheckout: vi.fn(async (payload) => {
         expect(payload).toEqual({ action: "reconcile", orderId: ORDER_ID });
@@ -344,9 +415,8 @@ describe("PR #570 isolated staging verification (4 required scenarios)", () => {
       }),
     });
     expect(recovered.kind).toBe("verified");
-    expect(sendTabA).toHaveBeenCalledTimes(1);
-    expect(sendTabB).not.toHaveBeenCalled();
-    expect(loadPendingCheckout(sharedStorage, TEST_WALLET_A)).toBeNull();
+    expect(sendTabA.mock.calls.length + sendTabB.mock.calls.length).toBe(1);
+    expect(loadPendingCheckout(winningStorage, TEST_WALLET_A)).toBeNull();
   });
 
   it("Scenario 3: restores paid CRTVAI credit on upstream 502, deadline timeout, and AI SDK 3: error stream", async () => {
