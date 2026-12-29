@@ -9,6 +9,7 @@
 
 import { useCallback, useState, useMemo } from 'react';
 import { usePrivySigner } from '@/lib/wallet/react';
+import { createJsonSafeX402Signer } from './x402-signer';
 import { CREATIVE_TREASURY_ADDRESS, X402_NETWORK } from '@/lib/payments/x402-config';
 import { USDC_TOKEN_ADDRESSES, USDC_TOKEN_DECIMALS } from '@/lib/contracts/USDCToken';
 import { base } from '@account-kit/infra';
@@ -110,7 +111,7 @@ export function useX402Payment() {
       if (endpoint !== '/api/payments/x402') throw new Error('Use the Creative TV payment endpoint');
       const { wrapFetchWithPayment, decodePaymentResponseHeader, x402Client, ExactEvmScheme } = await loadX402Fetch();
       const paymentClient = new x402Client()
-        .register(X402_NETWORK, new ExactEvmScheme(signer))
+        .register(X402_NETWORK, new ExactEvmScheme(createJsonSafeX402Signer(signer)))
         .registerPolicy((version, requirements) => version === 2 ? requirements.filter((requirement) =>
           requirement.scheme === 'exact' && requirement.network === X402_NETWORK &&
           requirement.asset.toLowerCase() === X402_CONFIG.token.address.toLowerCase() &&
@@ -240,4 +241,3 @@ export function useX402Payment() {
     config: X402_CONFIG,
   };
 }
-
