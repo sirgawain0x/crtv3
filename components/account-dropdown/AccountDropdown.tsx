@@ -1725,7 +1725,7 @@ export const AccountDropdown = forwardRef<AccountDropdownHandle>(
 
                       {/* Mixtape: any paid pass */}
                       {hasAnyValidPass(membershipDetails) && (
-                        <Link href="https://air.creativeplatform.xyz/app" className="w-full">
+                        <Link href="https://mixtape.creativeplatform.xyz/app" className="w-full">
                           <Button
                             variant="outline"
                             size="sm"

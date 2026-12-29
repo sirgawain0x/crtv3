@@ -57,7 +57,7 @@ const CREATIVE_PLATFORM_APPS = [
   },
   {
     name: "Mixtape",
-    href: "https://air.creativeplatform.xyz/app",
+    href: "https://mixtape.creativeplatform.xyz/app",
     icon: Disc3,
     description: "Curate and share music mixes",
   },
