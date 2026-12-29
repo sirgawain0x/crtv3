@@ -26,11 +26,13 @@ vi.mock("@/lib/utils/logger", () => ({
   serverLogger: { error: vi.fn(), warn: vi.fn(), info: vi.fn(), debug: vi.fn() },
 }));
 
-import { CRTVAI_TOKEN_ADDRESS } from "./crtvai-config";
+import { CRTVAI_TOKEN_ADDRESS, MOCK_CRTVAI_TX_PREFIX } from "./crtvai-config";
 import {
   findMatchingCrtvaiPaymentLog,
   getAgentBillingMode,
+  getAgentPaymentEnv,
   isAgentBillingAllowedForWallet,
+  verifyCrtvaiOrderPayment,
   withAgentTurnEntitlement,
   wrapMonitoredDataStreamResponse,
 } from "./crtvai-billing";
@@ -161,6 +163,104 @@ describe("internal-only mainnet billing gate", () => {
     vi.stubEnv("CREATIVE_TV_AGENT_INTERNAL_WALLETS", "");
     expect(getAgentBillingMode()).toBe("mainnet");
     expect(isAgentBillingAllowedForWallet(OTHER)).toBe(true);
+  });
+});
+
+describe("staging mock payment mode", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mocks.supabaseAvailable = true;
+    vi.stubEnv("CREATIVE_TV_CRTVAI_TREASURY", TREASURY);
+  });
+
+  afterEach(() => {
+    vi.unstubAllEnvs();
+  });
+
+  it("hard-blocks mock mode on Vercel Production or public mainnet billing mode", () => {
+    vi.stubEnv("CREATIVE_TV_AGENT_PAYMENT_ENV", "mock");
+    vi.stubEnv("CREATIVE_TV_AGENT_BILLING_MODE", "internal");
+    vi.stubEnv("VERCEL_ENV", "production");
+    expect(getAgentPaymentEnv()).toBe("mainnet");
+
+    vi.stubEnv("VERCEL_ENV", "preview");
+    vi.stubEnv("CREATIVE_TV_AGENT_BILLING_MODE", "mainnet");
+    expect(getAgentPaymentEnv()).toBe("mainnet");
+  });
+
+  it("enables mock mode only when non-production AND internal billing mode AND mock env are set", () => {
+    vi.stubEnv("VERCEL_ENV", "preview");
+    vi.stubEnv("CREATIVE_TV_AGENT_BILLING_MODE", "internal");
+    vi.stubEnv("CREATIVE_TV_AGENT_PAYMENT_ENV", "mock");
+    expect(getAgentPaymentEnv()).toBe("mock");
+  });
+
+  it("accepts 0xface0000... hashes, rejects non-prefixed hashes, and enforces 23505 replay protection without Base RPC", async () => {
+    vi.stubEnv("VERCEL_ENV", "preview");
+    vi.stubEnv("CREATIVE_TV_AGENT_BILLING_MODE", "internal");
+    vi.stubEnv("CREATIVE_TV_AGENT_PAYMENT_ENV", "mock");
+
+    const nowEpoch = Math.floor(Date.now() / 1000);
+    const mockOrder = {
+      id: ORDER_ID,
+      wallet_address: PAYER.toLowerCase(),
+      treasury: TREASURY.toLowerCase(),
+      amount: AMOUNT.toString(),
+      start_block: 1,
+      expires: nowEpoch + 75,
+      tx_log_key: null,
+      spent: false,
+    };
+
+    const mockSelectMaybeSingle = vi.fn().mockResolvedValue({ data: mockOrder, error: null });
+    const mockUpdateSelect = vi.fn();
+
+    mocks.from.mockImplementation(() => ({
+      select: () => ({
+        eq: () => ({
+          eq: () => ({
+            maybeSingle: mockSelectMaybeSingle,
+          }),
+        }),
+      }),
+      update: () => ({
+        eq: () => ({
+          eq: () => ({
+            is: () => ({
+              select: mockUpdateSelect,
+            }),
+          }),
+        }),
+      }),
+    }));
+
+    const nonPrefixed = ("0x" + "d".repeat(64)) as `0x${string}`;
+    const rejected = await verifyCrtvaiOrderPayment(PAYER, {
+      orderId: ORDER_ID,
+      transactionHash: nonPrefixed,
+    });
+    expect(rejected.verified).toBe(false);
+    expect(rejected.error).toContain(MOCK_CRTVAI_TX_PREFIX);
+    expect(mockUpdateSelect).not.toHaveBeenCalled();
+
+    const validMockHash = `${MOCK_CRTVAI_TX_PREFIX}${"a".repeat(56)}`;
+    mockUpdateSelect.mockResolvedValueOnce({ data: [{ id: ORDER_ID }], error: null });
+    const accepted = await verifyCrtvaiOrderPayment(PAYER, {
+      orderId: ORDER_ID,
+      transactionHash: validMockHash,
+    });
+    expect(accepted).toEqual({ verified: true });
+
+    mockUpdateSelect.mockResolvedValueOnce({
+      data: null,
+      error: { code: "23505", message: "duplicate key value violates unique constraint" },
+    });
+    const replayed = await verifyCrtvaiOrderPayment(PAYER, {
+      orderId: ORDER_ID,
+      transactionHash: validMockHash,
+    });
+    expect(replayed.verified).toBe(false);
+    expect(replayed.error).toMatch(/already redeemed/i);
   });
 });
 

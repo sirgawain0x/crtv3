@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import {
   WalletRequestGuard,
+  createMockCheckoutHash,
   executeCrtvaiCheckoutStep,
   loadPendingCheckout,
   loadWalletMessages,
@@ -9,7 +10,7 @@ import {
   saveWalletMessages,
   type StorageLike,
 } from "./creative-guide-client-state";
-import type { CrtvaiQuote } from "./crtvai-config";
+import { MOCK_CRTVAI_TX_PREFIX, type CrtvaiQuote } from "./crtvai-config";
 
 const WALLET_A = "0x1111111111111111111111111111111111111111";
 const WALLET_B = "0x2222222222222222222222222222222222222222";
@@ -589,5 +590,36 @@ describe("creative-guide client state isolation & checkout recovery", () => {
     expect(tabARes.kind).toBe("verified");
     expect(sendTabA).toHaveBeenCalledTimes(1);
     expect(loadPendingCheckout(sharedStorage, WALLET_A)).toBeNull();
+  });
+
+  it("blocks $1 top-up minting with TOPUP_DISABLED by default and creates prefixed mock hashes", async () => {
+    const storage = createMemoryStorage();
+    const sendUserOperation = vi.fn();
+    const postCheckout = vi.fn();
+
+    const res = await executeCrtvaiCheckoutStep({
+      wallet: WALLET_A,
+      action: "mint",
+      quote: sampleQuote(WALLET_A),
+      pending: null,
+      storage,
+      isCurrent: () => true,
+      nowMs: 1_000_000,
+      sendUserOperation,
+      waitForUserOperationTransaction: vi.fn(),
+      postCheckout,
+    });
+
+    expect(res).toMatchObject({
+      kind: "error",
+      code: "TOPUP_DISABLED",
+    });
+    expect(sendUserOperation).not.toHaveBeenCalled();
+    expect(postCheckout).not.toHaveBeenCalled();
+    expect(loadPendingCheckout(storage, WALLET_A)).toBeNull();
+
+    const mockHash = createMockCheckoutHash();
+    expect(mockHash.startsWith(MOCK_CRTVAI_TX_PREFIX)).toBe(true);
+    expect(mockHash).toMatch(/^0x[0-9a-f]{64}$/);
   });
 });

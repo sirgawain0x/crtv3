@@ -13,12 +13,16 @@ import {
   CREATIVE_TV_FREE_STARTER_TURNS,
   CREATIVE_TV_TURN_PRICE_USD,
   CRTVAI_TOPUP_USDC_UNITS,
+  MOCK_CRTVAI_TX_PREFIX,
+  isAgentTopUpEnabled,
+  isClientMockPaymentEnabled,
   type CrtvaiQuote,
 } from '@/lib/agent/crtvai-config';
 import {
   WalletRequestGuard,
   clearPendingCheckout,
   clearWalletMessages,
+  createMockCheckoutHash,
   executeCrtvaiCheckoutStep,
   loadPendingCheckout,
   loadWalletMessages,
@@ -490,7 +494,18 @@ export function CreativeGuideChat({
         setCheckoutMessage(gate ?? 'Connect your wallet first.');
         return;
       }
-      if ((action === 'pay' || action === 'mint') && !accountKitClient) {
+      const isMockPending = Boolean(
+        pendingCheckout?.uoHash?.startsWith(MOCK_CRTVAI_TX_PREFIX) ||
+          isClientMockPaymentEnabled(),
+      );
+      const isMockPay =
+        action === 'pay' &&
+        quote?.paymentMode === 'mock' &&
+        isClientMockPaymentEnabled();
+      const useMockSigner =
+        isMockPay || (action === 'resume' && isMockPending);
+
+      if ((action === 'pay' || action === 'mint') && !useMockSigner && !accountKitClient) {
         setCheckoutMessage('Smart account wallet is not ready yet.');
         return;
       }
@@ -499,6 +514,7 @@ export function CreativeGuideChat({
         pendingCheckout &&
         pendingCheckout.uoHash &&
         !pendingCheckout.transactionHash &&
+        !useMockSigner &&
         !accountKitClient
       ) {
         setCheckoutMessage('Smart account wallet is not ready yet.');
@@ -538,10 +554,18 @@ export function CreativeGuideChat({
             }
           },
           sendUserOperation: async ({ uo }) => {
+            if (useMockSigner) {
+              return { hash: createMockCheckoutHash() };
+            }
             if (!accountKitClient) throw new Error('Smart account wallet is not ready yet.');
             return accountKitClient.sendUserOperation({ uo });
           },
           waitForUserOperationTransaction: async ({ hash }) => {
+            if (useMockSigner) {
+              return hash.startsWith(MOCK_CRTVAI_TX_PREFIX)
+                ? (hash as `0x${string}`)
+                : createMockCheckoutHash();
+            }
             if (!accountKitClient) throw new Error('Smart account wallet is not ready yet.');
             return accountKitClient.waitForUserOperationTransaction({ hash });
           },
@@ -709,6 +733,10 @@ export function CreativeGuideChat({
   ]);
 
   const anyBusy = busy || checkoutBusy;
+  const allowTopUp = Boolean(quote?.topUpEnabled ?? isAgentTopUpEnabled());
+  const isMockNoticeVisible =
+    quote?.paymentMode === 'mock' ||
+    Boolean(pendingCheckout?.uoHash?.startsWith(MOCK_CRTVAI_TX_PREFIX));
   const hasEnoughCrtvai =
     quote !== null && BigInt(quote.balance) >= BigInt(quote.amount);
   const hasEnoughUsdc =
@@ -799,6 +827,11 @@ export function CreativeGuideChat({
 
         {(needsCheckout || pendingCheckout) && (
           <div className="space-y-2 rounded-lg border bg-muted/60 p-3 text-xs">
+            {isMockNoticeVisible && (
+              <p className="rounded border border-amber-500/40 bg-amber-500/10 px-2 py-1 text-[11px] font-medium text-amber-700 dark:text-amber-300">
+                Staging Mock Payment — no real Base funds will be spent.
+              </p>
+            )}
             {pendingCheckout ? (
               <>
                 <p className="font-medium">Pending CRTVAI receipt</p>
@@ -848,7 +881,7 @@ export function CreativeGuideChat({
                       >
                         Pay {formatTokenShort(quote.amount)} CRTVAI &amp; continue
                       </button>
-                    ) : hasEnoughUsdc ? (
+                    ) : allowTopUp && hasEnoughUsdc ? (
                       <button
                         type="button"
                         disabled={anyBusy}

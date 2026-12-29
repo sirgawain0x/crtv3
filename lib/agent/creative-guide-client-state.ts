@@ -1,6 +1,8 @@
 import type { Address, Hash } from "viem";
 import {
+  MOCK_CRTVAI_TX_PREFIX,
   buildCrtvaiCheckoutCalls,
+  isAgentTopUpEnabled,
   type AgentEntitlement,
   type CrtvaiQuote,
 } from "./crtvai-config";
@@ -56,6 +58,19 @@ export function memoryKeyForWallet(wallet: string): string {
 
 export function pendingCheckoutKeyForWallet(wallet: string): string {
   return `${PENDING_CHECKOUT_KEY_PREFIX}${wallet.toLowerCase()}`;
+}
+
+export function createMockCheckoutHash(): Hash {
+  const bytes = new Uint8Array(28);
+  if (typeof crypto !== "undefined" && typeof crypto.getRandomValues === "function") {
+    crypto.getRandomValues(bytes);
+  } else {
+    for (let i = 0; i < bytes.length; i += 1) {
+      bytes[i] = Math.floor(Math.random() * 256);
+    }
+  }
+  const suffix = Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
+  return `${MOCK_CRTVAI_TX_PREFIX}${suffix}` as Hash;
 }
 
 export function isDefiniteUserRejection(err: unknown): boolean {
@@ -408,6 +423,14 @@ export async function executeCrtvaiCheckoutStep(
   let activePending: PendingCrtvaiCheckout | null = pending;
 
   if (action === "pay" || action === "mint") {
+    if (action === "mint" && !(quote?.topUpEnabled ?? isAgentTopUpEnabled())) {
+      return {
+        kind: "error",
+        code: "TOPUP_DISABLED",
+        message: "CRTVAI $1 top-up minting is disabled until tested separately.",
+      };
+    }
+
     // Re-read shared storage immediately so two simultaneous tabs cannot both send.
     const latestStoredPending = loadPendingCheckout(storage, wallet);
     const existingPending = activePending ?? latestStoredPending;

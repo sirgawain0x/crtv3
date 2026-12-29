@@ -22,6 +22,26 @@ export const CRTVAI_TOPUP_USDC_UNITS = 1_000_000n;
 
 export const CREATIVE_TV_AGENT_CHECKOUT_ENDPOINT = "/api/agent/checkout";
 
+export type AgentPaymentEnv = "mainnet" | "mock";
+
+export const MOCK_CRTVAI_TX_PREFIX = "0xface0000" as const;
+export const MOCK_CRTVAI_ORDER_AMOUNT = "500000000000000000" as const;
+export const MOCK_CRTVAI_BALANCE = "10000000000000000000" as const;
+
+export function isAgentTopUpEnabled(): boolean {
+  return (
+    process.env.NEXT_PUBLIC_CREATIVE_TV_AGENT_TOPUP_ENABLED?.trim().toLowerCase() ===
+    "true"
+  );
+}
+
+export function isClientMockPaymentEnabled(): boolean {
+  return (
+    process.env.NEXT_PUBLIC_CREATIVE_TV_AGENT_PAYMENT_ENV?.trim().toLowerCase() ===
+    "mock"
+  );
+}
+
 export const CRTVAI_CURVE_ABI = parseAbi([
   "function calculateMeTokensMinted(address meToken, uint256 assetsDeposited) view returns (uint256)",
   "function mint(address meToken, uint256 assetsDeposited, address recipient)",
@@ -40,6 +60,8 @@ export type CrtvaiQuote = {
   priceUsd: string;
   tokenAddress: Address;
   tokenSymbol: "CRTVAI";
+  paymentMode?: AgentPaymentEnv;
+  topUpEnabled?: boolean;
 };
 
 export type AgentEntitlement = {

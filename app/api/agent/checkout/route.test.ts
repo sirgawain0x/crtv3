@@ -229,9 +229,34 @@ describe("agent checkout POST", () => {
     const data = await res.json();
     expect(data.remainingFree).toBe(3);
     expect(data.billingAllowed).toBe(true);
+    expect(data.paymentMode).toBe("mainnet");
+    expect(data.topUpEnabled).toBe(false);
     expect(data.priceUsd).toBe("0.05");
     expect(data.tokenSymbol).toBe("CRTVAI");
     expect(mocks.getEntitlement).toHaveBeenCalledWith(OWNER);
+  });
+
+  it("reports paymentMode: mock and rejects non-prefixed hashes with 400 in staging mock mode", async () => {
+    vi.stubEnv("VERCEL_ENV", "preview");
+    vi.stubEnv("CREATIVE_TV_AGENT_BILLING_MODE", "internal");
+    vi.stubEnv("CREATIVE_TV_AGENT_INTERNAL_WALLETS", OWNER);
+    vi.stubEnv("CREATIVE_TV_AGENT_PAYMENT_ENV", "mock");
+    vi.stubEnv("NEXT_PUBLIC_CREATIVE_TV_AGENT_TOPUP_ENABLED", "true");
+
+    const statusRes = await POST(checkoutReq({ action: "status" }));
+    expect(statusRes.status).toBe(200);
+    expect(await statusRes.json()).toMatchObject({
+      billingMode: "internal",
+      billingAllowed: true,
+      paymentMode: "mock",
+      topUpEnabled: false,
+    });
+
+    const verifyRes = await POST(
+      checkoutReq({ action: "verify", orderId: ORDER_ID, transactionHash: TX_HASH }),
+    );
+    expect(verifyRes.status).toBe(400);
+    expect(mocks.verifyPayment).not.toHaveBeenCalled();
   });
 
   it("creates a CRTVAI order quote bound to the verified wallet", async () => {

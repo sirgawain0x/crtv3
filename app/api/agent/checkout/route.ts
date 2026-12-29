@@ -8,6 +8,8 @@ import {
   CREATIVE_TV_FREE_STARTER_TURNS,
   CREATIVE_TV_TURN_PRICE_USD,
   CRTVAI_TOKEN_ADDRESS,
+  MOCK_CRTVAI_TX_PREFIX,
+  isAgentTopUpEnabled,
 } from "@/lib/agent/crtvai-config";
 import {
   AgentBillingError,
@@ -15,8 +17,10 @@ import {
   claimCrtvaiOrderSubmission,
   createCrtvaiOrderQuote,
   getAgentBillingMode,
+  getAgentPaymentEnv,
   getWalletAgentEntitlement,
   isAgentBillingAllowedForWallet,
+  isAgentMockPaymentMode,
   reconcileCrtvaiOrderPayment,
   releaseCrtvaiOrderSubmission,
   verifyCrtvaiOrderPayment,
@@ -72,6 +76,8 @@ export async function POST(req: NextRequest) {
           ...entitlement,
           billingMode,
           billingAllowed,
+          paymentMode: getAgentPaymentEnv(),
+          topUpEnabled: !isAgentMockPaymentMode() && isAgentTopUpEnabled(),
           priceUsd: CREATIVE_TV_TURN_PRICE_USD,
           freeStarterTurns: CREATIVE_TV_FREE_STARTER_TURNS,
           tokenSymbol: "CRTVAI",
@@ -191,6 +197,21 @@ export async function POST(req: NextRequest) {
       UUID_RE.test(orderId) &&
       TX_HASH_RE.test(transactionHash)
     ) {
+      if (
+        isAgentMockPaymentMode() &&
+        !transactionHash.toLowerCase().startsWith(MOCK_CRTVAI_TX_PREFIX)
+      ) {
+        return withPlatformApiPaymentHeaders(
+          NextResponse.json(
+            {
+              error: `Mock payment mode requires a receipt hash starting with ${MOCK_CRTVAI_TX_PREFIX}`,
+            },
+            { status: 400 },
+          ),
+          botGuard,
+        );
+      }
+
       const verification = await verifyCrtvaiOrderPayment(verifiedAddress, {
         orderId,
         transactionHash,

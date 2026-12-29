@@ -28,7 +28,12 @@ import {
   METOKENS_DIAMOND_ADDRESS,
   METOKENS_USDC_HUB_ID,
   METOKENS_VAULT_ADDRESS,
+  MOCK_CRTVAI_BALANCE,
+  MOCK_CRTVAI_ORDER_AMOUNT,
+  MOCK_CRTVAI_TX_PREFIX,
+  isAgentTopUpEnabled,
   type AgentEntitlement,
+  type AgentPaymentEnv,
   type CrtvaiQuote,
 } from "./crtvai-config";
 
@@ -157,6 +162,19 @@ function normalizeWallet(walletAddress: string): string {
 export function getAgentBillingMode(): AgentBillingMode {
   const raw = process.env.CREATIVE_TV_AGENT_BILLING_MODE?.trim().toLowerCase();
   return raw === "mainnet" ? "mainnet" : "internal";
+}
+
+export function getAgentPaymentEnv(): AgentPaymentEnv {
+  // Hard block: mock payments can NEVER activate on Vercel Production or public mainnet billing mode.
+  if (process.env.VERCEL_ENV === "production") return "mainnet";
+  if (getAgentBillingMode() !== "internal") return "mainnet";
+  return process.env.CREATIVE_TV_AGENT_PAYMENT_ENV?.trim().toLowerCase() === "mock"
+    ? "mock"
+    : "mainnet";
+}
+
+export function isAgentMockPaymentMode(): boolean {
+  return getAgentPaymentEnv() === "mock";
 }
 
 export function isInternalAgentBillingWallet(walletAddress: string): boolean {
@@ -438,6 +456,40 @@ export async function createCrtvaiOrderQuote(
     );
   }
 
+  if (isAgentMockPaymentMode()) {
+    const id = crypto.randomUUID();
+    const expires = nowEpoch + 75;
+    const { error } = await supabase.from("creative_tv_agent_orders").insert({
+      id,
+      wallet_address: wallet,
+      treasury: treasury.toLowerCase(),
+      amount: MOCK_CRTVAI_ORDER_AMOUNT,
+      start_block: 1,
+      expires,
+    });
+
+    if (error) {
+      serverLogger.error("[crtvai-billing] failed to insert mock order quote", error);
+      throw new AgentBillingUnavailableError();
+    }
+
+    return {
+      id,
+      payer,
+      treasury,
+      amount: MOCK_CRTVAI_ORDER_AMOUNT,
+      balance: MOCK_CRTVAI_BALANCE,
+      usdcBalance: "0",
+      mintEstimate: "0",
+      expires,
+      priceUsd: CREATIVE_TV_TURN_PRICE_USD,
+      tokenAddress: CRTVAI_TOKEN_ADDRESS,
+      tokenSymbol: "CRTVAI",
+      paymentMode: "mock",
+      topUpEnabled: false,
+    };
+  }
+
   const { block, amount, balance, usdcBalance, mintEstimate, hub } =
     await readQuoteChainSnapshot(payer);
 
@@ -483,6 +535,8 @@ export async function createCrtvaiOrderQuote(
     priceUsd: CREATIVE_TV_TURN_PRICE_USD,
     tokenAddress: CRTVAI_TOKEN_ADDRESS,
     tokenSymbol: "CRTVAI",
+    paymentMode: "mainnet",
+    topUpEnabled: isAgentTopUpEnabled(),
   };
 }
 
@@ -545,27 +599,49 @@ export async function verifyCrtvaiOrderPayment(
     };
   }
 
-  const { receipt, block } = await fetchReceiptAndBlock(normalizedHash);
-  if (block.hash !== receipt.blockHash) {
-    return { verified: false, error: "Block confirmation mismatch; please retry" };
-  }
-
   const payer = getAddress(wallet);
-  const matchingLog = findMatchingCrtvaiPaymentLog(
-    typedOrder,
-    payer,
-    receipt,
-    Number(block.timestamp),
-  );
+  let txLogKey: string;
 
-  if (!matchingLog || matchingLog.logIndex == null) {
-    return {
-      verified: false,
-      error: "No matching exact CRTVAI transfer from your wallet to the treasury was found",
-    };
+  if (isAgentMockPaymentMode()) {
+    if (!normalizedHash.startsWith(MOCK_CRTVAI_TX_PREFIX)) {
+      return {
+        verified: false,
+        error: `Mock payment mode requires a receipt hash starting with ${MOCK_CRTVAI_TX_PREFIX}`,
+      };
+    }
+    if (
+      payer.toLowerCase() === typedOrder.treasury.toLowerCase() ||
+      Math.floor(Date.now() / 1000) > Number(typedOrder.expires) + ORDER_EXPIRY_GRACE_SECONDS
+    ) {
+      return {
+        verified: false,
+        error: "Mock payment quote expired or payer matches treasury",
+      };
+    }
+    txLogKey = `${normalizedHash}:0`;
+  } else {
+    const { receipt, block } = await fetchReceiptAndBlock(normalizedHash);
+    if (block.hash !== receipt.blockHash) {
+      return { verified: false, error: "Block confirmation mismatch; please retry" };
+    }
+
+    const matchingLog = findMatchingCrtvaiPaymentLog(
+      typedOrder,
+      payer,
+      receipt,
+      Number(block.timestamp),
+    );
+
+    if (!matchingLog || matchingLog.logIndex == null) {
+      return {
+        verified: false,
+        error: "No matching exact CRTVAI transfer from your wallet to the treasury was found",
+      };
+    }
+
+    txLogKey = `${normalizedHash}:${matchingLog.logIndex}`;
   }
 
-  const txLogKey = `${normalizedHash}:${matchingLog.logIndex}`;
   const { data: updated, error: updateError } = await supabase
     .from("creative_tv_agent_orders")
     .update({
@@ -641,6 +717,25 @@ export async function reconcileCrtvaiOrderPayment(
       alreadyVerified: true,
       transactionHash: typedOrder.tx_log_key.split(":")[0],
     };
+  }
+
+  if (isAgentMockPaymentMode()) {
+    const expiresAt = Number(typedOrder.expires) + ORDER_EXPIRY_GRACE_SECONDS;
+    if (Math.floor(Date.now() / 1000) <= expiresAt) {
+      return { status: "pending", verified: false, expiresAt };
+    }
+    await supabase
+      .from("creative_tv_agent_orders")
+      .update({
+        submission_state: "expired",
+        submission_token: null,
+        submission_lease_until: null,
+        updated_at: new Date().toISOString(),
+      })
+      .eq("id", typedOrder.id)
+      .eq("wallet_address", wallet)
+      .is("tx_log_key", null);
+    return { status: "expired_unpaid", verified: false, expiresAt };
   }
 
   const readLogs = async (client: typeof publicClient) => {
