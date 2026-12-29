@@ -11,8 +11,11 @@ import {
 } from "@/lib/agent/crtvai-config";
 import {
   AgentBillingError,
+  agentBillingInternalOnlyResponse,
   createCrtvaiOrderQuote,
+  getAgentBillingMode,
   getWalletAgentEntitlement,
+  isAgentBillingAllowedForWallet,
   verifyCrtvaiOrderPayment,
 } from "@/lib/agent/crtvai-billing";
 
@@ -54,17 +57,30 @@ export async function POST(req: NextRequest) {
 
   try {
     const action = typeof body.action === "string" ? body.action.trim() : "";
+    const billingMode = getAgentBillingMode();
+    const billingAllowed = isAgentBillingAllowedForWallet(verifiedAddress);
 
     if (action === "status") {
-      const entitlement = await getWalletAgentEntitlement(verifiedAddress);
+      const entitlement = billingAllowed
+        ? await getWalletAgentEntitlement(verifiedAddress)
+        : { remainingFree: 0, availableCredits: 0, isMember: false };
       return withPlatformApiPaymentHeaders(
         NextResponse.json({
           ...entitlement,
+          billingMode,
+          billingAllowed,
           priceUsd: CREATIVE_TV_TURN_PRICE_USD,
           freeStarterTurns: CREATIVE_TV_FREE_STARTER_TURNS,
           tokenSymbol: "CRTVAI",
           tokenAddress: CRTVAI_TOKEN_ADDRESS,
         }),
+        botGuard,
+      );
+    }
+
+    if (!billingAllowed) {
+      return withPlatformApiPaymentHeaders(
+        agentBillingInternalOnlyResponse(),
         botGuard,
       );
     }
@@ -102,6 +118,7 @@ export async function POST(req: NextRequest) {
           NextResponse.json(
             {
               verified: false,
+              permanent: true,
               error:
                 verification.error ??
                 "Transfer did not match the order for your wallet.",

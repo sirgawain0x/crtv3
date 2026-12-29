@@ -32,6 +32,7 @@ import {
 } from "./crtvai-config";
 
 export type AgentRouteName = "creative-guide" | "creative-tv";
+export type AgentBillingMode = "internal" | "mainnet";
 
 export type CrtvaiOrderRow = {
   id: string;
@@ -49,6 +50,7 @@ type ReserveTurnRow = {
   source: "member" | "free" | "credit" | "none";
   remaining_free: number;
   available_credits: number;
+  turn_id: string | null;
   order_id: string | null;
   lease_id: string | null;
 };
@@ -57,6 +59,14 @@ type EntitlementRow = {
   remaining_free: number;
   available_credits: number;
   is_member: boolean;
+};
+
+export type TurnExecutionContext = {
+  turnId: string;
+  deferFinalize: (
+    response: Response,
+    options?: { onStreamOutcome?: (succeeded: boolean) => void },
+  ) => Response;
 };
 
 export class AgentBillingError extends Error {
@@ -88,6 +98,45 @@ function normalizeWallet(walletAddress: string): string {
     throw new AgentBillingError(400, "Malformed wallet address", "INVALID_WALLET");
   }
   return normalized;
+}
+
+/**
+ * Mainnet CRTVAI billing defaults to `"internal"` until explicitly promoted via
+ * `CREATIVE_TV_AGENT_BILLING_MODE=mainnet` after staging/migration gates pass.
+ */
+export function getAgentBillingMode(): AgentBillingMode {
+  const raw = process.env.CREATIVE_TV_AGENT_BILLING_MODE?.trim().toLowerCase();
+  return raw === "mainnet" ? "mainnet" : "internal";
+}
+
+export function isInternalAgentBillingWallet(walletAddress: string): boolean {
+  const normalized = walletAddress.trim().toLowerCase();
+  if (!WALLET_RE.test(normalized)) return false;
+  const raw = process.env.CREATIVE_TV_AGENT_INTERNAL_WALLETS ?? "";
+  const allowlist = raw
+    .split(",")
+    .map((entry) => entry.trim().toLowerCase())
+    .filter((entry) => WALLET_RE.test(entry));
+  return allowlist.includes(normalized);
+}
+
+export function isAgentBillingAllowedForWallet(walletAddress: string): boolean {
+  return (
+    getAgentBillingMode() === "mainnet" ||
+    isInternalAgentBillingWallet(walletAddress)
+  );
+}
+
+export function agentBillingInternalOnlyResponse(): NextResponse {
+  return NextResponse.json(
+    {
+      error:
+        "Creative TV CRTVAI billing is currently in internal testing. Free FAQs and upload help remain available.",
+      code: "CRTVAI_BILLING_INTERNAL_ONLY",
+      billingMode: getAgentBillingMode(),
+    },
+    { status: 503 },
+  );
 }
 
 export function getAgentCrtvaiTreasury(): Address {
@@ -405,15 +454,20 @@ function attachEntitlementHeaders(
   response: Response,
   remainingFree: number,
   availableCredits: number,
+  turnId?: string | null,
 ): Response {
+  const apply = (headers: Headers) => {
+    headers.set("X-AI-Remaining", String(Math.max(0, remainingFree)));
+    headers.set("X-AI-Credits", String(Math.max(0, availableCredits)));
+    if (turnId) headers.set("X-AI-Turn-Id", turnId);
+  };
+
   try {
-    response.headers.set("X-AI-Remaining", String(Math.max(0, remainingFree)));
-    response.headers.set("X-AI-Credits", String(Math.max(0, availableCredits)));
+    apply(response.headers);
     return response;
   } catch {
     const headers = new Headers(response.headers);
-    headers.set("X-AI-Remaining", String(Math.max(0, remainingFree)));
-    headers.set("X-AI-Credits", String(Math.max(0, availableCredits)));
+    apply(headers);
     return new Response(response.body, {
       status: response.status,
       statusText: response.statusText,
@@ -448,18 +502,152 @@ export function crtvaiPaymentRequiredResponse(
   );
 }
 
+function inspectDataStreamLine(
+  line: string,
+  state: { sawTextChunk: boolean; sawErrorFrame: boolean },
+) {
+  if (!line) return;
+  if (line.startsWith("3:")) {
+    state.sawErrorFrame = true;
+    return;
+  }
+  if (line.startsWith("0:")) {
+    try {
+      const parsed = JSON.parse(line.slice(2));
+      if (typeof parsed === "string" && parsed.length > 0) {
+        state.sawTextChunk = true;
+      }
+    } catch {
+      // Ignore malformed/partial text frames — never mark success from bad JSON.
+    }
+  }
+}
+
+/**
+ * Wraps a Vercel AI SDK v4 data-stream HTTP 200 Response so the billing turn is
+ * ONLY finalized AFTER the stream actually terminates cleanly.
+ *
+ * Finalizes `false` when:
+ *  - an AI SDK `3:` error frame appears inside the HTTP 200 stream
+ *  - the stream emits no non-empty `0:` text content before EOF
+ *  - the underlying reader throws mid-stream
+ *  - the consumer cancels/disconnects before EOF
+ */
+export function wrapMonitoredDataStreamResponse(
+  response: Response,
+  finalize: (succeeded: boolean) => Promise<void>,
+): Response {
+  if (!response.ok || !response.body) {
+    void finalize(false);
+    return response;
+  }
+
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder();
+  const state = { sawTextChunk: false, sawErrorFrame: false };
+  let buffer = "";
+  let settled = false;
+
+  const finishOnce = async (succeeded: boolean) => {
+    if (settled) return;
+    settled = true;
+    await finalize(succeeded);
+  };
+
+  const monitored = new ReadableStream<Uint8Array>({
+    async pull(controller) {
+      try {
+        const { done, value } = await reader.read();
+        if (done) {
+          buffer += decoder.decode();
+          if (buffer.length > 0) {
+            inspectDataStreamLine(buffer, state);
+            buffer = "";
+          }
+          await finishOnce(!state.sawErrorFrame && state.sawTextChunk);
+          controller.close();
+          return;
+        }
+
+        buffer += decoder.decode(value, { stream: true });
+        const lines = buffer.split("\n");
+        buffer = lines.pop() ?? "";
+        for (const line of lines) {
+          inspectDataStreamLine(line, state);
+        }
+
+        controller.enqueue(value);
+      } catch (err) {
+        await finishOnce(false);
+        controller.error(err);
+      }
+    },
+    async cancel(reason) {
+      try {
+        await reader.cancel(reason);
+      } catch {
+        // Ignore cancel errors while releasing the billing reservation.
+      }
+      await finishOnce(false);
+    },
+  });
+
+  return new Response(monitored, {
+    status: response.status,
+    statusText: response.statusText,
+    headers: response.headers,
+  });
+}
+
+function createTurnFinalizer(
+  supabase: NonNullable<typeof supabaseService>,
+  wallet: string,
+  turnId: string,
+): (succeeded: boolean) => Promise<void> {
+  let cached: Promise<void> | null = null;
+
+  return (succeeded: boolean) => {
+    if (cached) return cached;
+    cached = (async () => {
+      for (let attempt = 0; attempt < 2; attempt++) {
+        const { error } = await supabase.rpc("finalize_creative_tv_agent_turn", {
+          p_wallet_address: wallet,
+          p_turn_id: turnId,
+          p_succeeded: succeeded,
+        });
+        if (!error) return;
+        serverLogger.error(
+          `[crtvai-billing] finalize RPC failed (attempt ${attempt + 1})`,
+          error,
+        );
+        if (attempt === 0) {
+          await new Promise((resolve) => setTimeout(resolve, 100));
+        }
+      }
+    })();
+    return cached;
+  };
+}
+
 /**
  * Atomically reserves a starter turn or verified CRTVAI credit for the
- * authenticated wallet BEFORE invoking Hermes/Gemini, and rolls back / releases
- * the lease if the upstream response fails (!response.ok or thrown error).
+ * authenticated wallet BEFORE invoking Hermes/Gemini.
+ *
+ * Non-streaming responses finalize immediately in `finally`. Streaming responses
+ * must call `ctx.deferFinalize(response)` so finalization waits for real stream
+ * completion (never charging a failed/errored/cancelled HTTP 200 stream).
  */
 export async function withAgentTurnEntitlement(
   options: { walletAddress: string; route: AgentRouteName },
-  run: () => Promise<Response>,
+  run: (ctx: TurnExecutionContext) => Promise<Response>,
 ): Promise<Response> {
   const wallet = normalizeWallet(options.walletAddress);
-  const supabase = supabaseService;
 
+  if (!isAgentBillingAllowedForWallet(wallet)) {
+    return agentBillingInternalOnlyResponse();
+  }
+
+  const supabase = supabaseService;
   if (!supabase) {
     serverLogger.error("[crtvai-billing] Supabase service client unavailable");
     return NextResponse.json(
@@ -487,16 +675,41 @@ export async function withAgentTurnEntitlement(
     | ReserveTurnRow
     | undefined;
 
-  if (!reservation?.granted) {
+  if (!reservation?.granted || !reservation.turn_id) {
     return crtvaiPaymentRequiredResponse(
       reservation?.remaining_free ?? 0,
       reservation?.available_credits ?? 0,
     );
   }
 
+  const turnId = reservation.turn_id;
+  const finalizeOnce = createTurnFinalizer(supabase, wallet, turnId);
+  let deferred = false;
   let succeeded = false;
+
+  const ctx: TurnExecutionContext = {
+    turnId,
+    deferFinalize: (response, deferOptions) => {
+      deferred = true;
+      const wrapped = wrapMonitoredDataStreamResponse(response, async (ok) => {
+        await finalizeOnce(ok);
+        deferOptions?.onStreamOutcome?.(ok);
+      });
+      return attachEntitlementHeaders(
+        wrapped,
+        reservation.remaining_free,
+        reservation.available_credits,
+        turnId,
+      );
+    },
+  };
+
   try {
-    const response = await run();
+    const response = await run(ctx);
+    if (deferred) {
+      return response;
+    }
+
     succeeded = response.ok;
     const adjustedCredits =
       reservation.source === "credit" && !succeeded
@@ -507,20 +720,15 @@ export async function withAgentTurnEntitlement(
         ? reservation.remaining_free + 1
         : reservation.remaining_free;
 
-    return attachEntitlementHeaders(response, adjustedFree, adjustedCredits);
-  } finally {
-    const { error: finalizeError } = await supabase.rpc(
-      "finalize_creative_tv_agent_turn",
-      {
-        p_wallet_address: wallet,
-        p_source: reservation.source,
-        p_order_id: reservation.order_id,
-        p_lease_id: reservation.lease_id,
-        p_succeeded: succeeded,
-      },
+    return attachEntitlementHeaders(
+      response,
+      adjustedFree,
+      adjustedCredits,
+      turnId,
     );
-    if (finalizeError) {
-      serverLogger.error("[crtvai-billing] finalize RPC failed", finalizeError);
+  } finally {
+    if (!deferred) {
+      await finalizeOnce(succeeded);
     }
   }
 }

@@ -27,9 +27,13 @@ vi.mock('@/lib/auth/require-wallet', () => ({
   requireWalletAuth: (...args: unknown[]) => mockRequireWalletAuth(...args),
 }));
 
-vi.mock('@/lib/agent/crtvai-billing', () => ({
-  withAgentTurnEntitlement: (...args: unknown[]) => mockWithEntitlement(...args),
-}));
+vi.mock('@/lib/agent/crtvai-billing', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/lib/agent/crtvai-billing')>();
+  return {
+    ...actual,
+    withAgentTurnEntitlement: (...args: unknown[]) => mockWithEntitlement(...args),
+  };
+});
 
 vi.mock('@/lib/agent/hermes-creative-tv', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@/lib/agent/hermes-creative-tv')>();
@@ -54,6 +58,7 @@ vi.mock('@/lib/utils/logger', () => ({
 }));
 
 import { POST } from './route';
+import { wrapMonitoredDataStreamResponse } from '@/lib/agent/crtvai-billing';
 
 function creativeGuideRequest(body: Record<string, unknown>) {
   return new NextRequest('http://localhost/api/agent/creative-guide', {
@@ -69,14 +74,29 @@ function creativeGuideRequest(body: Record<string, unknown>) {
 }
 
 describe('creative-guide POST', () => {
+  const finalizeSpy = vi.fn(async (_succeeded: boolean) => {});
+
   beforeEach(() => {
     vi.clearAllMocks();
     vi.stubEnv('GOOGLE_GENERATIVE_AI_API_KEY', 'test-key');
     vi.stubEnv('HERMES_GATEWAY_API_KEY', 'hermes-test-key');
     mockRequireWalletAuth.mockResolvedValue({ address: OWNER });
     mockWithEntitlement.mockImplementation(
-      async (_opts: unknown, run: () => Promise<Response>) => {
-        const res = await run();
+      async (
+        _opts: unknown,
+        run: (ctx: { turnId: string; deferFinalize: (res: Response) => Response }) => Promise<Response>,
+      ) => {
+        let deferred = false;
+        const res = await run({
+          turnId: 'turn-1',
+          deferFinalize: (streamRes) => {
+            deferred = true;
+            return wrapMonitoredDataStreamResponse(streamRes, finalizeSpy);
+          },
+        });
+        if (!deferred) {
+          await finalizeSpy(res.ok);
+        }
         res.headers.set('X-AI-Remaining', '2');
         res.headers.set('X-AI-Credits', '0');
         return res;
@@ -88,7 +108,7 @@ describe('creative-guide POST', () => {
     });
     mockStreamText.mockReturnValue({
       toDataStreamResponse: () =>
-        new Response('stream-data', {
+        new Response('0:"stream-data"\n', {
           headers: { 'content-type': 'text/plain; charset=utf-8' },
         }),
     });
@@ -144,6 +164,33 @@ describe('creative-guide POST', () => {
     );
     const body = await res.text();
     expect(body).toContain('Full Hermes Creative TV answer');
+    expect(finalizeSpy).toHaveBeenCalledWith(true);
+  });
+
+  it('defers Gemini streaming fallback finalization and does NOT charge failed streams', async () => {
+    vi.stubEnv('HERMES_GATEWAY_API_KEY', '');
+    mockStreamText.mockReturnValueOnce({
+      toDataStreamResponse: () =>
+        new Response('0:"Partial"\n3:"Upstream stream failure"\n', {
+          status: 200,
+          headers: { 'content-type': 'text/plain; charset=utf-8' },
+        }),
+    });
+
+    const res = await POST(
+      creativeGuideRequest({
+        messages: [{ role: 'user', content: 'Explain creator prediction markets' }],
+      }),
+    );
+
+    expect(res.status).toBe(200);
+    // Not charged yet before stream finishes.
+    expect(finalizeSpy).not.toHaveBeenCalled();
+
+    const streamed = await res.text();
+    expect(streamed).toContain('Partial');
+    expect(finalizeSpy).toHaveBeenCalledTimes(1);
+    expect(finalizeSpy).toHaveBeenCalledWith(false);
   });
 
   it('returns 402 CRTVAI_PAYMENT_REQUIRED without invoking Hermes or Gemini when entitlement is exhausted', async () => {

@@ -15,6 +15,7 @@ type ReserveRow = {
   source: string;
   remaining_free: number;
   available_credits: number;
+  turn_id: string | null;
   order_id: string | null;
   lease_id: string | null;
 };
@@ -43,13 +44,15 @@ afterAll(() => db.close());
 
 beforeEach(async () => {
   await db.exec(`
-    truncate table public.creative_tv_agent_orders;
+    truncate table public.creative_tv_agent_turns;
+    truncate table public.creative_tv_agent_orders cascade;
     truncate table public.creative_tv_agent_usage;
   `);
 });
 
 describe("creative_tv_agent_billing migration", () => {
-  it("grants exactly 3 free starter turns and rejects the 4th", async () => {
+  it("grants exactly 3 free starter turns with unique turn_ids and rejects the 4th", async () => {
+    const turnIds = new Set<string>();
     for (let expectedRemaining = 2; expectedRemaining >= 0; expectedRemaining--) {
       const { rows } = await db.query<ReserveRow>(
         "select * from public.reserve_creative_tv_agent_turn($1, 'creative-guide', 3, 120)",
@@ -63,7 +66,10 @@ describe("creative_tv_agent_billing migration", () => {
         order_id: null,
         lease_id: null,
       });
+      expect(rows[0].turn_id).toBeTruthy();
+      turnIds.add(rows[0].turn_id!);
     }
+    expect(turnIds.size).toBe(3);
 
     const fourth = await db.query<ReserveRow>(
       "select * from public.reserve_creative_tv_agent_turn($1, 'creative-tv', 3, 120)",
@@ -74,25 +80,52 @@ describe("creative_tv_agent_billing migration", () => {
       source: "none",
       remaining_free: 0,
       available_credits: 0,
+      turn_id: null,
     });
   });
 
-  it("restores a free starter turn when finalized as failed", async () => {
-    await db.query("select * from public.reserve_creative_tv_agent_turn($1, 'creative-guide', 3, 120)", [WALLET_A]);
-    await db.query("select public.finalize_creative_tv_agent_turn($1, 'free', null, null, false)", [WALLET_A]);
+  it("finalizes free turn refunds idempotently so duplicate finalize calls cannot grant extra turns", async () => {
+    const first = await db.query<ReserveRow>(
+      "select * from public.reserve_creative_tv_agent_turn($1, 'creative-guide', 3, 120)",
+      [WALLET_A],
+    );
+    await db.query(
+      "select * from public.reserve_creative_tv_agent_turn($1, 'creative-guide', 3, 120)",
+      [WALLET_A],
+    );
+
+    const r1 = await db.query<{ finalize_creative_tv_agent_turn: boolean }>(
+      "select public.finalize_creative_tv_agent_turn($1, $2, false)",
+      [WALLET_A, first.rows[0].turn_id],
+    );
+    expect(r1.rows[0].finalize_creative_tv_agent_turn).toBe(true);
+
+    // Repeating failure finalize is a safe no-op (still 2 remaining, never 3).
+    const r2 = await db.query<{ finalize_creative_tv_agent_turn: boolean }>(
+      "select public.finalize_creative_tv_agent_turn($1, $2, false)",
+      [WALLET_A, first.rows[0].turn_id],
+    );
+    expect(r2.rows[0].finalize_creative_tv_agent_turn).toBe(true);
+
+    // Calling opposite outcome after finalized returns false without mutating usage.
+    const r3 = await db.query<{ finalize_creative_tv_agent_turn: boolean }>(
+      "select public.finalize_creative_tv_agent_turn($1, $2, true)",
+      [WALLET_A, first.rows[0].turn_id],
+    );
+    expect(r3.rows[0].finalize_creative_tv_agent_turn).toBe(false);
 
     const ent = await db.query<EntitlementRow>(
       "select * from public.get_creative_tv_agent_entitlement($1, 3)",
       [WALLET_A],
     );
     expect(ent.rows[0]).toEqual({
-      remaining_free: 3,
+      remaining_free: 2,
       available_credits: 0,
       is_member: false,
     });
   });
 
-  it("leases verified CRTVAI credit once, prevents double-spend, releases on failure, and consumes on success", async () => {
+  it("leases verified CRTVAI credit once, prevents cross-wallet finalize, releases on failure, and consumes idempotently on success", async () => {
     await db.query(
       "insert into public.creative_tv_agent_usage (wallet_address, used, member) values ($1, 3, false)",
       [WALLET_A],
@@ -111,7 +144,7 @@ describe("creative_tv_agent_billing migration", () => {
     expect(first.rows[0].granted).toBe(true);
     expect(first.rows[0].source).toBe("credit");
     expect(first.rows[0].order_id).toBe(ORDER_1);
-    expect(first.rows[0].lease_id).toBeTruthy();
+    expect(first.rows[0].turn_id).toBeTruthy();
 
     // Concurrent reservation cannot double-spend the leased credit.
     const second = await db.query<ReserveRow>(
@@ -121,17 +154,17 @@ describe("creative_tv_agent_billing migration", () => {
     expect(second.rows[0].granted).toBe(false);
     expect(second.rows[0].source).toBe("none");
 
-    // Failed wallet B finalize attempt cannot touch wallet A's lease.
+    // Spoofed wallet B finalize cannot touch wallet A's turn.
     const spoofedFinalize = await db.query<{ finalize_creative_tv_agent_turn: boolean }>(
-      "select public.finalize_creative_tv_agent_turn($1, 'credit', $2, $3, true)",
-      [WALLET_B, ORDER_1, first.rows[0].lease_id],
+      "select public.finalize_creative_tv_agent_turn($1, $2, true)",
+      [WALLET_B, first.rows[0].turn_id],
     );
     expect(spoofedFinalize.rows[0].finalize_creative_tv_agent_turn).toBe(false);
 
-    // Release on upstream failure.
+    // Release on upstream/stream failure.
     await db.query(
-      "select public.finalize_creative_tv_agent_turn($1, 'credit', $2, $3, false)",
-      [WALLET_A, ORDER_1, first.rows[0].lease_id],
+      "select public.finalize_creative_tv_agent_turn($1, $2, false)",
+      [WALLET_A, first.rows[0].turn_id],
     );
 
     // Re-reserve and succeed -> marks spent.
@@ -143,15 +176,104 @@ describe("creative_tv_agent_billing migration", () => {
     expect(retry.rows[0].order_id).toBe(ORDER_1);
 
     await db.query(
-      "select public.finalize_creative_tv_agent_turn($1, 'credit', $2, $3, true)",
-      [WALLET_A, ORDER_1, retry.rows[0].lease_id],
+      "select public.finalize_creative_tv_agent_turn($1, $2, true)",
+      [WALLET_A, retry.rows[0].turn_id],
     );
+
+    // Duplicate failure finalize after settled success cannot un-spend the order.
+    const unspendAttempt = await db.query<{ finalize_creative_tv_agent_turn: boolean }>(
+      "select public.finalize_creative_tv_agent_turn($1, $2, false)",
+      [WALLET_A, retry.rows[0].turn_id],
+    );
+    expect(unspendAttempt.rows[0].finalize_creative_tv_agent_turn).toBe(false);
 
     const afterSpent = await db.query<ReserveRow>(
       "select * from public.reserve_creative_tv_agent_turn($1, 'creative-tv', 3, 120)",
       [WALLET_A],
     );
     expect(afterSpent.rows[0].granted).toBe(false);
+  });
+
+  it("reconciles expired reserved turns and releases stuck free slots and credit leases", async () => {
+    // 1) Reserve all 3 free turns, then expire 1 of them.
+    const r1 = await db.query<ReserveRow>(
+      "select * from public.reserve_creative_tv_agent_turn($1, 'creative-guide', 3, 120)",
+      [WALLET_A],
+    );
+    await db.query(
+      "select * from public.reserve_creative_tv_agent_turn($1, 'creative-guide', 3, 120)",
+      [WALLET_A],
+    );
+    await db.query(
+      "select * from public.reserve_creative_tv_agent_turn($1, 'creative-guide', 3, 120)",
+      [WALLET_A],
+    );
+
+    await db.query(
+      "update public.creative_tv_agent_turns set reserved_until = NOW() - interval '5 minutes' where turn_id = $1",
+      [r1.rows[0].turn_id],
+    );
+
+    // Entitlement check reconciles expired free turn automatically.
+    const ent = await db.query<EntitlementRow>(
+      "select * from public.get_creative_tv_agent_entitlement($1, 3)",
+      [WALLET_A],
+    );
+    expect(ent.rows[0].remaining_free).toBe(1);
+
+    // Late finalize against the expired turn does NOT double-refund.
+    const lateFinalize = await db.query<{ finalize_creative_tv_agent_turn: boolean }>(
+      "select public.finalize_creative_tv_agent_turn($1, $2, false)",
+      [WALLET_A, r1.rows[0].turn_id],
+    );
+    expect(lateFinalize.rows[0].finalize_creative_tv_agent_turn).toBe(false);
+
+    const entAfterLate = await db.query<EntitlementRow>(
+      "select * from public.get_creative_tv_agent_entitlement($1, 3)",
+      [WALLET_A],
+    );
+    expect(entAfterLate.rows[0].remaining_free).toBe(1);
+
+    // 2) Now exhaust free turns and test expired credit lease reconciliation.
+    await db.query(
+      "select * from public.reserve_creative_tv_agent_turn($1, 'creative-guide', 3, 120)",
+      [WALLET_A],
+    );
+    await db.query(
+      `insert into public.creative_tv_agent_orders
+        (id, wallet_address, treasury, amount, start_block, expires, tx_log_key)
+       values ($1, $2, $3, '1000000000000000000', 100, 9999999999, $4)`,
+      [ORDER_1, WALLET_A, TREASURY, TX_LOG_1],
+    );
+
+    const creditTurn = await db.query<ReserveRow>(
+      "select * from public.reserve_creative_tv_agent_turn($1, 'creative-tv', 3, 120)",
+      [WALLET_A],
+    );
+    expect(creditTurn.rows[0].granted).toBe(true);
+    expect(creditTurn.rows[0].source).toBe("credit");
+
+    await db.query(
+      "update public.creative_tv_agent_turns set reserved_until = NOW() - interval '5 minutes' where turn_id = $1",
+      [creditTurn.rows[0].turn_id],
+    );
+    await db.query(
+      "update public.creative_tv_agent_orders set reserved_until = NOW() - interval '5 minutes' where id = $1",
+      [ORDER_1],
+    );
+
+    const reclaimed = await db.query<{ reconcile_expired_creative_tv_agent_turns: number }>(
+      "select public.reconcile_expired_creative_tv_agent_turns($1)",
+      [WALLET_A],
+    );
+    expect(reclaimed.rows[0].reconcile_expired_creative_tv_agent_turns).toBe(1);
+
+    const reReserved = await db.query<ReserveRow>(
+      "select * from public.reserve_creative_tv_agent_turn($1, 'creative-tv', 3, 120)",
+      [WALLET_A],
+    );
+    expect(reReserved.rows[0].granted).toBe(true);
+    expect(reReserved.rows[0].order_id).toBe(ORDER_1);
   });
 
   it("rejects duplicate tx_log_key across orders and wallets", async () => {
@@ -178,6 +300,10 @@ describe("creative_tv_agent_billing migration", () => {
       try {
         await expect(db.query("select * from public.creative_tv_agent_usage")).rejects.toThrow(/permission denied/i);
         await expect(db.query("select * from public.creative_tv_agent_orders")).rejects.toThrow(/permission denied/i);
+        await expect(db.query("select * from public.creative_tv_agent_turns")).rejects.toThrow(/permission denied/i);
+        await expect(
+          db.query("select public.reconcile_expired_creative_tv_agent_turns($1)", [WALLET_A]),
+        ).rejects.toThrow(/permission denied/i);
         await expect(
           db.query("select * from public.get_creative_tv_agent_entitlement($1, 3)", [WALLET_A]),
         ).rejects.toThrow(/permission denied/i);
@@ -185,7 +311,7 @@ describe("creative_tv_agent_billing migration", () => {
           db.query("select * from public.reserve_creative_tv_agent_turn($1, 'creative-tv', 3, 120)", [WALLET_A]),
         ).rejects.toThrow(/permission denied/i);
         await expect(
-          db.query("select public.finalize_creative_tv_agent_turn($1, 'free', null, null, false)", [WALLET_A]),
+          db.query("select public.finalize_creative_tv_agent_turn($1, $2, false)", [WALLET_A, ORDER_1]),
         ).rejects.toThrow(/permission denied/i);
       } finally {
         await db.exec("reset role");

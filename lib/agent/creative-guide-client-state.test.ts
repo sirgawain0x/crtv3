@@ -1,0 +1,233 @@
+import { describe, expect, it, vi } from "vitest";
+import {
+  WalletRequestGuard,
+  executeCrtvaiCheckoutStep,
+  loadPendingCheckout,
+  loadWalletMessages,
+  memoryKeyForWallet,
+  pendingCheckoutKeyForWallet,
+  saveWalletMessages,
+  type StorageLike,
+} from "./creative-guide-client-state";
+import type { CrtvaiQuote } from "./crtvai-config";
+
+const WALLET_A = "0x1111111111111111111111111111111111111111";
+const WALLET_B = "0x2222222222222222222222222222222222222222";
+const TREASURY = "0x9999999999999999999999999999999999999999";
+const ORDER_ID = "11111111-1111-4111-8111-111111111111";
+const UO_HASH = ("0x" + "c".repeat(64)) as `0x${string}`;
+const TX_HASH = ("0x" + "d".repeat(64)) as `0x${string}`;
+
+function createMemoryStorage(): StorageLike {
+  const map = new Map<string, string>();
+  return {
+    getItem: (key) => map.get(key) ?? null,
+    setItem: (key, value) => {
+      map.set(key, value);
+    },
+    removeItem: (key) => {
+      map.delete(key);
+    },
+  };
+}
+
+function sampleQuote(payer: string = WALLET_A): CrtvaiQuote {
+  return {
+    id: ORDER_ID,
+    payer: payer as `0x${string}`,
+    treasury: TREASURY as `0x${string}`,
+    amount: "500000000000000000",
+    balance: "1000000000000000000",
+    usdcBalance: "5000000",
+    mintEstimate: "10000000000000000000",
+    expires: 2000,
+    priceUsd: "0.05",
+    tokenAddress: "0xecb695544a3d2a64d579b3828f3f60f6932f4846",
+    tokenSymbol: "CRTVAI",
+  };
+}
+
+describe("creative-guide client state isolation & checkout recovery", () => {
+  it("never saves Wallet A messages under Wallet B key during account switch effect ordering", () => {
+    const storage = createMemoryStorage();
+    const walletAState = {
+      wallet: WALLET_A,
+      items: [{ role: "user" as const, content: "Wallet A private strategy" }],
+    };
+
+    expect(saveWalletMessages(storage, WALLET_A, walletAState)).toBe(true);
+    expect(storage.getItem(memoryKeyForWallet(WALLET_A))).toContain("private strategy");
+
+    // Simulate React switching active wallet to B before stale state flushes.
+    const leaked = saveWalletMessages(storage, WALLET_B, walletAState);
+    expect(leaked).toBe(false);
+    expect(storage.getItem(memoryKeyForWallet(WALLET_B))).toBeNull();
+    expect(loadWalletMessages(storage, WALLET_B)).toEqual({
+      wallet: WALLET_B,
+      items: [],
+    });
+  });
+
+  it("aborts and invalidates in-flight requests immediately when switching wallets", () => {
+    const guard = new WalletRequestGuard();
+    guard.switchWallet(WALLET_A);
+
+    const chatReqA = guard.beginChatRequest();
+    const checkoutReqA = guard.beginCheckoutRequest();
+    expect(chatReqA.isCurrent()).toBe(true);
+    expect(checkoutReqA.isCurrent()).toBe(true);
+
+    guard.switchWallet(WALLET_B);
+    expect(chatReqA.signal.aborted).toBe(true);
+    expect(chatReqA.isCurrent()).toBe(false);
+    expect(checkoutReqA.signal.aborted).toBe(true);
+    expect(checkoutReqA.isCurrent()).toBe(false);
+
+    const chatReqB = guard.beginChatRequest();
+    expect(chatReqB.wallet).toBe(WALLET_B);
+    expect(chatReqB.isCurrent()).toBe(true);
+  });
+
+  it("persists uoHash and txHash before verification timeout, blocks duplicate Pay, and recovers same receipt on resume", async () => {
+    const storage = createMemoryStorage();
+    const sendUserOperation = vi.fn(async () => ({ hash: UO_HASH }));
+    const waitForUserOperationTransaction = vi.fn(async () => TX_HASH);
+    const postCheckout = vi
+      .fn()
+      .mockRejectedValueOnce(new Error("timeout"));
+
+    const firstAttempt = await executeCrtvaiCheckoutStep({
+      wallet: WALLET_A,
+      action: "pay",
+      quote: sampleQuote(WALLET_A),
+      pending: null,
+      storage,
+      isCurrent: () => true,
+      nowMs: 1_000_000,
+      sendUserOperation,
+      waitForUserOperationTransaction,
+      postCheckout,
+    });
+
+    expect(firstAttempt.kind).toBe("verification_pending");
+    expect(sendUserOperation).toHaveBeenCalledTimes(1);
+
+    // Receipt survives reload and is strictly isolated to Wallet A.
+    const persistedA = loadPendingCheckout(storage, WALLET_A);
+    expect(persistedA).toMatchObject({
+      wallet: WALLET_A,
+      orderId: ORDER_ID,
+      uoHash: UO_HASH,
+      transactionHash: TX_HASH,
+      topUp: false,
+    });
+    expect(loadPendingCheckout(storage, WALLET_B)).toBeNull();
+
+    // Attempting to pay again while pending is blocked without sending another UO.
+    const blockedPay = await executeCrtvaiCheckoutStep({
+      wallet: WALLET_A,
+      action: "pay",
+      quote: sampleQuote(WALLET_A),
+      pending: persistedA,
+      storage,
+      isCurrent: () => true,
+      nowMs: 1_000_000,
+      sendUserOperation,
+      waitForUserOperationTransaction,
+      postCheckout,
+    });
+    expect(blockedPay.kind).toBe("blocked_pending");
+    expect(sendUserOperation).toHaveBeenCalledTimes(1);
+
+    // Resume recovers and verifies the exact persisted orderId + txHash with 0 new payments.
+    postCheckout.mockResolvedValueOnce({
+      ok: true,
+      status: 200,
+      data: {
+        verified: true,
+        entitlement: { remainingFree: 0, availableCredits: 1, isMember: false },
+      },
+    });
+    const resumed = await executeCrtvaiCheckoutStep({
+      wallet: WALLET_A,
+      action: "resume",
+      quote: null,
+      pending: persistedA,
+      storage,
+      isCurrent: () => true,
+      nowMs: 1_005_000,
+      sendUserOperation,
+      waitForUserOperationTransaction,
+      postCheckout,
+    });
+
+    expect(resumed.kind).toBe("verified");
+    expect(sendUserOperation).toHaveBeenCalledTimes(1);
+    expect(waitForUserOperationTransaction).toHaveBeenCalledTimes(1);
+    expect(postCheckout).toHaveBeenLastCalledWith({
+      action: "verify",
+      orderId: ORDER_ID,
+      transactionHash: TX_HASH,
+    });
+    expect(storage.getItem(pendingCheckoutKeyForWallet(WALLET_A))).toBeNull();
+  });
+
+  it("recovers transactionHash from persisted uoHash after a confirmation timeout without re-sending", async () => {
+    const storage = createMemoryStorage();
+    const sendUserOperation = vi.fn(async () => ({ hash: UO_HASH }));
+    const waitForUserOperationTransaction = vi
+      .fn()
+      .mockRejectedValueOnce(new Error("bundler timeout"))
+      .mockResolvedValueOnce(TX_HASH);
+    const postCheckout = vi.fn(async () => ({
+      ok: true,
+      status: 200,
+      data: {
+        verified: true,
+        entitlement: { remainingFree: 0, availableCredits: 1, isMember: false },
+      },
+    }));
+
+    const first = await executeCrtvaiCheckoutStep({
+      wallet: WALLET_A,
+      action: "pay",
+      quote: sampleQuote(WALLET_A),
+      pending: null,
+      storage,
+      isCurrent: () => true,
+      nowMs: 1_000_000,
+      sendUserOperation,
+      waitForUserOperationTransaction,
+      postCheckout,
+    });
+
+    expect(first.kind).toBe("verification_pending");
+    const persisted = loadPendingCheckout(storage, WALLET_A);
+    expect(persisted?.uoHash).toBe(UO_HASH);
+    expect(persisted?.transactionHash).toBeUndefined();
+
+    const resumed = await executeCrtvaiCheckoutStep({
+      wallet: WALLET_A,
+      action: "resume",
+      quote: null,
+      pending: persisted,
+      storage,
+      isCurrent: () => true,
+      nowMs: 1_005_000,
+      sendUserOperation,
+      waitForUserOperationTransaction,
+      postCheckout,
+    });
+
+    expect(resumed.kind).toBe("verified");
+    expect(sendUserOperation).toHaveBeenCalledTimes(1);
+    expect(waitForUserOperationTransaction).toHaveBeenNthCalledWith(2, {
+      hash: UO_HASH,
+    });
+    expect(postCheckout).toHaveBeenCalledWith({
+      action: "verify",
+      orderId: ORDER_ID,
+      transactionHash: TX_HASH,
+    });
+  });
+});

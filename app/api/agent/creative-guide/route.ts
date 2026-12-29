@@ -28,6 +28,8 @@ import { routeCreativeGuideMessage } from '@/lib/decision-models/creative-guide-
  *  - Escalated turns run on the full Hermes `creative-tv` profile (no narrow
  *    onboarding prompt override) and consume 1 free starter turn (3 per wallet)
  *    or 1 verified $0.05-equivalent CRTVAI credit.
+ *  - Gemini streaming fallback defers billing finalization via `ctx.deferFinalize`
+ *    so turns are ONLY charged after the stream finishes cleanly with content.
  *  - External/device x402 USDC routes are completely separate and untouched.
  */
 
@@ -142,7 +144,7 @@ export async function POST(req: NextRequest) {
   // Paid / starter-allowance path: reserve entitlement bound to verifiedAddress.
   const response = await withAgentTurnEntitlement(
     { walletAddress: verifiedAddress, route: 'creative-guide' },
-    async () => {
+    async (ctx) => {
       if (isHermesCreativeTvConfigured()) {
         try {
           // Pass sanitized user/assistant messages directly with NO narrow
@@ -203,7 +205,13 @@ export async function POST(req: NextRequest) {
           },
         });
 
-        return result.toDataStreamResponse();
+        const streamResponse = result.toDataStreamResponse({
+          getErrorMessage: (err) =>
+            err instanceof Error ? err.message : 'Creative Guide stream error',
+        });
+
+        // Defer billing finalization until the stream completes cleanly.
+        return ctx.deferFinalize(streamResponse);
       } catch (error) {
         serverLogger.error('[CreativeGuide] streamText error:', error);
         const message =

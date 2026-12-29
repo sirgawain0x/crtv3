@@ -7,24 +7,29 @@ import { processDataStream } from 'ai';
 import { Trash2 } from 'lucide-react';
 import { formatUnits } from 'viem';
 import { useWalletAuth } from '@/lib/auth/useWalletAuth';
-import { useSendUserOperation, useSmartAccountClient } from '@/lib/wallet/react';
+import { useSmartAccountClient } from '@/lib/wallet/react';
 import {
   CREATIVE_TV_AGENT_CHECKOUT_ENDPOINT,
   CREATIVE_TV_FREE_STARTER_TURNS,
   CREATIVE_TV_TURN_PRICE_USD,
   CRTVAI_TOPUP_USDC_UNITS,
-  buildCrtvaiCheckoutCalls,
   type CrtvaiQuote,
 } from '@/lib/agent/crtvai-config';
+import {
+  WalletRequestGuard,
+  clearPendingCheckout,
+  clearWalletMessages,
+  executeCrtvaiCheckoutStep,
+  loadPendingCheckout,
+  loadWalletMessages,
+  normalizeWalletKey,
+  saveWalletMessages,
+  type ChatMsg,
+  type PendingCrtvaiCheckout,
+  type StorageLike,
+  type WalletScopedMessages,
+} from '@/lib/agent/creative-guide-client-state';
 import { logger } from '@/lib/utils/logger';
-
-interface ChatMsg {
-  role: 'user' | 'assistant';
-  content: string;
-}
-
-const MEMORY_KEY_PREFIX = 'creative-guide:memory:';
-const MAX_MEMORY = 12;
 
 /** Matches BOTID_DENIED_CODE from lib/middleware/botIdGuard (keep client-safe). */
 const BOTID_DENIED = 'BOTID_DENIED';
@@ -32,8 +37,13 @@ const BOTID_DENIED = 'BOTID_DENIED';
 const SESSION_VERIFY_ERROR =
   "Couldn't verify this session. Refresh and try again.";
 
-function memoryKeyForWallet(address: string): string {
-  return `${MEMORY_KEY_PREFIX}${address.toLowerCase()}`;
+function getBrowserStorage(): StorageLike | null {
+  if (typeof window === 'undefined') return null;
+  try {
+    return window.localStorage;
+  } catch {
+    return null;
+  }
 }
 
 function formatGuideError(data: { error?: string; code?: string } | null | undefined) {
@@ -49,12 +59,25 @@ function formatTokenShort(wei: string, decimals = 18): string {
   return num >= 10 ? num.toFixed(2) : num >= 1 ? num.toFixed(3) : num.toFixed(4);
 }
 
+function shortenHash(hash: string): string {
+  if (hash.length <= 16) return hash;
+  return `${hash.slice(0, 8)}…${hash.slice(-6)}`;
+}
+
+function isAbortError(err: unknown): boolean {
+  return err instanceof Error && err.name === 'AbortError';
+}
+
 /**
  * CreativeGuideChat — unified Creative TV assistant widget.
  * - FAQs and upload walkthrough are free (wallet auth only).
  * - Full Hermes `creative-tv` turns include 3 free starter turns per verified
  *   wallet, then $0.05 worth of CRTVAI via explicit user-controlled checkout.
- * - Browser chat history is strictly scoped per verified wallet address.
+ * - All state, storage writes, and async responses are strictly bound to the
+ *   originating verified wallet and aborted/discarded on account switch.
+ * - Pending checkout operation/transaction hashes are persisted before
+ *   confirmation/verification so timeouts recover the same receipt instead of
+ *   ever prompting a duplicate payment.
  */
 export function CreativeGuideChat({
   onRevealDropzone,
@@ -64,173 +87,200 @@ export function CreativeGuideChat({
   const router = useRouter();
   const { address, getAuthHeaders, getCachedAuthHeaders, isReady } = useWalletAuth();
   const { client: accountKitClient } = useSmartAccountClient({});
-  const { sendUserOperationAsync, isSendingUserOperation } = useSendUserOperation({
-    client: accountKitClient || undefined,
-    waitForTxn: true,
-  });
+  const walletKey = normalizeWalletKey(address);
+
+  const guardRef = useRef<WalletRequestGuard>(new WalletRequestGuard());
+  const checkoutLockRef = useRef(false);
+  const scrollRef = useRef<HTMLDivElement>(null);
 
   const [open, setOpen] = useState(false);
   const [input, setInput] = useState('');
   const [busy, setBusy] = useState(false);
-  const [messages, setMessages] = useState<ChatMsg[]>([]);
+  const [scopedMessages, setScopedMessages] = useState<WalletScopedMessages>({
+    wallet: null,
+    items: [],
+  });
   const [steps, setSteps] = useState<string[] | null>(null);
   const [remainingFree, setRemainingFree] = useState<number | null>(null);
   const [availableCredits, setAvailableCredits] = useState<number | null>(null);
   const [needsCheckout, setNeedsCheckout] = useState(false);
   const [pendingMessages, setPendingMessages] = useState<ChatMsg[] | null>(null);
+  const [pendingCheckout, setPendingCheckout] =
+    useState<PendingCrtvaiCheckout | null>(null);
   const [quote, setQuote] = useState<CrtvaiQuote | null>(null);
   const [checkoutBusy, setCheckoutBusy] = useState(false);
   const [checkoutMessage, setCheckoutMessage] = useState('');
-  const scrollRef = useRef<HTMLDivElement>(null);
-  const hydratedForWallet = useRef<string | null>(null);
 
-  // Scope chat memory strictly to the currently connected wallet and clear
-  // in-memory state immediately on account switch or disconnect.
+  // Always show only messages explicitly belonging to the active wallet.
+  const messages = scopedMessages.wallet === walletKey ? scopedMessages.items : [];
+
+  const updateMessagesForWallet = useCallback(
+    (targetWallet: string, updater: (prev: ChatMsg[]) => ChatMsg[]) => {
+      setScopedMessages((prev) => {
+        const base = prev.wallet === targetWallet ? prev.items : [];
+        return { wallet: targetWallet, items: updater(base) };
+      });
+    },
+    [],
+  );
+
+  // Switch wallet epoch, abort all in-flight requests, and hydrate strictly
+  // wallet-scoped messages + any pending checkout receipt.
   useEffect(() => {
-    const walletKey = address ? address.toLowerCase() : null;
-    hydratedForWallet.current = walletKey;
+    guardRef.current.switchWallet(walletKey);
+    const storage = getBrowserStorage();
+
     setSteps(null);
-    setNeedsCheckout(false);
+    setBusy(false);
+    setCheckoutBusy(false);
+    checkoutLockRef.current = false;
     setPendingMessages(null);
     setQuote(null);
-    setCheckoutMessage('');
     setRemainingFree(null);
     setAvailableCredits(null);
 
-    if (!walletKey) {
-      setMessages([]);
-      return;
-    }
+    const nextMessages = loadWalletMessages(storage, walletKey);
+    setScopedMessages(nextMessages);
 
-    try {
-      const raw = localStorage.getItem(memoryKeyForWallet(walletKey));
-      if (!raw) {
-        setMessages([]);
-        return;
-      }
-      const parsed = JSON.parse(raw);
-      if (Array.isArray(parsed)) {
-        const clean = parsed
-          .filter(
-            (m): m is ChatMsg =>
-              Boolean(m) &&
-              (m.role === 'user' || m.role === 'assistant') &&
-              typeof m.content === 'string',
-          )
-          .slice(-MAX_MEMORY);
-        setMessages(clean);
-      } else {
-        setMessages([]);
-      }
-    } catch {
-      setMessages([]);
-    }
-  }, [address]);
-
-  useEffect(() => {
-    const walletKey = address ? address.toLowerCase() : null;
-    if (!walletKey || hydratedForWallet.current !== walletKey) return;
-    if (messages.length === 0) return;
-    try {
-      localStorage.setItem(
-        memoryKeyForWallet(walletKey),
-        JSON.stringify(messages.slice(-MAX_MEMORY)),
+    const recoveredPending = loadPendingCheckout(storage, walletKey);
+    setPendingCheckout(recoveredPending);
+    if (recoveredPending) {
+      setNeedsCheckout(true);
+      setCheckoutMessage(
+        recoveredPending.permanentError
+          ? recoveredPending.permanentError
+          : 'You have a pending CRTVAI payment. Resume verification without paying again.',
       );
-    } catch {
-      /* ignore */
+    } else {
+      setNeedsCheckout(false);
+      setCheckoutMessage('');
     }
-  }, [address, messages]);
+  }, [walletKey]);
+
+  // Persist ONLY when `scopedMessages.wallet` strictly matches `walletKey`.
+  useEffect(() => {
+    saveWalletMessages(getBrowserStorage(), walletKey, scopedMessages);
+  }, [walletKey, scopedMessages]);
+
+  // Cleanup on unmount: abort any in-flight requests.
+  useEffect(() => {
+    const guard = guardRef.current;
+    return () => {
+      guard.abortAll();
+    };
+  }, []);
 
   // Refresh entitlement status lazily only if the user already has a cached
   // signature — never trigger a surprise wallet prompt on mount.
   useEffect(() => {
-    if (!open || !address) return;
+    if (!open || !walletKey) return;
     const cached = getCachedAuthHeaders();
     if (!cached) return;
 
-    let cancelled = false;
+    const controller = new AbortController();
+    const requestWallet = walletKey;
+
     fetch(CREATIVE_TV_AGENT_CHECKOUT_ENDPOINT, {
       method: 'POST',
       headers: { 'content-type': 'application/json', ...cached },
       body: JSON.stringify({ action: 'status' }),
+      signal: controller.signal,
     })
       .then((res) => (res.ok ? res.json() : null))
       .then((data) => {
-        if (cancelled || !data) return;
+        if (controller.signal.aborted || guardRef.current.getWallet() !== requestWallet || !data) {
+          return;
+        }
+        if (data.billingAllowed === false) {
+          setRemainingFree(null);
+          setAvailableCredits(null);
+          return;
+        }
         if (typeof data.remainingFree === 'number') setRemainingFree(data.remainingFree);
         if (typeof data.availableCredits === 'number') setAvailableCredits(data.availableCredits);
       })
       .catch(() => {
-        /* non-fatal */
+        /* non-fatal / aborted */
       });
 
     return () => {
-      cancelled = true;
+      controller.abort();
     };
-  }, [open, address, getCachedAuthHeaders]);
+  }, [open, walletKey, getCachedAuthHeaders]);
 
   useEffect(() => {
     scrollRef.current?.scrollTo({ top: scrollRef.current.scrollHeight });
-  }, [messages, busy, needsCheckout, quote]);
+  }, [messages, busy, needsCheckout, quote, pendingCheckout]);
 
-  const updateEntitlementFromHeaders = useCallback((res: Response) => {
-    const rem = res.headers.get('X-AI-Remaining');
-    const credits = res.headers.get('X-AI-Credits');
-    if (rem !== null && rem !== '') {
-      const n = Number(rem);
-      if (Number.isFinite(n)) setRemainingFree(n);
-    }
-    if (credits !== null && credits !== '') {
-      const n = Number(credits);
-      if (Number.isFinite(n)) setAvailableCredits(n);
-    }
-  }, []);
+  const updateEntitlementFromHeaders = useCallback(
+    (res: Response, isCurrent: () => boolean) => {
+      if (!isCurrent()) return;
+      const rem = res.headers.get('X-AI-Remaining');
+      const credits = res.headers.get('X-AI-Credits');
+      if (rem !== null && rem !== '') {
+        const n = Number(rem);
+        if (Number.isFinite(n)) setRemainingFree(n);
+      }
+      if (credits !== null && credits !== '') {
+        const n = Number(credits);
+        if (Number.isFinite(n)) setAvailableCredits(n);
+      }
+    },
+    [],
+  );
 
   const clearChat = useCallback(() => {
-    if (busy || checkoutBusy || isSendingUserOperation) return;
-    setMessages([]);
+    if (busy || checkoutBusy || !walletKey) return;
+    setScopedMessages({ wallet: walletKey, items: [] });
     setSteps(null);
     setInput('');
-    setNeedsCheckout(false);
+    if (!pendingCheckout) {
+      setNeedsCheckout(false);
+      setCheckoutMessage('');
+    }
     setPendingMessages(null);
     setQuote(null);
-    setCheckoutMessage('');
-    if (address) {
-      try {
-        localStorage.removeItem(memoryKeyForWallet(address));
-      } catch {
-        /* ignore */
-      }
-    }
-  }, [address, busy, checkoutBusy, isSendingUserOperation]);
+    clearWalletMessages(getBrowserStorage(), walletKey);
+  }, [walletKey, busy, checkoutBusy, pendingCheckout]);
 
   const walletGateMessage = useCallback((): string | null => {
-    if (!address) return 'Connect your wallet to use Creative Guide.';
+    if (!walletKey) return 'Connect your wallet to use Creative Guide.';
     if (!isReady) return 'Your wallet is still initializing — try again in a moment.';
     return null;
-  }, [address, isReady]);
+  }, [walletKey, isReady]);
 
   const makeRequest = useCallback(
-    async (payload: object) => {
+    async (payload: object, signal: AbortSignal, isCurrent: () => boolean) => {
       const gate = walletGateMessage();
       if (gate) throw new Error(gate);
 
       const headers = await getAuthHeaders();
+      if (!isCurrent()) {
+        throw new DOMException('Wallet changed', 'AbortError');
+      }
       return fetch('/api/agent/creative-guide', {
         method: 'POST',
         headers: { 'content-type': 'application/json', ...headers },
         body: JSON.stringify(payload),
+        signal,
       });
     },
     [getAuthHeaders, walletGateMessage],
   );
 
   const handleResponse = useCallback(
-    async (res: Response, historySent: ChatMsg[]): Promise<boolean> => {
-      updateEntitlementFromHeaders(res);
+    async (
+      res: Response,
+      historySent: ChatMsg[],
+      targetWallet: string,
+      isCurrent: () => boolean,
+    ): Promise<boolean> => {
+      if (!isCurrent()) return false;
+      updateEntitlementFromHeaders(res, isCurrent);
 
       if (res.status === 402) {
         const data = await res.json().catch(() => ({}));
+        if (!isCurrent()) return false;
         if (data?.code === 'CRTVAI_PAYMENT_REQUIRED') {
           setNeedsCheckout(true);
           setPendingMessages(historySent);
@@ -239,7 +289,7 @@ export function CreativeGuideChat({
           );
           return true;
         }
-        setMessages((m) => [
+        updateMessagesForWallet(targetWallet, (m) => [
           ...m,
           { role: 'assistant', content: `⚠️ ${data.error ?? 'Payment required'}` },
         ]);
@@ -250,14 +300,18 @@ export function CreativeGuideChat({
 
       if (contentType.includes('application/json')) {
         const data = await res.json().catch(() => ({}));
+        if (!isCurrent()) return false;
         if (data?.type === 'canned' && data?.content) {
-          setMessages((m) => [...m, { role: 'assistant', content: data.content }]);
+          updateMessagesForWallet(targetWallet, (m) => [
+            ...m,
+            { role: 'assistant', content: data.content },
+          ]);
           if (data.action?.steps) {
             setSteps(data.action.steps);
             onRevealDropzone?.(data.action.steps);
           }
         } else if (!res.ok) {
-          setMessages((m) => [
+          updateMessagesForWallet(targetWallet, (m) => [
             ...m,
             { role: 'assistant', content: `⚠️ ${formatGuideError(data)}` },
           ]);
@@ -269,7 +323,8 @@ export function CreativeGuideChat({
 
       if (!res.ok || !res.body) {
         const e = await res.json().catch(() => ({}));
-        setMessages((m) => [
+        if (!isCurrent()) return false;
+        updateMessagesForWallet(targetWallet, (m) => [
           ...m,
           { role: 'assistant', content: `⚠️ ${formatGuideError(e)}` },
         ]);
@@ -279,23 +334,33 @@ export function CreativeGuideChat({
       setNeedsCheckout(false);
       setPendingMessages(null);
       setQuote(null);
-      setCheckoutMessage('');
+      if (!pendingCheckout) {
+        setCheckoutMessage('');
+      }
 
       let acc = '';
-      setMessages((m) => [...m, { role: 'assistant', content: '' }]);
+      updateMessagesForWallet(targetWallet, (m) => [
+        ...m,
+        { role: 'assistant', content: '' },
+      ]);
+
       await processDataStream({
         stream: res.body,
         onTextPart: (text) => {
+          if (!isCurrent()) return;
           acc += text;
-          setMessages((m) => {
+          updateMessagesForWallet(targetWallet, (m) => {
+            if (m.length === 0) return m;
             const copy = [...m];
             copy[copy.length - 1] = { role: 'assistant', content: acc };
             return copy;
           });
         },
         onErrorPart: (error) => {
+          if (!isCurrent()) return;
           const message = typeof error === 'string' ? error : 'Stream error';
-          setMessages((m) => {
+          updateMessagesForWallet(targetWallet, (m) => {
+            if (m.length === 0) return m;
             const copy = [...m];
             copy[copy.length - 1] = { role: 'assistant', content: `⚠️ ${message}` };
             return copy;
@@ -304,18 +369,28 @@ export function CreativeGuideChat({
       });
       return true;
     },
-    [onRevealDropzone, updateEntitlementFromHeaders],
+    [
+      onRevealDropzone,
+      pendingCheckout,
+      updateEntitlementFromHeaders,
+      updateMessagesForWallet,
+    ],
   );
 
   const sendHistory = useCallback(
-    async (history: ChatMsg[]) => {
+    async (history: ChatMsg[], targetWallet: string) => {
+      const req = guardRef.current.beginChatRequest();
+      if (req.wallet !== targetWallet) return;
+
       setBusy(true);
       try {
-        const res = await makeRequest({ messages: history });
-        await handleResponse(res, history);
+        const res = await makeRequest({ messages: history }, req.signal, req.isCurrent);
+        if (!req.isCurrent()) return;
+        await handleResponse(res, history, targetWallet, req.isCurrent);
       } catch (err) {
+        if (isAbortError(err) || !req.isCurrent()) return;
         logger.warn('[CreativeGuideChat] chat error:', err);
-        setMessages((m) => [
+        updateMessagesForWallet(targetWallet, (m) => [
           ...m,
           {
             role: 'assistant',
@@ -326,163 +401,212 @@ export function CreativeGuideChat({
           },
         ]);
       } finally {
-        setBusy(false);
+        if (req.isCurrent()) {
+          setBusy(false);
+        }
       }
     },
-    [makeRequest, handleResponse],
+    [makeRequest, handleResponse, updateMessagesForWallet],
   );
 
   const send = useCallback(
     async (text: string) => {
       const content = text.trim();
-      if (!content || busy || checkoutBusy || isSendingUserOperation) return;
+      if (!content || busy || checkoutBusy) return;
 
       const gate = walletGateMessage();
-      if (gate) {
-        setMessages((m) => [...m, { role: 'assistant', content: `⚠️ ${gate}` }]);
+      if (gate || !walletKey) {
+        if (walletKey) {
+          updateMessagesForWallet(walletKey, (m) => [
+            ...m,
+            { role: 'assistant', content: `⚠️ ${gate}` },
+          ]);
+        }
         return;
       }
 
-      const next = [...messages, { role: 'user' as const, content }];
-      setMessages(next);
+      const next: ChatMsg[] = [...messages, { role: 'user', content }];
+      setScopedMessages({ wallet: walletKey, items: next });
       setInput('');
-      await sendHistory(next);
+      await sendHistory(next, walletKey);
     },
     [
       messages,
       busy,
       checkoutBusy,
-      isSendingUserOperation,
       walletGateMessage,
+      walletKey,
+      updateMessagesForWallet,
       sendHistory,
     ],
   );
 
   const runCheckout = useCallback(
-    async (action: 'quote' | 'pay' | 'mint') => {
-      if (checkoutBusy || isSendingUserOperation) return;
+    async (action: 'quote' | 'pay' | 'mint' | 'resume') => {
+      if (checkoutLockRef.current || checkoutBusy) return;
       const gate = walletGateMessage();
-      if (gate) {
-        setCheckoutMessage(gate);
+      if (gate || !walletKey) {
+        setCheckoutMessage(gate ?? 'Connect your wallet first.');
+        return;
+      }
+      if (action !== 'quote' && !accountKitClient) {
+        setCheckoutMessage('Smart account wallet is not ready yet.');
         return;
       }
 
+      checkoutLockRef.current = true;
+      const req = guardRef.current.beginCheckoutRequest();
+      const targetWallet = walletKey;
       setCheckoutBusy(true);
       setCheckoutMessage('');
 
       try {
         const headers = await getAuthHeaders();
+        if (!req.isCurrent()) return;
 
-        if (action === 'quote') {
-          const res = await fetch(CREATIVE_TV_AGENT_CHECKOUT_ENDPOINT, {
-            method: 'POST',
-            headers: { 'content-type': 'application/json', ...headers },
-            body: JSON.stringify({ action: 'quote' }),
-          });
-          const data = await res.json().catch(() => ({}));
-          if (!res.ok) throw new Error(data.error || 'Could not load CRTVAI quote.');
-          setQuote(data as CrtvaiQuote);
-          return;
-        }
-
-        if (!quote) {
-          throw new Error('Refresh the CRTVAI price quote first.');
-        }
-        if (Date.now() >= quote.expires * 1000) {
-          setQuote(null);
-          throw new Error('Quote expired. Refresh the CRTVAI price.');
-        }
-        if (!accountKitClient) {
-          throw new Error('Smart account wallet is not ready yet.');
-        }
-
-        const isTopUp = action === 'mint';
-        setCheckoutMessage(
-          isTopUp ? 'Minting CRTVAI with 1 USDC on Base…' : 'Sending CRTVAI on Base…',
-        );
-
-        const op = await sendUserOperationAsync({
-          uo: buildCrtvaiCheckoutCalls(quote, isTopUp),
+        const result = await executeCrtvaiCheckoutStep({
+          wallet: targetWallet,
+          action,
+          quote,
+          pending: pendingCheckout,
+          storage: getBrowserStorage(),
+          isCurrent: req.isCurrent,
+          postCheckout: async (payload) => {
+            try {
+              const res = await fetch(CREATIVE_TV_AGENT_CHECKOUT_ENDPOINT, {
+                method: 'POST',
+                headers: { 'content-type': 'application/json', ...headers },
+                body: JSON.stringify(payload),
+                signal: req.signal,
+              });
+              const data = await res.json().catch(() => ({}));
+              return { ok: res.ok, status: res.status, data };
+            } catch (err) {
+              if (isAbortError(err)) throw err;
+              return { ok: false, status: 0, data: { error: 'Network timeout while verifying transfer.' } };
+            }
+          },
+          sendUserOperation: async ({ uo }) => {
+            if (!accountKitClient) throw new Error('Smart account wallet is not ready yet.');
+            return accountKitClient.sendUserOperation({ uo });
+          },
+          waitForUserOperationTransaction: async ({ hash }) => {
+            if (!accountKitClient) throw new Error('Smart account wallet is not ready yet.');
+            return accountKitClient.waitForUserOperationTransaction({ hash });
+          },
+          onPendingChange: (nextPending) => {
+            if (!req.isCurrent()) return;
+            setPendingCheckout(nextPending);
+          },
+          onStatusMessage: (msg) => {
+            if (!req.isCurrent()) return;
+            setCheckoutMessage(msg);
+          },
         });
 
-        if (isTopUp) {
-          setQuote(null);
-          setCheckoutMessage('Top-up confirmed. Refresh quote to pay for your turn.');
+        if (!req.isCurrent() || result.kind === 'stale') return;
+
+        if (result.kind === 'quoted') {
+          setQuote(result.quote);
           return;
         }
-
-        setCheckoutMessage('Verifying your CRTVAI transfer…');
-        const verifyRes = await fetch(CREATIVE_TV_AGENT_CHECKOUT_ENDPOINT, {
-          method: 'POST',
-          headers: { 'content-type': 'application/json', ...headers },
-          body: JSON.stringify({
-            action: 'verify',
-            orderId: quote.id,
-            transactionHash: op.hash,
-          }),
-        });
-        const verifyData = await verifyRes.json().catch(() => ({}));
-        if (!verifyRes.ok || !verifyData.verified) {
-          throw new Error(verifyData.error || 'Transfer verification failed.');
+        if (result.kind === 'blocked_pending') {
+          setPendingCheckout(result.pending);
+          setCheckoutMessage(result.message);
+          return;
         }
-
-        if (typeof verifyData.entitlement?.remainingFree === 'number') {
-          setRemainingFree(verifyData.entitlement.remainingFree);
+        if (result.kind === 'topup_confirmed') {
+          setQuote(null);
+          setCheckoutMessage(result.message);
+          return;
         }
-        if (typeof verifyData.entitlement?.availableCredits === 'number') {
-          setAvailableCredits(verifyData.entitlement.availableCredits);
+        if (result.kind === 'verification_pending' || result.kind === 'permanent_error') {
+          setPendingCheckout(result.pending);
+          setCheckoutMessage(result.message);
+          return;
         }
+        if (result.kind === 'error') {
+          if (action === 'pay' || action === 'mint') {
+            setQuote(null);
+          }
+          setCheckoutMessage(result.message);
+          return;
+        }
+        if (result.kind === 'verified') {
+          if (typeof result.entitlement?.remainingFree === 'number') {
+            setRemainingFree(result.entitlement.remainingFree);
+          }
+          if (typeof result.entitlement?.availableCredits === 'number') {
+            setAvailableCredits(result.entitlement.availableCredits);
+          }
+          const toRetry = pendingMessages;
+          setNeedsCheckout(false);
+          setPendingMessages(null);
+          setQuote(null);
+          setCheckoutMessage('');
 
-        const toRetry = pendingMessages;
-        setNeedsCheckout(false);
-        setPendingMessages(null);
-        setQuote(null);
-        setCheckoutMessage('');
-
-        if (toRetry && toRetry.length > 0) {
-          await sendHistory(toRetry);
+          if (toRetry && toRetry.length > 0) {
+            await sendHistory(toRetry, targetWallet);
+          }
         }
       } catch (err) {
+        if (isAbortError(err) || !req.isCurrent()) return;
         logger.warn('[CreativeGuideChat] checkout error:', err);
         setCheckoutMessage(
           err instanceof Error ? err.message.slice(0, 180) : 'Checkout failed. Please retry.',
         );
       } finally {
-        setCheckoutBusy(false);
+        checkoutLockRef.current = false;
+        if (req.isCurrent()) {
+          setCheckoutBusy(false);
+        }
       }
     },
     [
       checkoutBusy,
-      isSendingUserOperation,
       walletGateMessage,
+      walletKey,
+      accountKitClient,
       getAuthHeaders,
       quote,
-      accountKitClient,
-      sendUserOperationAsync,
+      pendingCheckout,
       pendingMessages,
       sendHistory,
     ],
   );
 
+  const dismissPermanentPending = useCallback(() => {
+    if (!walletKey || checkoutBusy) return;
+    clearPendingCheckout(getBrowserStorage(), walletKey);
+    setPendingCheckout(null);
+    setQuote(null);
+    setCheckoutMessage('');
+  }, [walletKey, checkoutBusy]);
+
   const startUpload = useCallback(async () => {
-    if (busy || checkoutBusy || isSendingUserOperation) return;
+    if (busy || checkoutBusy) return;
 
     const gate = walletGateMessage();
-    if (gate) {
-      setMessages((m) => [...m, { role: 'assistant', content: `⚠️ ${gate}` }]);
-      return;
-    }
+    if (gate || !walletKey) return;
 
+    const req = guardRef.current.beginChatRequest();
+    const targetWallet = walletKey;
     setBusy(true);
     try {
-      const res = await makeRequest({ action: 'reveal_dropzone' });
+      const res = await makeRequest(
+        { action: 'reveal_dropzone' },
+        req.signal,
+        req.isCurrent,
+      );
+      if (!req.isCurrent()) return;
       const data = await res.json().catch(() => ({}));
+      if (!req.isCurrent()) return;
       if (data?.reveal) {
         const stepsList = data.steps ?? [];
         setSteps(stepsList);
         onRevealDropzone?.(stepsList);
         router.push('/upload');
-        setMessages((m) => [
+        updateMessagesForWallet(targetWallet, (m) => [
           ...m,
           {
             role: 'assistant',
@@ -492,14 +616,15 @@ export function CreativeGuideChat({
           },
         ]);
       } else {
-        setMessages((m) => [
+        updateMessagesForWallet(targetWallet, (m) => [
           ...m,
           { role: 'assistant', content: `⚠️ ${formatGuideError(data)}` },
         ]);
       }
     } catch (err) {
+      if (isAbortError(err) || !req.isCurrent()) return;
       logger.warn('[CreativeGuideChat] startUpload error:', err);
-      setMessages((m) => [
+      updateMessagesForWallet(targetWallet, (m) => [
         ...m,
         {
           role: 'assistant',
@@ -510,19 +635,22 @@ export function CreativeGuideChat({
         },
       ]);
     } finally {
-      setBusy(false);
+      if (req.isCurrent()) {
+        setBusy(false);
+      }
     }
   }, [
     busy,
     checkoutBusy,
-    isSendingUserOperation,
     walletGateMessage,
+    walletKey,
     makeRequest,
     onRevealDropzone,
     router,
+    updateMessagesForWallet,
   ]);
 
-  const anyBusy = busy || checkoutBusy || isSendingUserOperation;
+  const anyBusy = busy || checkoutBusy;
   const hasEnoughCrtvai =
     quote !== null && BigInt(quote.balance) >= BigInt(quote.amount);
   const hasEnoughUsdc =
@@ -552,7 +680,7 @@ export function CreativeGuideChat({
           )}
         </div>
         <div className="flex items-center gap-2">
-          {(messages.length > 0 || steps || needsCheckout) && (
+          {(messages.length > 0 || steps || (needsCheckout && !pendingCheckout)) && (
             <button
               type="button"
               onClick={clearChat}
@@ -611,56 +739,93 @@ export function CreativeGuideChat({
           </ol>
         )}
 
-        {needsCheckout && (
+        {(needsCheckout || pendingCheckout) && (
           <div className="space-y-2 rounded-lg border bg-muted/60 p-3 text-xs">
-            <p className="font-medium">Continue with CRTVAI (${CREATIVE_TV_TURN_PRICE_USD} eq.)</p>
-            {quote ? (
+            {pendingCheckout ? (
               <>
-                <p className="text-muted-foreground">
-                  Balance: {formatTokenShort(quote.usdcBalance, 6)} USDC ·{' '}
-                  {formatTokenShort(quote.balance)} CRTVAI
+                <p className="font-medium">Pending CRTVAI receipt</p>
+                <p className="text-[11px] text-muted-foreground">
+                  {pendingCheckout.transactionHash
+                    ? `Tx: ${shortenHash(pendingCheckout.transactionHash)}`
+                    : pendingCheckout.uoHash
+                      ? `Operation: ${shortenHash(pendingCheckout.uoHash)}`
+                      : `Order: ${shortenHash(pendingCheckout.orderId)}`}
                 </p>
-                {hasEnoughCrtvai ? (
+                <button
+                  type="button"
+                  disabled={anyBusy}
+                  onClick={() => runCheckout('resume')}
+                  className="w-full rounded-md bg-primary px-3 py-1.5 font-medium text-primary-foreground disabled:opacity-50"
+                >
+                  Resume verification (no new payment)
+                </button>
+                {pendingCheckout.permanentError && (
                   <button
                     type="button"
                     disabled={anyBusy}
-                    onClick={() => runCheckout('pay')}
-                    className="w-full rounded-md bg-primary px-3 py-1.5 font-medium text-primary-foreground disabled:opacity-50"
+                    onClick={dismissPermanentPending}
+                    className="w-full rounded-md border bg-background px-3 py-1.5 font-medium disabled:opacity-50"
                   >
-                    Pay {formatTokenShort(quote.amount)} CRTVAI &amp; continue
+                    Dismiss failed receipt
                   </button>
-                ) : hasEnoughUsdc ? (
-                  <button
-                    type="button"
-                    disabled={anyBusy}
-                    onClick={() => runCheckout('mint')}
-                    className="w-full rounded-md bg-primary px-3 py-1.5 font-medium text-primary-foreground disabled:opacity-50"
-                  >
-                    Mint ~{formatTokenShort(quote.mintEstimate)} CRTVAI (1 USDC)
-                  </button>
-                ) : (
-                  <p className="text-muted-foreground">
-                    Fund Base USDC or CRTVAI in{' '}
-                    <Link href="/market" className="underline">
-                      Market
-                    </Link>{' '}
-                    or{' '}
-                    <Link href="/send" className="underline">
-                      Wallet
-                    </Link>{' '}
-                    to continue.
-                  </p>
                 )}
               </>
-            ) : null}
-            <button
-              type="button"
-              disabled={anyBusy}
-              onClick={() => runCheckout('quote')}
-              className="w-full rounded-md border bg-background px-3 py-1.5 font-medium disabled:opacity-50"
-            >
-              {quote ? 'Refresh CRTVAI quote' : `Get CRTVAI price ($${CREATIVE_TV_TURN_PRICE_USD} eq.)`}
-            </button>
+            ) : (
+              <>
+                <p className="font-medium">
+                  Continue with CRTVAI (${CREATIVE_TV_TURN_PRICE_USD} eq.)
+                </p>
+                {quote ? (
+                  <>
+                    <p className="text-muted-foreground">
+                      Balance: {formatTokenShort(quote.usdcBalance, 6)} USDC ·{' '}
+                      {formatTokenShort(quote.balance)} CRTVAI
+                    </p>
+                    {hasEnoughCrtvai ? (
+                      <button
+                        type="button"
+                        disabled={anyBusy}
+                        onClick={() => runCheckout('pay')}
+                        className="w-full rounded-md bg-primary px-3 py-1.5 font-medium text-primary-foreground disabled:opacity-50"
+                      >
+                        Pay {formatTokenShort(quote.amount)} CRTVAI &amp; continue
+                      </button>
+                    ) : hasEnoughUsdc ? (
+                      <button
+                        type="button"
+                        disabled={anyBusy}
+                        onClick={() => runCheckout('mint')}
+                        className="w-full rounded-md bg-primary px-3 py-1.5 font-medium text-primary-foreground disabled:opacity-50"
+                      >
+                        Mint ~{formatTokenShort(quote.mintEstimate)} CRTVAI (1 USDC)
+                      </button>
+                    ) : (
+                      <p className="text-muted-foreground">
+                        Fund Base USDC or CRTVAI in{' '}
+                        <Link href="/market" className="underline">
+                          Market
+                        </Link>{' '}
+                        or{' '}
+                        <Link href="/send" className="underline">
+                          Wallet
+                        </Link>{' '}
+                        to continue.
+                      </p>
+                    )}
+                  </>
+                ) : null}
+                <button
+                  type="button"
+                  disabled={anyBusy}
+                  onClick={() => runCheckout('quote')}
+                  className="w-full rounded-md border bg-background px-3 py-1.5 font-medium disabled:opacity-50"
+                >
+                  {quote
+                    ? 'Refresh CRTVAI quote'
+                    : `Get CRTVAI price ($${CREATIVE_TV_TURN_PRICE_USD} eq.)`}
+                </button>
+              </>
+            )}
             {checkoutMessage && (
               <p role="status" className="text-[11px] text-muted-foreground">
                 {checkoutMessage}

@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { NextRequest } from "next/server";
 
 const OWNER = "0xcccccccccccccccccccccccccccccccccccccccc";
@@ -51,6 +51,7 @@ function checkoutReq(body: Record<string, unknown>) {
 describe("agent checkout POST", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    vi.stubEnv("CREATIVE_TV_AGENT_BILLING_MODE", "mainnet");
     mocks.requireWalletAuth.mockResolvedValue({ address: OWNER });
     mocks.getEntitlement.mockResolvedValue({ remainingFree: 3, availableCredits: 0, isMember: false });
     mocks.createQuote.mockResolvedValue({
@@ -69,6 +70,10 @@ describe("agent checkout POST", () => {
     mocks.verifyPayment.mockResolvedValue({ verified: true });
   });
 
+  afterEach(() => {
+    vi.unstubAllEnvs();
+  });
+
   it("rejects unauthenticated requests with 401", async () => {
     mocks.requireWalletAuth.mockRejectedValueOnce(
       Object.assign(new Error("Missing wallet auth headers"), { status: 401 }),
@@ -77,11 +82,38 @@ describe("agent checkout POST", () => {
     expect(res.status).toBe(401);
   });
 
-  it("returns wallet-bound entitlement status", async () => {
+  it("blocks quote and verify in default internal mode for non-allowlisted wallets while status reports billingAllowed: false", async () => {
+    vi.stubEnv("CREATIVE_TV_AGENT_BILLING_MODE", "");
+    vi.stubEnv("CREATIVE_TV_AGENT_INTERNAL_WALLETS", "");
+
+    const statusRes = await POST(checkoutReq({ action: "status" }));
+    expect(statusRes.status).toBe(200);
+    expect(await statusRes.json()).toMatchObject({
+      billingMode: "internal",
+      billingAllowed: false,
+      remainingFree: 0,
+      availableCredits: 0,
+    });
+    expect(mocks.getEntitlement).not.toHaveBeenCalled();
+
+    const quoteRes = await POST(checkoutReq({ action: "quote" }));
+    expect(quoteRes.status).toBe(503);
+    expect((await quoteRes.json()).code).toBe("CRTVAI_BILLING_INTERNAL_ONLY");
+    expect(mocks.createQuote).not.toHaveBeenCalled();
+
+    const verifyRes = await POST(
+      checkoutReq({ action: "verify", orderId: ORDER_ID, transactionHash: TX_HASH }),
+    );
+    expect(verifyRes.status).toBe(503);
+    expect(mocks.verifyPayment).not.toHaveBeenCalled();
+  });
+
+  it("returns wallet-bound entitlement status when allowed", async () => {
     const res = await POST(checkoutReq({ action: "status" }));
     expect(res.status).toBe(200);
     const data = await res.json();
     expect(data.remainingFree).toBe(3);
+    expect(data.billingAllowed).toBe(true);
     expect(data.priceUsd).toBe("0.05");
     expect(data.tokenSymbol).toBe("CRTVAI");
     expect(mocks.getEntitlement).toHaveBeenCalledWith(OWNER);
@@ -110,12 +142,13 @@ describe("agent checkout POST", () => {
     });
   });
 
-  it("returns 409 when transfer does not match the order for the authenticated wallet", async () => {
+  it("returns 409 permanent error when transfer does not match the order for the authenticated wallet", async () => {
     mocks.verifyPayment.mockResolvedValueOnce({ verified: false, error: "Order not found" });
     const res = await POST(
       checkoutReq({ action: "verify", orderId: ORDER_ID, transactionHash: TX_HASH }),
     );
     expect(res.status).toBe(409);
+    expect(await res.json()).toMatchObject({ verified: false, permanent: true });
   });
 
   it("returns 400 on malformed transaction hash", async () => {

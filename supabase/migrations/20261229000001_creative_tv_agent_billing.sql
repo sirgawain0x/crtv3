@@ -1,5 +1,6 @@
--- Wallet-bound atomic usage quotas and CRTVAI order receipts for Creative TV
--- agent endpoints (/api/agent/creative-guide and /api/agent/creative-tv).
+-- Wallet-bound atomic usage quotas, CRTVAI order receipts, and idempotent turn
+-- ledger for Creative TV agent endpoints (/api/agent/creative-guide and
+-- /api/agent/creative-tv).
 --
 -- Browser/app callers receive a free starter allowance (default 3 advanced turns
 -- per verified wallet) and pay $0.05 worth of CRTVAI per advanced turn after
@@ -39,14 +40,103 @@ CREATE INDEX IF NOT EXISTS creative_tv_agent_orders_available_idx
   ON public.creative_tv_agent_orders (wallet_address, spent, reserved_until)
   WHERE tx_log_key IS NOT NULL;
 
+CREATE TABLE IF NOT EXISTS public.creative_tv_agent_turns (
+  turn_id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  wallet_address TEXT NOT NULL
+    CHECK (wallet_address ~ '^0x[a-f0-9]{40}$'),
+  route TEXT NOT NULL,
+  source TEXT NOT NULL
+    CHECK (source IN ('member', 'free', 'credit')),
+  order_id UUID REFERENCES public.creative_tv_agent_orders(id),
+  lease_id UUID,
+  status TEXT NOT NULL DEFAULT 'reserved'
+    CHECK (status IN ('reserved', 'succeeded', 'failed', 'expired')),
+  reserved_until TIMESTAMPTZ NOT NULL,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  finalized_at TIMESTAMPTZ
+);
+
+CREATE INDEX IF NOT EXISTS creative_tv_agent_turns_active_idx
+  ON public.creative_tv_agent_turns (wallet_address, reserved_until)
+  WHERE status = 'reserved';
+
 ALTER TABLE public.creative_tv_agent_usage ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.creative_tv_agent_orders ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.creative_tv_agent_turns ENABLE ROW LEVEL SECURITY;
 
 REVOKE ALL ON TABLE public.creative_tv_agent_usage FROM PUBLIC, anon, authenticated;
 REVOKE ALL ON TABLE public.creative_tv_agent_orders FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON TABLE public.creative_tv_agent_turns FROM PUBLIC, anon, authenticated;
 
 GRANT SELECT, INSERT, UPDATE ON TABLE public.creative_tv_agent_usage TO service_role;
 GRANT SELECT, INSERT, UPDATE ON TABLE public.creative_tv_agent_orders TO service_role;
+GRANT SELECT, INSERT, UPDATE ON TABLE public.creative_tv_agent_turns TO service_role;
+
+-- Reconciles any reserved turns whose lease expired (e.g. crashed process or
+-- dropped streaming connection before finalize ran). Safe to call repeatedly.
+CREATE OR REPLACE FUNCTION public.reconcile_expired_creative_tv_agent_turns(
+  p_wallet_address TEXT DEFAULT NULL
+)
+RETURNS INTEGER
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public
+AS $$
+DECLARE
+  v_wallet TEXT := CASE
+    WHEN p_wallet_address IS NULL OR TRIM(p_wallet_address) = '' THEN NULL
+    ELSE LOWER(TRIM(p_wallet_address))
+  END;
+  v_reconciled INTEGER := 0;
+  v_rec RECORD;
+BEGIN
+  IF v_wallet IS NOT NULL AND v_wallet !~ '^0x[a-f0-9]{40}$' THEN
+    RAISE EXCEPTION 'Invalid wallet address';
+  END IF;
+
+  IF v_wallet IS NOT NULL THEN
+    PERFORM 1
+      FROM public.creative_tv_agent_usage AS u
+     WHERE u.wallet_address = v_wallet
+     FOR UPDATE;
+  END IF;
+
+  FOR v_rec IN
+    SELECT t.turn_id, t.wallet_address, t.source, t.order_id, t.lease_id
+      FROM public.creative_tv_agent_turns AS t
+     WHERE t.status = 'reserved'
+       AND t.reserved_until < NOW()
+       AND (v_wallet IS NULL OR t.wallet_address = v_wallet)
+     ORDER BY t.created_at ASC
+     FOR UPDATE SKIP LOCKED
+  LOOP
+    UPDATE public.creative_tv_agent_turns AS t
+       SET status = 'expired',
+           finalized_at = NOW()
+     WHERE t.turn_id = v_rec.turn_id;
+
+    IF v_rec.source = 'free' THEN
+      UPDATE public.creative_tv_agent_usage AS u
+         SET used = GREATEST(0, u.used - 1),
+             updated_at = NOW()
+       WHERE u.wallet_address = v_rec.wallet_address;
+    ELSIF v_rec.source = 'credit' AND v_rec.order_id IS NOT NULL AND v_rec.lease_id IS NOT NULL THEN
+      UPDATE public.creative_tv_agent_orders AS o
+         SET lease_id = NULL,
+             reserved_until = NULL,
+             updated_at = NOW()
+       WHERE o.id = v_rec.order_id
+         AND o.wallet_address = v_rec.wallet_address
+         AND o.lease_id = v_rec.lease_id
+         AND o.spent = FALSE;
+    END IF;
+
+    v_reconciled := v_reconciled + 1;
+  END LOOP;
+
+  RETURN v_reconciled;
+END;
+$$;
 
 CREATE OR REPLACE FUNCTION public.get_creative_tv_agent_entitlement(
   p_wallet_address TEXT,
@@ -71,6 +161,8 @@ BEGIN
   IF v_wallet IS NULL OR v_wallet !~ '^0x[a-f0-9]{40}$' THEN
     RAISE EXCEPTION 'Invalid wallet address';
   END IF;
+
+  PERFORM public.reconcile_expired_creative_tv_agent_turns(v_wallet);
 
   SELECT u.used, u.member
     INTO v_used, v_member
@@ -107,6 +199,7 @@ RETURNS TABLE (
   source TEXT,
   remaining_free INTEGER,
   available_credits INTEGER,
+  turn_id UUID,
   order_id UUID,
   lease_id UUID
 )
@@ -118,10 +211,12 @@ DECLARE
   v_wallet TEXT := LOWER(TRIM(p_wallet_address));
   v_limit INTEGER := GREATEST(0, COALESCE(p_free_limit, 3));
   v_lease_secs INTEGER := GREATEST(10, COALESCE(p_lease_seconds, 120));
+  v_reserved_until TIMESTAMPTZ := NOW() + make_interval(secs => v_lease_secs);
   v_used INTEGER;
   v_member BOOLEAN;
   v_order_id UUID;
   v_lease_id UUID;
+  v_turn_id UUID;
   v_credits INTEGER;
 BEGIN
   IF v_wallet IS NULL OR v_wallet !~ '^0x[a-f0-9]{40}$' THEN
@@ -139,7 +234,21 @@ BEGIN
    WHERE u.wallet_address = v_wallet
    FOR UPDATE;
 
+  -- Reclaim any expired free/credit reservations before evaluating entitlement.
+  PERFORM public.reconcile_expired_creative_tv_agent_turns(v_wallet);
+
+  SELECT u.used, u.member
+    INTO v_used, v_member
+    FROM public.creative_tv_agent_usage AS u
+   WHERE u.wallet_address = v_wallet;
+
   IF v_member THEN
+    INSERT INTO public.creative_tv_agent_turns
+      (wallet_address, route, source, order_id, lease_id, status, reserved_until)
+    VALUES
+      (v_wallet, COALESCE(p_route, 'unknown'), 'member', NULL, NULL, 'reserved', v_reserved_until)
+    RETURNING creative_tv_agent_turns.turn_id INTO v_turn_id;
+
     SELECT COUNT(*)::INTEGER
       INTO v_credits
       FROM public.creative_tv_agent_orders AS o
@@ -148,7 +257,7 @@ BEGIN
        AND o.spent = FALSE
        AND (o.reserved_until IS NULL OR o.reserved_until < NOW());
 
-    RETURN QUERY SELECT TRUE, 'member'::TEXT, v_limit, v_credits, NULL::UUID, NULL::UUID;
+    RETURN QUERY SELECT TRUE, 'member'::TEXT, v_limit, v_credits, v_turn_id, NULL::UUID, NULL::UUID;
     RETURN;
   END IF;
 
@@ -159,6 +268,12 @@ BEGIN
      WHERE u.wallet_address = v_wallet
      RETURNING u.used INTO v_used;
 
+    INSERT INTO public.creative_tv_agent_turns
+      (wallet_address, route, source, order_id, lease_id, status, reserved_until)
+    VALUES
+      (v_wallet, COALESCE(p_route, 'unknown'), 'free', NULL, NULL, 'reserved', v_reserved_until)
+    RETURNING creative_tv_agent_turns.turn_id INTO v_turn_id;
+
     SELECT COUNT(*)::INTEGER
       INTO v_credits
       FROM public.creative_tv_agent_orders AS o
@@ -167,7 +282,7 @@ BEGIN
        AND o.spent = FALSE
        AND (o.reserved_until IS NULL OR o.reserved_until < NOW());
 
-    RETURN QUERY SELECT TRUE, 'free'::TEXT, GREATEST(0, v_limit - v_used), v_credits, NULL::UUID, NULL::UUID;
+    RETURN QUERY SELECT TRUE, 'free'::TEXT, GREATEST(0, v_limit - v_used), v_credits, v_turn_id, NULL::UUID, NULL::UUID;
     RETURN;
   END IF;
 
@@ -187,10 +302,16 @@ BEGIN
 
     UPDATE public.creative_tv_agent_orders AS o
        SET lease_id = v_lease_id,
-           reserved_until = NOW() + make_interval(secs => v_lease_secs),
+           reserved_until = v_reserved_until,
            request_route = p_route,
            updated_at = NOW()
      WHERE o.id = v_order_id;
+
+    INSERT INTO public.creative_tv_agent_turns
+      (wallet_address, route, source, order_id, lease_id, status, reserved_until)
+    VALUES
+      (v_wallet, COALESCE(p_route, 'unknown'), 'credit', v_order_id, v_lease_id, 'reserved', v_reserved_until)
+    RETURNING creative_tv_agent_turns.turn_id INTO v_turn_id;
 
     SELECT COUNT(*)::INTEGER
       INTO v_credits
@@ -200,19 +321,20 @@ BEGIN
        AND o.spent = FALSE
        AND (o.reserved_until IS NULL OR o.reserved_until < NOW());
 
-    RETURN QUERY SELECT TRUE, 'credit'::TEXT, 0, v_credits, v_order_id, v_lease_id;
+    RETURN QUERY SELECT TRUE, 'credit'::TEXT, 0, v_credits, v_turn_id, v_order_id, v_lease_id;
     RETURN;
   END IF;
 
-  RETURN QUERY SELECT FALSE, 'none'::TEXT, 0, 0, NULL::UUID, NULL::UUID;
+  RETURN QUERY SELECT FALSE, 'none'::TEXT, 0, 0, NULL::UUID, NULL::UUID, NULL::UUID;
 END;
 $$;
 
+-- Idempotent turn finalization keyed by unique turn_id.
+-- Repeating finalize with the same or opposite outcome never double-refunds or
+-- double-spends once the turn has moved out of 'reserved'.
 CREATE OR REPLACE FUNCTION public.finalize_creative_tv_agent_turn(
   p_wallet_address TEXT,
-  p_source TEXT,
-  p_order_id UUID,
-  p_lease_id UUID,
+  p_turn_id UUID,
   p_succeeded BOOLEAN
 )
 RETURNS BOOLEAN
@@ -222,54 +344,80 @@ SET search_path = public
 AS $$
 DECLARE
   v_wallet TEXT := LOWER(TRIM(p_wallet_address));
-  v_rows INTEGER := 0;
+  v_succeeded BOOLEAN := COALESCE(p_succeeded, FALSE);
+  v_turn RECORD;
 BEGIN
   IF v_wallet IS NULL OR v_wallet !~ '^0x[a-f0-9]{40}$' THEN
     RAISE EXCEPTION 'Invalid wallet address';
   END IF;
 
-  IF p_source = 'member' THEN
-    RETURN TRUE;
+  IF p_turn_id IS NULL THEN
+    RETURN FALSE;
   END IF;
 
-  IF p_source = 'free' THEN
-    IF NOT COALESCE(p_succeeded, FALSE) THEN
-      UPDATE public.creative_tv_agent_usage AS u
-         SET used = GREATEST(0, u.used - 1),
-             updated_at = NOW()
-       WHERE u.wallet_address = v_wallet;
-    END IF;
-    RETURN TRUE;
+  PERFORM 1
+    FROM public.creative_tv_agent_usage AS u
+   WHERE u.wallet_address = v_wallet
+   FOR UPDATE;
+
+  SELECT t.turn_id, t.source, t.order_id, t.lease_id, t.status
+    INTO v_turn
+    FROM public.creative_tv_agent_turns AS t
+   WHERE t.turn_id = p_turn_id
+     AND t.wallet_address = v_wallet
+   FOR UPDATE;
+
+  IF NOT FOUND THEN
+    RETURN FALSE;
   END IF;
 
-  IF p_source = 'credit' AND p_order_id IS NOT NULL AND p_lease_id IS NOT NULL THEN
+  IF v_turn.status = 'expired' THEN
+    RETURN FALSE;
+  END IF;
+
+  IF v_turn.status <> 'reserved' THEN
+    RETURN (v_turn.status = 'succeeded') = v_succeeded;
+  END IF;
+
+  UPDATE public.creative_tv_agent_turns AS t
+     SET status = CASE WHEN v_succeeded THEN 'succeeded' ELSE 'failed' END,
+         finalized_at = NOW()
+   WHERE t.turn_id = p_turn_id;
+
+  IF v_turn.source = 'free' AND NOT v_succeeded THEN
+    UPDATE public.creative_tv_agent_usage AS u
+       SET used = GREATEST(0, u.used - 1),
+           updated_at = NOW()
+     WHERE u.wallet_address = v_wallet;
+  ELSIF v_turn.source = 'credit' AND v_turn.order_id IS NOT NULL AND v_turn.lease_id IS NOT NULL THEN
     UPDATE public.creative_tv_agent_orders AS o
-       SET spent = COALESCE(p_succeeded, FALSE),
+       SET spent = v_succeeded,
            lease_id = NULL,
            reserved_until = NULL,
            updated_at = NOW()
-     WHERE o.id = p_order_id
+     WHERE o.id = v_turn.order_id
        AND o.wallet_address = v_wallet
-       AND o.lease_id = p_lease_id;
-
-    GET DIAGNOSTICS v_rows = ROW_COUNT;
-    RETURN v_rows = 1;
+       AND o.lease_id = v_turn.lease_id;
   END IF;
 
-  RETURN FALSE;
+  RETURN TRUE;
 END;
 $$;
 
+REVOKE ALL ON FUNCTION public.reconcile_expired_creative_tv_agent_turns(TEXT)
+  FROM PUBLIC, anon, authenticated;
 REVOKE ALL ON FUNCTION public.get_creative_tv_agent_entitlement(TEXT, INTEGER)
   FROM PUBLIC, anon, authenticated;
 REVOKE ALL ON FUNCTION public.reserve_creative_tv_agent_turn(TEXT, TEXT, INTEGER, INTEGER)
   FROM PUBLIC, anon, authenticated;
-REVOKE ALL ON FUNCTION public.finalize_creative_tv_agent_turn(TEXT, TEXT, UUID, UUID, BOOLEAN)
+REVOKE ALL ON FUNCTION public.finalize_creative_tv_agent_turn(TEXT, UUID, BOOLEAN)
   FROM PUBLIC, anon, authenticated;
 
+GRANT EXECUTE ON FUNCTION public.reconcile_expired_creative_tv_agent_turns(TEXT)
+  TO service_role;
 GRANT EXECUTE ON FUNCTION public.get_creative_tv_agent_entitlement(TEXT, INTEGER)
   TO service_role;
 GRANT EXECUTE ON FUNCTION public.reserve_creative_tv_agent_turn(TEXT, TEXT, INTEGER, INTEGER)
   TO service_role;
-GRANT EXECUTE ON FUNCTION public.finalize_creative_tv_agent_turn(TEXT, TEXT, UUID, UUID, BOOLEAN)
+GRANT EXECUTE ON FUNCTION public.finalize_creative_tv_agent_turn(TEXT, UUID, BOOLEAN)
   TO service_role;
