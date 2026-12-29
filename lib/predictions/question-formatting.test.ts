@@ -40,4 +40,39 @@ describe("Reality.eth question formatting & challenge timing", () => {
       })
     ).toBe(formatted);
   });
+
+  it("still embeds the exact selected deadline when URL contains /utc/, title says UTC, or deadline changes", () => {
+    const jan1_2027_utc = Date.UTC(2027, 0, 1, 0, 0, 0) / 1000;
+    const feb2_2027_utc = Date.UTC(2027, 1, 2, 12, 30, 0) / 1000;
+
+    // URL containing /utc/ must not suppress the deadline.
+    const withUtcUrl = formatSelfContainedQuestionText({
+      title: "Will this video reach 10 comments?",
+      sourceUrl: "https://example.com/utc/video",
+      deadlineUnixSeconds: jan1_2027_utc,
+    });
+    expect(withUtcUrl).toBe(
+      "Will this video reach 10 comments (https://example.com/utc/video) before January 1, 2027, 00:00 UTC?"
+    );
+
+    // Changing the deadline replaces the previously generated suffix cleanly.
+    const updatedDeadline = formatSelfContainedQuestionText({
+      title: withUtcUrl,
+      sourceUrl: "https://example.com/utc/video",
+      deadlineUnixSeconds: feb2_2027_utc,
+    });
+    expect(updatedDeadline).toBe(
+      "Will this video reach 10 comments (https://example.com/utc/video) before February 2, 2027, 12:30 UTC?"
+    );
+
+    // Generic "UTC" mention in title still embeds the exact formatted deadline.
+    const withGenericUtc = formatSelfContainedQuestionText({
+      title: "Will this video trend before Sunday UTC?",
+      sourceUrl: "https://tv.creativeplatform.xyz/discover/video-123",
+      deadlineUnixSeconds: jan1_2027_utc,
+    });
+    expect(withGenericUtc).toBe(
+      "Will this video trend before Sunday UTC (https://tv.creativeplatform.xyz/discover/video-123) before January 1, 2027, 00:00 UTC?"
+    );
+  });
 });

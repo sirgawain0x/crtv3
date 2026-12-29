@@ -43,6 +43,9 @@ export function buildCreativeTvVideoUrl(videoAssetId?: string | null): string | 
   return `https://tv.creativeplatform.xyz/discover/${encodeURIComponent(trimmed)}`;
 }
 
+const GENERATED_DEADLINE_SUFFIX_RE =
+  /\s+before\s+[A-Z][a-z]+\s+\d{1,2},\s+\d{4},\s+\d{2}:\d{2}\s+UTC$/;
+
 /**
  * Formats self-contained, juror-readable on-chain Reality.eth question text by
  * automatically embedding the canonical reference link (when provided) and
@@ -57,19 +60,23 @@ export function formatSelfContainedQuestionText(params: {
   if (!baseRaw) return "";
 
   const hadQuestionMark = baseRaw.endsWith("?");
-  let body = hadQuestionMark ? baseRaw.slice(0, -1).trim() : baseRaw;
+  let body = (hadQuestionMark ? baseRaw.slice(0, -1).trim() : baseRaw)
+    .replace(GENERATED_DEADLINE_SUFFIX_RE, "")
+    .trim();
+
   const referenceUrl = normalizeReferenceUrl(params.sourceUrl);
   if (referenceUrl && !body.includes(referenceUrl)) {
     body = `${body} (${referenceUrl})`;
   }
 
-  if (
-    Number.isFinite(params.deadlineUnixSeconds) &&
-    params.deadlineUnixSeconds > 0 &&
-    !/\bUTC\b/i.test(body)
-  ) {
-    body = `${body} before ${formatUtcDeadline(params.deadlineUnixSeconds)}`;
+  const hasDeadline =
+    Number.isFinite(params.deadlineUnixSeconds) && params.deadlineUnixSeconds > 0;
+  if (hasDeadline) {
+    const deadlineLabel = formatUtcDeadline(params.deadlineUnixSeconds);
+    if (!body.includes(deadlineLabel)) {
+      body = `${body} before ${deadlineLabel}`;
+    }
   }
 
-  return hadQuestionMark || /\bUTC\b/i.test(body) ? `${body}?` : body;
+  return hadQuestionMark || hasDeadline ? `${body}?` : body;
 }
