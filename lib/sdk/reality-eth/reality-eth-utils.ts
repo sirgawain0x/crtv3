@@ -89,8 +89,8 @@ export function validateQuestionData(questionData: QuestionData): { valid: boole
     return { valid: false, error: "Question title is required" };
   }
 
-  if (questionData.title.length > 200) {
-    return { valid: false, error: "Question title must be 200 characters or less" };
+  if (questionData.title.length > 400) {
+    return { valid: false, error: "Question title must be 400 characters or less" };
   }
 
   if (questionData.type === "single-select" || questionData.type === "multiple-select") {

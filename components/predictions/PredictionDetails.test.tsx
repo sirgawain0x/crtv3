@@ -3,20 +3,49 @@ import React, { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 const zero = '0x' + '0'.repeat(64);
-const state = vi.hoisted(() => ({ text: 'Will it ship?\u241fgeneral\u241fen_US', finalized: 2n, answer: ('0x' + '0'.repeat(64)) as string | null }));
+const state = vi.hoisted(() => ({
+  text: 'Will it ship?\u241fgeneral\u241fen_US',
+  token: 'ETH' as 'ETH' | 'USDC',
+  openingTs: 1n,
+  timeout: 1n,
+  finalized: 2n,
+  arbitrating: false,
+  bond: 0n,
+  answer: ('0x' + '0'.repeat(64)) as string | null,
+}));
 vi.mock('@/lib/sdk/reality-eth/reality-eth-question-wrapper', () => ({
-  getQuestion: async () => ({ question: state.text, template_id: 0n,
-    opening_ts: 1n, timeout: 1n, finalize_ts: state.finalized, is_pending_arbitration: false,
-    bounty: 0n, bond: 0n, min_bond: 0n, best_answer: '0x' + '0'.repeat(64), history_hash: '0x' + '0'.repeat(64) }),
+  getQuestion: async () => ({
+    question: state.text,
+    token: state.token,
+    template_id: 0n,
+    opening_ts: state.openingTs,
+    timeout: state.timeout,
+    finalize_ts: state.finalized,
+    is_pending_arbitration: state.arbitrating,
+    bounty: 0n,
+    bond: state.bond,
+    min_bond: 0n,
+    best_answer: '0x' + '0'.repeat(64),
+    history_hash: '0x' + '0'.repeat(64),
+  }),
   getFinalAnswer: async () => state.answer,
 }));
 vi.mock('graphql-request', () => ({ gql: (parts: TemplateStringsArray) => parts.join(''), request: async () => ({ question: { answers: [] } }) }));
-vi.mock('./BetForm', () => ({ BetForm: () => null }));
+vi.mock('./BetForm', () => ({ BetForm: () => <div>MOCK_BET_FORM</div> }));
 vi.mock('./ClaimWinningsCard', () => ({ ClaimWinningsCard: () => null }));
 vi.mock('./EvidenceSubmissionModal', () => ({ EvidenceSubmissionModal: () => null }));
 vi.mock('@/components/Videos/ShareDialog', () => ({ ShareDialog: () => null }));
 import { PredictionDetails } from './PredictionDetails';
-beforeEach(() => { state.text = 'Will it ship?\u241fgeneral\u241fen_US'; state.finalized = 2n; state.answer = zero; });
+beforeEach(() => {
+  state.text = 'Will it ship?\u241fgeneral\u241fen_US';
+  state.token = 'ETH';
+  state.openingTs = 1n;
+  state.timeout = 1n;
+  state.finalized = 2n;
+  state.arbitrating = false;
+  state.bond = 0n;
+  state.answer = zero;
+});
 afterEach(() => vi.unstubAllGlobals());
 async function withDetails(assertions: (container: HTMLDivElement) => void) {
   vi.stubGlobal('fetch', vi.fn().mockResolvedValue(Response.json({ metadata: null })));
@@ -52,5 +81,59 @@ it('does not offer an invented default prediction when verified text is unavaila
   await withDetails(container => {
     expect(container.textContent).toContain('Prediction text is temporarily unavailable');
     expect(container.textContent).not.toContain('Outcomes');
+  });
+});
+
+it('keeps unanswered USDC market open past opening_ts + timeout', async () => {
+  state.token = 'USDC';
+  state.openingTs = 1n;
+  state.timeout = 86_400n;
+  state.finalized = 0n;
+  state.answer = null;
+  await withDetails(container => {
+    expect(container.textContent).toContain('Open for Answers');
+    expect(container.textContent).toContain('MOCK_BET_FORM');
+    expect(container.textContent).not.toContain('This prediction is closed');
+  });
+});
+
+it('locks USDC answering before opening_ts with Awaiting Outcome notice', async () => {
+  const future = BigInt(Math.floor(Date.now() / 1000) + 3_600);
+  state.token = 'USDC';
+  state.openingTs = future;
+  state.timeout = 86_400n;
+  state.finalized = 0n;
+  state.answer = null;
+  await withDetails(container => {
+    expect(container.textContent).toContain('Awaiting Outcome');
+    expect(container.textContent).toContain('Answers are not open yet');
+    expect(container.textContent).not.toContain('MOCK_BET_FORM');
+  });
+});
+
+it('allows challenging during Finalizing when a newer answer reset finalize_ts', async () => {
+  const future = BigInt(Math.floor(Date.now() / 1000) + 3_600);
+  state.token = 'USDC';
+  state.openingTs = 1n;
+  state.timeout = 86_400n;
+  state.finalized = future;
+  state.bond = 1_000_000n;
+  state.answer = null;
+  await withDetails(container => {
+    expect(container.textContent).toContain('Finalizing');
+    expect(container.textContent).toContain('MOCK_BET_FORM');
+  });
+});
+
+it('locks answering during Kleros arbitration', async () => {
+  state.token = 'USDC';
+  state.openingTs = 1n;
+  state.timeout = 86_400n;
+  state.finalized = 0n;
+  state.arbitrating = true;
+  state.answer = null;
+  await withDetails(container => {
+    expect(container.textContent).toContain('Arbitration Pending');
+    expect(container.textContent).not.toContain('MOCK_BET_FORM');
   });
 });

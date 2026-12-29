@@ -15,6 +15,11 @@ import {
 } from "@/lib/predictions/parse-prediction-display";
 import { formatMarketAmount, marketToken } from "@/lib/sdk/reality-eth/market-token";
 import { type ListStakeSummary } from "@/lib/predictions/stake-stats";
+import {
+  classifyIndexedPredictionStripState,
+  hasIndexedAnswer,
+} from "@/lib/predictions/resolution-state";
+import { formatUtcDeadline } from "@/lib/predictions/question-formatting";
 import { GET_QUESTIONS } from "@/lib/sdk/reality-eth/reality-eth-subgraph";
 
 export type PredictionStripItem = {
@@ -55,10 +60,14 @@ type HydratedPrediction = {
   category: string;
   outcomes: string[];
   leadingLabel: string | null;
+  isScheduled: boolean;
+  isFinalizing: boolean;
+  isPendingArbitration: boolean;
+  needsResultCheck: boolean;
   isActive: boolean;
   isClosed: boolean;
   isResolved: boolean;
-  closingDate: string | null;
+  timingLabel: string | null;
   poolAmount: string | null;
 };
 
@@ -141,10 +150,14 @@ export function ActivePredictionsStrip({
           category: p.category ?? "general",
           outcomes: p.outcomes ?? ["Yes", "No"],
           leadingLabel: null,
+          isScheduled: false,
+          isFinalizing: false,
+          isPendingArbitration: false,
+          needsResultCheck: false,
           isActive: false,
           isClosed: false,
           isResolved: false,
-          closingDate: null,
+          timingLabel: null,
           poolAmount: null,
         }));
         if (!cancelled) {
@@ -206,24 +219,39 @@ export function ActivePredictionsStrip({
           language: string;
           description?: string;
         } = { ...display, outcomes };
-        const leadingLabel = q.best_answer
-          ? answerBytesToLabel(q.best_answer, enrichedDisplay)
-          : null;
+        const rawHasAnswer = hasIndexedAnswer({
+          lastBond: q.last_bond,
+          finalizeTs: q.finalize_ts,
+        });
+        const leadingLabel =
+          rawHasAnswer && q.best_answer
+            ? answerBytesToLabel(q.best_answer, enrichedDisplay)
+            : null;
 
         const now = Math.floor(Date.now() / 1000);
         const openingTs = Number(q.opening_ts);
         const timeout = Number(q.timeout);
         const finalizeTs = Number(q.finalize_ts ?? 0);
         const lastBondTs = Number(q.last_bond_ts ?? 0);
-        const inferredFinalizeTs =
-          lastBondTs > 0 && timeout > 0 ? lastBondTs + timeout : 0;
-        const effectiveFinalizeTs =
-          finalizeTs > 0 ? finalizeTs : inferredFinalizeTs;
-
-        const isClosed = timeout > 0 && openingTs + timeout <= now;
-        const isResolved =
-          Boolean(leadingLabel) && effectiveFinalizeTs > 0 && effectiveFinalizeTs <= now;
-        const isActive = !isClosed && !isResolved;
+        const {
+          inferredFinalizeTs,
+          effectiveFinalizeTs,
+          isResolved,
+          needsResultCheck,
+          lifecycle,
+        } = classifyIndexedPredictionStripState({
+          openingTs,
+          timeout,
+          finalizeTs,
+          lastBondTs,
+          lastBond: q.last_bond,
+          isPendingArbitration: Boolean(q.is_pending_arbitration),
+          hasLeadingLabel: Boolean(leadingLabel),
+          now,
+        });
+        const isScheduled = lifecycle.isScheduled;
+        const isClosed = isResolved || lifecycle.isPendingArbitration;
+        const isActive = lifecycle.canSubmitAnswer && !needsResultCheck;
 
         const stakeSummary = stats[q.id.toLowerCase()];
         const poolWei =
@@ -240,13 +268,24 @@ export function ActivePredictionsStrip({
           category: meta?.category ?? display.category,
           outcomes,
           leadingLabel,
+          isScheduled,
+          isFinalizing: lifecycle.isFinalizing,
+          isPendingArbitration: lifecycle.isPendingArbitration,
+          needsResultCheck,
           isActive,
           isClosed,
           isResolved,
-          closingDate:
-            timeout > 0
-              ? new Date((openingTs + timeout) * 1000).toLocaleString()
-              : null,
+          timingLabel: isScheduled
+            ? `Opens ${formatUtcDeadline(openingTs)}`
+            : isResolved && finalizeTs > 0
+              ? `Finalized ${formatUtcDeadline(finalizeTs)}`
+              : needsResultCheck && inferredFinalizeTs > 0
+                ? `Est. finalized ${formatUtcDeadline(inferredFinalizeTs)} (check on-chain)`
+                : lifecycle.isFinalizing && effectiveFinalizeTs > 0
+                  ? `Finalizes ${formatUtcDeadline(effectiveFinalizeTs)}`
+                  : timeout > 0
+                    ? `${Math.round(timeout / 3600)}h challenge after first answer`
+                    : null,
           poolAmount: poolWei != null ? `${formatMarketAmount(poolWei, marketToken(q.contract))} ${marketToken(q.contract)}` : null,
         };
       });
@@ -266,10 +305,14 @@ export function ActivePredictionsStrip({
         category: p.category ?? "general",
         outcomes: p.outcomes ?? ["Yes", "No"],
         leadingLabel: null,
+        isScheduled: false,
+        isFinalizing: false,
+        isPendingArbitration: false,
+        needsResultCheck: false,
         isActive: false,
         isClosed: false,
         isResolved: false,
-        closingDate: null,
+        timingLabel: null,
         poolAmount: null,
       }));
 
@@ -330,10 +373,21 @@ export function ActivePredictionsStrip({
                 <div className="flex-1 min-w-0">
                   <div className="flex flex-wrap items-center gap-2 mb-1.5">
                     <h4 className="font-semibold line-clamp-2">{p.title}</h4>
-                    {p.isActive && <Badge variant="default">Active</Badge>}
+                    {p.isPendingArbitration && (
+                      <Badge variant="destructive">Arbitration Pending</Badge>
+                    )}
                     {p.isResolved && <Badge variant="secondary">Resolved</Badge>}
-                    {p.isClosed && !p.isResolved && (
-                      <Badge variant="outline">Closed</Badge>
+                    {p.needsResultCheck && !p.isResolved && !p.isPendingArbitration && (
+                      <Badge variant="outline">Check result</Badge>
+                    )}
+                    {p.isScheduled && !p.isResolved && !p.isPendingArbitration && (
+                      <Badge variant="outline">Awaiting Outcome</Badge>
+                    )}
+                    {p.isFinalizing && !p.isResolved && !p.isPendingArbitration && (
+                      <Badge variant="outline">Finalizing</Badge>
+                    )}
+                    {p.isActive && !p.isFinalizing && (
+                      <Badge variant="default">Open for Answers</Badge>
                     )}
                     {p.category && (
                       <Badge variant="outline" className="text-xs">
@@ -347,15 +401,18 @@ export function ActivePredictionsStrip({
                     </p>
                   )}
                   <div className="flex flex-wrap items-center gap-3 text-xs text-muted-foreground mt-1">
-                    {p.closingDate && (
+                    {p.timingLabel && (
                       <span className="inline-flex items-center gap-1">
                         <Clock className="h-3 w-3" />
-                        Closes {p.closingDate}
+                        {p.timingLabel}
                       </span>
                     )}
                     {p.poolAmount && <span>Pool: {p.poolAmount}</span>}
-                    {p.leadingLabel && !p.isResolved && (
+                    {p.leadingLabel && !p.isResolved && !p.needsResultCheck && (
                       <span>Leading: {p.leadingLabel}</span>
+                    )}
+                    {p.leadingLabel && p.needsResultCheck && (
+                      <span>Indexed answer: {p.leadingLabel}</span>
                     )}
                     {p.leadingLabel && p.isResolved && (
                       <span>Result: {p.leadingLabel}</span>

@@ -26,6 +26,8 @@ import {
   computeStakeStats,
   type StakeStats,
 } from "@/lib/predictions/stake-stats";
+import { getRealityMarketLifecycle } from "@/lib/predictions/resolution-state";
+import { formatUtcDeadline } from "@/lib/predictions/question-formatting";
 import { BetForm } from "./BetForm";
 import { ClaimWinningsCard } from "./ClaimWinningsCard";
 import { Clock, Share2 } from "lucide-react";
@@ -281,13 +283,18 @@ export function PredictionDetails({ questionId }: PredictionDetailsProps) {
   const token: MarketToken = question.token ?? "ETH";
   const formatAmount = (amount: bigint) => formatMarketAmount(amount, token);
   const now = Math.floor(Date.now() / 1000);
-  const isActive =
-    question.opening_ts <= now &&
-    (question.timeout === 0 ||
-      question.opening_ts + question.timeout > now);
-  const isFinalizing = question.finalize_ts && question.finalize_ts > now;
-  const isPendingArbitration = question.is_pending_arbitration;
-  const isResolved = finalAnswer !== null;
+  const lifecycle = getRealityMarketLifecycle({
+    openingTs: question.opening_ts,
+    finalizeTs: question.finalize_ts ?? 0,
+    isPendingArbitration: question.is_pending_arbitration,
+    isResolved: finalAnswer !== null,
+    now,
+  });
+  const isScheduled = lifecycle.isScheduled;
+  const isFinalizing = lifecycle.isFinalizing;
+  const isPendingArbitration = lifecycle.isPendingArbitration;
+  const isResolved = finalAnswer !== null || lifecycle.isFinalized;
+  const canSubmitAnswer = lifecycle.canSubmitAnswer;
   const knownProxy = (token === "USDC" ? [usdcArbitrator()] : [REALITY_ETH_KLEROS_ORACLE_BASE, REALITY_ETH_KLEROS_PRECOG_BASE])
     .some(proxy => proxy && proxy.toLowerCase() === question.arbitrator?.toLowerCase());
 
@@ -313,10 +320,10 @@ export function PredictionDetails({ questionId }: PredictionDetailsProps) {
             <Badge variant="destructive">Arbitration Pending</Badge>
           ) : isFinalizing ? (
             <Badge className="bg-yellow-500 hover:bg-yellow-600">Finalizing</Badge>
-          ) : isActive ? (
-            <Badge className="bg-green-600 hover:bg-green-700">Active</Badge>
+          ) : isScheduled ? (
+            <Badge variant="outline">Awaiting Outcome</Badge>
           ) : (
-            <Badge variant="secondary">Closed</Badge>
+            <Badge className="bg-green-600 hover:bg-green-700">Open for Answers</Badge>
           )}
           {!isResolved && knownProxy && (
             <EvidenceSubmissionModal questionId={questionId} arbitrator={question.arbitrator} />
@@ -335,22 +342,19 @@ export function PredictionDetails({ questionId }: PredictionDetailsProps) {
           <div className="flex items-center gap-1">
             <Clock className="h-3 w-3" />
             <span>
-              Opened:{" "}
-              {new Date(Number(question.opening_ts) * 1000).toLocaleString()}
+              {isScheduled ? "Opens for answers: " : "Opened for answers: "}
+              {formatUtcDeadline(Number(question.opening_ts))}
             </span>
           </div>
-          {isActive && question.timeout > 0 && (
+          {question.timeout > 0 && (
             <div>
-              Closes:{" "}
-              {new Date(
-                (Number(question.opening_ts) + Number(question.timeout)) * 1000
-              ).toLocaleString()}
+              Challenge period: {Math.round(Number(question.timeout) / 3600)} hours (restarts per
+              answer)
             </div>
           )}
           {isFinalizing && question.finalize_ts && (
             <div className="font-semibold text-yellow-600 dark:text-yellow-400">
-              Finalizes:{" "}
-              {new Date(Number(question.finalize_ts) * 1000).toLocaleString()}
+              Finalizes: {formatUtcDeadline(Number(question.finalize_ts))}
             </div>
           )}
           {question.bounty && Number(question.bounty) > 0 && (
@@ -528,7 +532,7 @@ export function PredictionDetails({ questionId }: PredictionDetailsProps) {
         ))}
 
       {token === "ETH" && !isResolved && <p>Legacy ETH market. New predictions use USDC. Existing claims remain available after resolution.</p>}
-      {token === "USDC" && isActive && !isResolved && !isPendingArbitration && (
+      {token === "USDC" && canSubmitAnswer && (
         <Card className="p-6">
           <h2 className="text-lg font-bold mb-4">Place Your Bet</h2>
           <BetForm
@@ -539,17 +543,24 @@ export function PredictionDetails({ questionId }: PredictionDetailsProps) {
             minBond={question.min_bond}
             leadingBond={question.bond}
             leadingAnswerHex={question.best_answer}
+            openingTs={question.opening_ts}
           />
         </Card>
       )}
 
-      {!isActive && !isResolved && !isFinalizing && (
+      {isScheduled && !isResolved && (
         <Card className="p-4 bg-muted/40">
           <div className="text-muted-foreground">
-            This prediction is closed.{" "}
-            {isPendingArbitration
-              ? "It is currently in arbitration."
-              : "Waiting for resolution."}
+            Answers are not open yet. Answering opens once the market deadline passes on{" "}
+            <strong>{formatUtcDeadline(Number(question.opening_ts))}</strong>.
+          </div>
+        </Card>
+      )}
+
+      {isPendingArbitration && !isResolved && (
+        <Card className="p-4 bg-muted/40">
+          <div className="text-muted-foreground">
+            This prediction is currently in Kleros arbitration.
           </div>
         </Card>
       )}

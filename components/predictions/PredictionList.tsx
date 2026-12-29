@@ -35,7 +35,12 @@ import {
 } from "@/components/ui/select";
 import { useWalletStatus } from "@/lib/hooks/accountkit/useWalletStatus";
 import type { UserClaimStatus } from "@/lib/predictions/claim-status";
-import { hasIndexedAnswer, isPredictionResolutionConfirmed } from '@/lib/predictions/resolution-state';
+import {
+  getRealityMarketLifecycle,
+  hasIndexedAnswer,
+  isPredictionResolutionConfirmed,
+} from '@/lib/predictions/resolution-state';
+import { formatUtcDeadline } from "@/lib/predictions/question-formatting";
 import type { ListStakeSummary } from "@/lib/predictions/stake-stats";
 
 import { marketToken, formatMarketAmount, type MarketToken } from "@/lib/sdk/reality-eth/market-token";
@@ -583,10 +588,6 @@ export function PredictionList() {
           const now = Math.floor(Date.now() / 1000);
           const openingTs = Number(question.opening_ts);
           const timeout = Number(question.timeout);
-          const isActive =
-            openingTs <= now &&
-            (timeout === 0 || openingTs + timeout > now);
-          const isClosed = timeout > 0 && openingTs + timeout <= now;
           const finalizeTs = Number(question.finalize_ts ?? 0);
           const lastBondTs = Number(question.last_bond_ts ?? 0);
           // Creative subgraph only sets finalize_ts on LogFinalize; on-chain
@@ -602,37 +603,41 @@ export function PredictionList() {
             Number.isFinite(finalizeTs) && finalizeTs > 0
               ? finalizeTs
               : inferredFinalizeTs;
-          const isFinalizing =
-            Boolean(question.leadingLabel) &&
-            Number.isFinite(effectiveFinalizeTs) &&
-            effectiveFinalizeTs > now;
           const isResolved = isPredictionResolutionConfirmed({
             finalizeTs, now,
             isPendingArbitration: question.is_pending_arbitration,
             hasAnswer: Boolean(question.leadingLabel),
             claimStatus: claimStatusMap[question.id],
           });
+          const lifecycle = getRealityMarketLifecycle({
+            openingTs,
+            finalizeTs: Boolean(question.leadingLabel) ? effectiveFinalizeTs : 0,
+            isPendingArbitration: question.is_pending_arbitration,
+            isResolved,
+            now,
+          });
+          const isFinalizing = lifecycle.isFinalizing;
+          const isScheduled = lifecycle.isScheduled;
           const needsResultCheck = Boolean(question.leadingLabel) && !isResolved && inferredFinalizeTs > 0 && inferredFinalizeTs <= now;
 
-          const statusLabel = isResolved
-            ? "Resolved"
-            : needsResultCheck
-              ? "Check result"
-            : isFinalizing
-              ? "Finalizing"
-              : isActive
-                ? "Active"
-                : isClosed
-                  ? "Closed"
-                  : "Pending";
-          const statusVariant =
-            isResolved || isClosed
+          const statusLabel = lifecycle.isPendingArbitration
+            ? "Arbitration Pending"
+            : isResolved
+              ? "Resolved"
+              : needsResultCheck
+                ? "Check result"
+                : isScheduled
+                  ? "Awaiting Outcome"
+                  : isFinalizing
+                    ? "Finalizing"
+                    : "Open for Answers";
+          const statusVariant = lifecycle.isPendingArbitration
+            ? "destructive"
+            : isResolved
               ? "secondary"
-              : isActive
-                ? "default"
-                : isFinalizing
-                  ? "outline"
-                  : "outline";
+              : isScheduled || isFinalizing || needsResultCheck
+                ? "outline"
+                : "default";
 
           return (
             <Link
@@ -692,13 +697,13 @@ export function PredictionList() {
                       <div className="flex items-center gap-1">
                         <Clock className="h-3 w-3" />
                         <span>
-                          {Number(question.timeout) > 0
-                            ? `Closes: ${new Date(
-                                (Number(question.opening_ts) +
-                                  Number(question.timeout)) *
-                                  1000
-                              ).toLocaleString()}`
-                            : "No timeout"}
+                          {isScheduled
+                            ? `Opens: ${formatUtcDeadline(openingTs)}`
+                            : effectiveFinalizeTs > 0 && Boolean(question.leadingLabel)
+                              ? `${isResolved ? "Finalized" : "Finalizes"}: ${formatUtcDeadline(effectiveFinalizeTs)}`
+                              : Number(question.timeout) > 0
+                                ? `Challenge period: ${Math.round(Number(question.timeout) / 3600)}h after first answer`
+                                : "No timeout"}
                         </span>
                       </div>
                       {(() => {

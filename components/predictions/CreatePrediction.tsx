@@ -54,6 +54,14 @@ import {
   REALITY_QUESTION_TYPES,
   getRealityQuestionTypeOption,
 } from "@/lib/predictions/reality-question-types";
+import {
+  buildCreativeTvVideoUrl,
+  CHALLENGE_TIMEOUT_OPTIONS,
+  DEFAULT_CHALLENGE_TIMEOUT_SECONDS,
+  formatSelfContainedQuestionText,
+  formatUtcDeadline,
+  normalizeReferenceUrl,
+} from "@/lib/predictions/question-formatting";
 import { cn } from "@/lib/utils/utils";
 
 export type CreatePredictionProps = {
@@ -92,8 +100,10 @@ const predictionSchema = z.object({
     )
     .optional(),
   description: z.string().optional(),
+  referenceUrl: z.string().optional(),
   closeDate: z.string().min(1, "Close date is required"),
   closeTime: z.string().min(1, "Close time is required"),
+  challengeTimeoutSeconds: z.number().int().positive().optional(),
   minBondTier: z.enum(["casual", "creator", "brand", "custom"]).optional(),
   minBond: z.string().optional(),
   bounty: z.string().optional(),
@@ -248,8 +258,10 @@ function CreatePrediction({
       outcomes: [{ value: "Yes" }, { value: "No" }],
       category: defaultCategory,
       description: "",
+      referenceUrl: buildCreativeTvVideoUrl(videoAssetId) ?? "",
       closeDate: "",
       closeTime: "23:59",
+      challengeTimeoutSeconds: DEFAULT_CHALLENGE_TIMEOUT_SECONDS,
       minBondTier: "casual",
       minBond: "1",
       bounty: "0",
@@ -500,26 +512,16 @@ function CreatePrediction({
         logger.warn("Prediction gate skipped:", gateErr);
       }
 
-      const questionData: QuestionData = {
-        type: values.type,
-        title: values.title,
-        outcomes: finalOutcomes,
-        category,
-        description: values.description,
-        language: "en_US",
-      };
+      const rawReferenceUrl =
+        values.referenceUrl?.trim() || buildCreativeTvVideoUrl(videoAssetId) || "";
+      if (rawReferenceUrl && !normalizeReferenceUrl(rawReferenceUrl)) {
+        setFormError("Reference URL must start with https:// or http://.");
+        setIsSubmitting(false);
+        return;
+      }
 
-      const openingTs = Math.floor(Date.now() / 1000);
       const closeTs = getUnixTimestamp(values.closeDate, values.closeTime);
       const nowTs = Math.floor(Date.now() / 1000);
-
-      logger.debug("⏰ Time calculations:", {
-        openingTs,
-        closeTs,
-        nowTs,
-        closeDate: values.closeDate,
-        closeTime: values.closeTime,
-      });
 
       // Validate that close date/time is in the future
       if (closeTs === 0) {
@@ -529,21 +531,43 @@ function CreatePrediction({
       }
 
       if (closeTs <= nowTs) {
-        setFormError("Close date and time must be in the future.");
+        setFormError("Market deadline must be in the future.");
         setIsSubmitting(false);
         return;
       }
 
-      // Calculate timeout as the difference between opening time and close time (in seconds)
-      const timeout = closeTs - openingTs;
+      // Reality.eth opening_ts MUST be the market's deadline so answers only open
+      // once the outcome is known. timeout MUST be a fixed challenge period that
+      // restarts after every new answer.
+      const openingTs = closeTs;
+      const timeout =
+        values.challengeTimeoutSeconds ?? DEFAULT_CHALLENGE_TIMEOUT_SECONDS;
 
-      if (timeout <= 0) {
-        setFormError("Close date and time must be after the current time.");
-        setIsSubmitting(false);
-        return;
-      }
+      const formattedTitle = formatSelfContainedQuestionText({
+        title: values.title,
+        sourceUrl: rawReferenceUrl,
+        deadlineUnixSeconds: openingTs,
+      });
 
-      logger.debug("✅ Validation passed, timeout:", timeout);
+      const questionData: QuestionData = {
+        type: values.type,
+        title: formattedTitle,
+        outcomes: finalOutcomes,
+        category,
+        description: values.description,
+        language: "en_US",
+      };
+
+      logger.debug("⏰ Time calculations:", {
+        openingTs,
+        closeTs,
+        nowTs,
+        timeout,
+        closeDate: values.closeDate,
+        closeTime: values.closeTime,
+      });
+
+      logger.debug("✅ Validation passed, fixed challenge timeout:", timeout);
 
       const bounty = values.bounty ? parseUsdc(values.bounty) : 0n;
       const minBond = values.minBond?.trim() ? parseUsdc(values.minBond.trim()) : 0n;
@@ -596,7 +620,7 @@ function CreatePrediction({
           body: JSON.stringify({
             address,
             transactionHash: hash,
-            title: values.title,
+            title: formattedTitle,
             category,
             questionType: values.type,
             outcomes: finalOutcomes,
@@ -628,7 +652,7 @@ function CreatePrediction({
         toast.warning("Prediction created, but it may not appear on the video page.");
       }
       setCreatedMeta({
-        title: values.title,
+        title: formattedTitle,
         category,
         questionId: recData?.questionId ?? null,
       });
@@ -958,13 +982,31 @@ function CreatePrediction({
             )}
           />
 
-          <div className="grid grid-cols-2 gap-4">
+          <FormField
+            name="referenceUrl"
+            control={form.control}
+            render={({ field }) => (
+              <FormItem>
+                <FormLabel>Reference link (included on-chain for jurors)</FormLabel>
+                <FormControl>
+                  <Input
+                    type="url"
+                    placeholder="https://tv.creativeplatform.xyz/discover/…"
+                    {...field}
+                  />
+                </FormControl>
+                <FormMessage />
+              </FormItem>
+            )}
+          />
+
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
             <FormField
               name="closeDate"
               control={form.control}
               render={({ field }) => (
                 <FormItem>
-                  <FormLabel>Close Date</FormLabel>
+                  <FormLabel>Market Deadline Date</FormLabel>
                   <FormControl>
                     <Input type="date" {...field} />
                   </FormControl>
@@ -977,7 +1019,7 @@ function CreatePrediction({
               control={form.control}
               render={({ field }) => (
                 <FormItem>
-                  <FormLabel>Close Time</FormLabel>
+                  <FormLabel>Market Deadline Time</FormLabel>
                   <FormControl>
                     <Input type="time" {...field} />
                   </FormControl>
@@ -985,7 +1027,64 @@ function CreatePrediction({
                 </FormItem>
               )}
             />
+            <FormField
+              name="challengeTimeoutSeconds"
+              control={form.control}
+              render={({ field }) => (
+                <FormItem>
+                  <FormLabel>Challenge Period</FormLabel>
+                  <Select
+                    value={String(field.value ?? DEFAULT_CHALLENGE_TIMEOUT_SECONDS)}
+                    onValueChange={(value) => field.onChange(Number(value))}
+                  >
+                    <FormControl>
+                      <SelectTrigger>
+                        <SelectValue placeholder="24 hours" />
+                      </SelectTrigger>
+                    </FormControl>
+                    <SelectContent>
+                      {CHALLENGE_TIMEOUT_OPTIONS.map((opt) => (
+                        <SelectItem key={opt.seconds} value={String(opt.seconds)}>
+                          {opt.label}
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                  <FormMessage />
+                </FormItem>
+              )}
+            />
           </div>
+
+          {(() => {
+            const previewTitle = form.watch("title");
+            const previewUrl =
+              form.watch("referenceUrl") || buildCreativeTvVideoUrl(videoAssetId) || "";
+            const previewCloseTs = getUnixTimestamp(
+              form.watch("closeDate"),
+              form.watch("closeTime")
+            );
+            const previewTimeout =
+              form.watch("challengeTimeoutSeconds") ?? DEFAULT_CHALLENGE_TIMEOUT_SECONDS;
+            if (!previewTitle?.trim() || previewCloseTs <= 0) return null;
+            return (
+              <div className="rounded-md border bg-muted/50 p-3 text-xs text-muted-foreground space-y-1">
+                <p className="font-medium text-foreground">On-chain question preview</p>
+                <p className="break-words [overflow-wrap:anywhere]">
+                  {formatSelfContainedQuestionText({
+                    title: previewTitle,
+                    sourceUrl: previewUrl,
+                    deadlineUnixSeconds: previewCloseTs,
+                  })}
+                </p>
+                <p>
+                  Answers open: <strong>{formatUtcDeadline(previewCloseTs)}</strong> · Challenge
+                  period: <strong>{Math.round(previewTimeout / 3600)}h</strong> (restarts on each
+                  new answer)
+                </p>
+              </div>
+            );
+          })()}
 
           <div className="space-y-2">
             <FormLabel>Minimum Bond Tier (USDC)</FormLabel>
