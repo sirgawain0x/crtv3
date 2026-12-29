@@ -220,7 +220,8 @@ export function ActivePredictionsStrip({
         const effectiveFinalizeTs =
           finalizeTs > 0 ? finalizeTs : inferredFinalizeTs;
 
-        const isClosed = timeout > 0 && openingTs + timeout <= now;
+        const isScheduled = openingTs > now;
+        const isClosed = !isScheduled && timeout > 0 && openingTs + timeout <= now;
         const isResolved =
           Boolean(leadingLabel) && effectiveFinalizeTs > 0 && effectiveFinalizeTs <= now;
         const isActive = !isClosed && !isResolved;
@@ -244,9 +245,11 @@ export function ActivePredictionsStrip({
           isClosed,
           isResolved,
           closingDate:
-            timeout > 0
-              ? new Date((openingTs + timeout) * 1000).toLocaleString()
-              : null,
+            isScheduled
+              ? new Date(openingTs * 1000).toUTCString().replace("GMT", "UTC")
+              : timeout > 0
+                ? new Date((openingTs + timeout) * 1000).toUTCString().replace("GMT", "UTC")
+                : null,
           poolAmount: poolWei != null ? `${formatMarketAmount(poolWei, marketToken(q.contract))} ${marketToken(q.contract)}` : null,
         };
       });

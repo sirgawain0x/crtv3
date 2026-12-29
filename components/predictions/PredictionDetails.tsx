@@ -281,6 +281,7 @@ export function PredictionDetails({ questionId }: PredictionDetailsProps) {
   const token: MarketToken = question.token ?? "ETH";
   const formatAmount = (amount: bigint) => formatMarketAmount(amount, token);
   const now = Math.floor(Date.now() / 1000);
+  const isScheduled = question.opening_ts > now;
   const isActive =
     question.opening_ts <= now &&
     (question.timeout === 0 ||
@@ -314,7 +315,9 @@ export function PredictionDetails({ questionId }: PredictionDetailsProps) {
           ) : isFinalizing ? (
             <Badge className="bg-yellow-500 hover:bg-yellow-600">Finalizing</Badge>
           ) : isActive ? (
-            <Badge className="bg-green-600 hover:bg-green-700">Active</Badge>
+            <Badge className="bg-green-600 hover:bg-green-700">Open for Answers</Badge>
+          ) : isScheduled ? (
+            <Badge variant="outline">Awaiting Outcome</Badge>
           ) : (
             <Badge variant="secondary">Closed</Badge>
           )}
@@ -335,16 +338,16 @@ export function PredictionDetails({ questionId }: PredictionDetailsProps) {
           <div className="flex items-center gap-1">
             <Clock className="h-3 w-3" />
             <span>
-              Opened:{" "}
-              {new Date(Number(question.opening_ts) * 1000).toLocaleString()}
+              {isScheduled ? "Opens for answers: " : "Opened for answers: "}
+              {new Date(Number(question.opening_ts) * 1000)
+                .toUTCString()
+                .replace("GMT", "UTC")}
             </span>
           </div>
-          {isActive && question.timeout > 0 && (
+          {question.timeout > 0 && (
             <div>
-              Closes:{" "}
-              {new Date(
-                (Number(question.opening_ts) + Number(question.timeout)) * 1000
-              ).toLocaleString()}
+              Challenge period: {Math.round(Number(question.timeout) / 3600)} hours (restarts per
+              answer)
             </div>
           )}
           {isFinalizing && question.finalize_ts && (
