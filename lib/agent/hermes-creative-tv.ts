@@ -6,12 +6,60 @@ export type CreativeTvMessage = {
   content: string;
 };
 
+export type ClientChatMessage = {
+  role: 'user' | 'assistant';
+  content: string;
+};
+
 export type CreativeTvTask = 'show_notes' | 'curation' | 'thumbnail_tags' | 'chat';
 
 export interface CreativeTvChatResult {
   content: string;
   model: string;
   usage?: Record<string, unknown>;
+}
+
+export const MAX_AGENT_MESSAGES = 24;
+export const MAX_AGENT_MESSAGE_CHARS = 4000;
+
+const WALLET_ADDRESS_RE = /^0x[0-9a-f]{40}$/;
+
+/**
+ * Strips any client-supplied non-conversational roles (`system`, `developer`,
+ * `tool`, etc.), trims empties, enforces per-message length caps, and retains
+ * only the most recent MAX_AGENT_MESSAGES entries.
+ */
+export function sanitizeClientMessages(raw: unknown): ClientChatMessage[] {
+  if (!Array.isArray(raw)) return [];
+
+  const sanitized: ClientChatMessage[] = [];
+  for (const item of raw) {
+    if (!item || typeof item !== 'object') continue;
+    const role = (item as { role?: unknown }).role;
+    const content = (item as { content?: unknown }).content;
+    if (role !== 'user' && role !== 'assistant') continue;
+    if (typeof content !== 'string') continue;
+    const trimmed = content.trim();
+    if (!trimmed) continue;
+    sanitized.push({
+      role,
+      content: trimmed.slice(0, MAX_AGENT_MESSAGE_CHARS),
+    });
+  }
+
+  return sanitized.slice(-MAX_AGENT_MESSAGES);
+}
+
+/**
+ * Produces the canonical Hermes user/memory scope bound strictly to a
+ * cryptographically verified wallet address.
+ */
+export function scopeCreativeTvUser(verifiedWalletAddress: string): string {
+  const normalized = verifiedWalletAddress.trim().toLowerCase();
+  if (!WALLET_ADDRESS_RE.test(normalized)) {
+    throw new Error('Verified wallet address is required to scope Hermes memory');
+  }
+  return `crtv:wallet:${normalized}`;
 }
 
 export function getHermesGatewayUrl(): string {
@@ -27,13 +75,14 @@ export function isHermesCreativeTvConfigured(): boolean {
 
 export async function chatWithCreativeTv(
   messages: CreativeTvMessage[],
-  options?: { user?: string; signal?: AbortSignal },
+  options: { user: string; signal?: AbortSignal },
 ): Promise<CreativeTvChatResult> {
   const apiKey = process.env.HERMES_GATEWAY_API_KEY?.trim();
   if (!apiKey) {
     throw new Error('HERMES_GATEWAY_API_KEY is not configured');
   }
 
+  const scopedUser = scopeCreativeTvUser(options.user);
   const endpoint = `${getHermesGatewayUrl()}/v1/internal/creative-tv`;
   const response = await fetch(endpoint, {
     method: 'POST',
@@ -43,9 +92,11 @@ export async function chatWithCreativeTv(
     },
     body: JSON.stringify({
       messages,
-      ...(options?.user ? { user: options.user } : {}),
+      user: scopedUser,
     }),
-    signal: options?.signal ? AbortSignal.any([options.signal, AbortSignal.timeout(95_000)]) : AbortSignal.timeout(95_000),
+    signal: options.signal
+      ? AbortSignal.any([options.signal, AbortSignal.timeout(95_000)])
+      : AbortSignal.timeout(95_000),
   });
 
   const text = await response.text();
@@ -79,8 +130,8 @@ export async function runCreativeTvWorkflow(input: {
   transcript?: string;
   videoUrl?: string;
   tags?: string[];
-  messages?: CreativeTvMessage[];
-  user?: string;
+  messages?: unknown;
+  user: string;
   signal?: AbortSignal;
 }): Promise<{
   ok: true;
@@ -89,12 +140,20 @@ export async function runCreativeTvWorkflow(input: {
   content: string;
   usage?: Record<string, unknown>;
 }> {
-  if (input.task === 'chat' && Array.isArray(input.messages) && input.messages.length > 0) {
-    const res = await chatWithCreativeTv(input.messages, {
+  const clientMessages = sanitizeClientMessages(input.messages);
+
+  if (input.task === 'chat' && clientMessages.length > 0) {
+    const res = await chatWithCreativeTv(clientMessages, {
       user: input.user,
       signal: input.signal,
     });
-    return { ok: true, model: res.model, task: input.task, content: res.content, usage: res.usage };
+    return {
+      ok: true,
+      model: res.model,
+      task: input.task,
+      content: res.content,
+      usage: res.usage,
+    };
   }
 
   const taskInstructions: Record<Exclude<CreativeTvTask, 'chat'>, string> = {
@@ -114,9 +173,9 @@ export async function runCreativeTvWorkflow(input: {
     input.transcript?.trim() ? `Transcript / Notes:\n${input.transcript.trim()}` : '',
   ].filter(Boolean);
 
-  const userMessages: CreativeTvMessage[] =
-    Array.isArray(input.messages) && input.messages.length > 0
-      ? input.messages
+  const userMessages: ClientChatMessage[] =
+    clientMessages.length > 0
+      ? clientMessages
       : [{ role: 'user', content: metadataLines.join('\n\n') }];
 
   const result = await chatWithCreativeTv(

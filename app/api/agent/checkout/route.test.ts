@@ -1,0 +1,128 @@
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { NextRequest } from "next/server";
+
+const OWNER = "0xcccccccccccccccccccccccccccccccccccccccc";
+const ORDER_ID = "11111111-1111-4111-8111-111111111111";
+const TX_HASH = "0x" + "a".repeat(64);
+
+const mocks = vi.hoisted(() => ({
+  requireWalletAuth: vi.fn(),
+  getEntitlement: vi.fn(),
+  createQuote: vi.fn(),
+  verifyPayment: vi.fn(),
+}));
+
+vi.mock("@/lib/middleware/botIdGuard", () => ({
+  requireHumanOrVerifiedBot: vi.fn(async () => ({ allowed: true })),
+}));
+
+vi.mock("@/lib/middleware/rateLimit", () => ({
+  rateLimiters: { standard: vi.fn(async () => null) },
+}));
+
+vi.mock("@/lib/auth/require-wallet", () => ({
+  requireWalletAuth: (...args: unknown[]) => mocks.requireWalletAuth(...args),
+}));
+
+vi.mock("@/lib/agent/crtvai-billing", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/agent/crtvai-billing")>();
+  return {
+    ...actual,
+    getWalletAgentEntitlement: (...args: unknown[]) => mocks.getEntitlement(...args),
+    createCrtvaiOrderQuote: (...args: unknown[]) => mocks.createQuote(...args),
+    verifyCrtvaiOrderPayment: (...args: unknown[]) => mocks.verifyPayment(...args),
+  };
+});
+
+vi.mock("@/lib/utils/logger", () => ({
+  serverLogger: { error: vi.fn(), warn: vi.fn(), info: vi.fn(), debug: vi.fn() },
+}));
+
+import { POST } from "./route";
+
+function checkoutReq(body: Record<string, unknown>) {
+  return new NextRequest("http://localhost/api/agent/checkout", {
+    method: "POST",
+    body: JSON.stringify(body),
+    headers: { "Content-Type": "application/json" },
+  });
+}
+
+describe("agent checkout POST", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mocks.requireWalletAuth.mockResolvedValue({ address: OWNER });
+    mocks.getEntitlement.mockResolvedValue({ remainingFree: 3, availableCredits: 0, isMember: false });
+    mocks.createQuote.mockResolvedValue({
+      id: ORDER_ID,
+      payer: OWNER,
+      treasury: "0xf46F1BA19A9280F752a451d0973b047D81c63D70",
+      amount: "1000000000000000000",
+      balance: "2000000000000000000",
+      usdcBalance: "5000000",
+      mintEstimate: "20000000000000000000",
+      expires: Math.floor(Date.now() / 1000) + 75,
+      priceUsd: "0.05",
+      tokenAddress: "0xecb695544a3d2a64d579b3828f3f60f6932f4846",
+      tokenSymbol: "CRTVAI",
+    });
+    mocks.verifyPayment.mockResolvedValue({ verified: true });
+  });
+
+  it("rejects unauthenticated requests with 401", async () => {
+    mocks.requireWalletAuth.mockRejectedValueOnce(
+      Object.assign(new Error("Missing wallet auth headers"), { status: 401 }),
+    );
+    const res = await POST(checkoutReq({ action: "status" }));
+    expect(res.status).toBe(401);
+  });
+
+  it("returns wallet-bound entitlement status", async () => {
+    const res = await POST(checkoutReq({ action: "status" }));
+    expect(res.status).toBe(200);
+    const data = await res.json();
+    expect(data.remainingFree).toBe(3);
+    expect(data.priceUsd).toBe("0.05");
+    expect(data.tokenSymbol).toBe("CRTVAI");
+    expect(mocks.getEntitlement).toHaveBeenCalledWith(OWNER);
+  });
+
+  it("creates a CRTVAI order quote bound to the verified wallet", async () => {
+    const res = await POST(checkoutReq({ action: "quote" }));
+    expect(res.status).toBe(200);
+    const data = await res.json();
+    expect(data.id).toBe(ORDER_ID);
+    expect(mocks.createQuote).toHaveBeenCalledWith(OWNER);
+  });
+
+  it("verifies a matching CRTVAI transfer and returns updated entitlement", async () => {
+    mocks.getEntitlement.mockResolvedValueOnce({ remainingFree: 0, availableCredits: 1, isMember: false });
+    const res = await POST(
+      checkoutReq({ action: "verify", orderId: ORDER_ID, transactionHash: TX_HASH }),
+    );
+    expect(res.status).toBe(200);
+    const data = await res.json();
+    expect(data.verified).toBe(true);
+    expect(data.entitlement.availableCredits).toBe(1);
+    expect(mocks.verifyPayment).toHaveBeenCalledWith(OWNER, {
+      orderId: ORDER_ID,
+      transactionHash: TX_HASH,
+    });
+  });
+
+  it("returns 409 when transfer does not match the order for the authenticated wallet", async () => {
+    mocks.verifyPayment.mockResolvedValueOnce({ verified: false, error: "Order not found" });
+    const res = await POST(
+      checkoutReq({ action: "verify", orderId: ORDER_ID, transactionHash: TX_HASH }),
+    );
+    expect(res.status).toBe(409);
+  });
+
+  it("returns 400 on malformed transaction hash", async () => {
+    const res = await POST(
+      checkoutReq({ action: "verify", orderId: ORDER_ID, transactionHash: "0xbad" }),
+    );
+    expect(res.status).toBe(400);
+    expect(mocks.verifyPayment).not.toHaveBeenCalled();
+  });
+});

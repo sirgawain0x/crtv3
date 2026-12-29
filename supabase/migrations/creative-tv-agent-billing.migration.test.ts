@@ -1,0 +1,195 @@
+import { PGlite } from "@electric-sql/pglite";
+import { readFileSync } from "node:fs";
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+
+const db = new PGlite();
+const WALLET_A = "0x" + "1".repeat(40);
+const WALLET_B = "0x" + "2".repeat(40);
+const TREASURY = "0x" + "9".repeat(40);
+const TX_LOG_1 = `0x${"a".repeat(64)}:0`;
+const ORDER_1 = "11111111-1111-4111-8111-111111111111";
+const ORDER_2 = "22222222-2222-4222-8222-222222222222";
+
+type ReserveRow = {
+  granted: boolean;
+  source: string;
+  remaining_free: number;
+  available_credits: number;
+  order_id: string | null;
+  lease_id: string | null;
+};
+
+type EntitlementRow = {
+  remaining_free: number;
+  available_credits: number;
+  is_member: boolean;
+};
+
+beforeAll(async () => {
+  await db.exec(`
+    create role anon;
+    create role authenticated;
+    create role service_role bypassrls;
+  `);
+  await db.exec(
+    readFileSync(
+      new URL("./20261229000001_creative_tv_agent_billing.sql", import.meta.url),
+      "utf8",
+    ),
+  );
+}, 30_000);
+
+afterAll(() => db.close());
+
+beforeEach(async () => {
+  await db.exec(`
+    truncate table public.creative_tv_agent_orders;
+    truncate table public.creative_tv_agent_usage;
+  `);
+});
+
+describe("creative_tv_agent_billing migration", () => {
+  it("grants exactly 3 free starter turns and rejects the 4th", async () => {
+    for (let expectedRemaining = 2; expectedRemaining >= 0; expectedRemaining--) {
+      const { rows } = await db.query<ReserveRow>(
+        "select * from public.reserve_creative_tv_agent_turn($1, 'creative-guide', 3, 120)",
+        [WALLET_A],
+      );
+      expect(rows[0]).toMatchObject({
+        granted: true,
+        source: "free",
+        remaining_free: expectedRemaining,
+        available_credits: 0,
+        order_id: null,
+        lease_id: null,
+      });
+    }
+
+    const fourth = await db.query<ReserveRow>(
+      "select * from public.reserve_creative_tv_agent_turn($1, 'creative-tv', 3, 120)",
+      [WALLET_A],
+    );
+    expect(fourth.rows[0]).toMatchObject({
+      granted: false,
+      source: "none",
+      remaining_free: 0,
+      available_credits: 0,
+    });
+  });
+
+  it("restores a free starter turn when finalized as failed", async () => {
+    await db.query("select * from public.reserve_creative_tv_agent_turn($1, 'creative-guide', 3, 120)", [WALLET_A]);
+    await db.query("select public.finalize_creative_tv_agent_turn($1, 'free', null, null, false)", [WALLET_A]);
+
+    const ent = await db.query<EntitlementRow>(
+      "select * from public.get_creative_tv_agent_entitlement($1, 3)",
+      [WALLET_A],
+    );
+    expect(ent.rows[0]).toEqual({
+      remaining_free: 3,
+      available_credits: 0,
+      is_member: false,
+    });
+  });
+
+  it("leases verified CRTVAI credit once, prevents double-spend, releases on failure, and consumes on success", async () => {
+    await db.query(
+      "insert into public.creative_tv_agent_usage (wallet_address, used, member) values ($1, 3, false)",
+      [WALLET_A],
+    );
+    await db.query(
+      `insert into public.creative_tv_agent_orders
+        (id, wallet_address, treasury, amount, start_block, expires, tx_log_key)
+       values ($1, $2, $3, '1000000000000000000', 100, 9999999999, $4)`,
+      [ORDER_1, WALLET_A, TREASURY, TX_LOG_1],
+    );
+
+    const first = await db.query<ReserveRow>(
+      "select * from public.reserve_creative_tv_agent_turn($1, 'creative-tv', 3, 120)",
+      [WALLET_A],
+    );
+    expect(first.rows[0].granted).toBe(true);
+    expect(first.rows[0].source).toBe("credit");
+    expect(first.rows[0].order_id).toBe(ORDER_1);
+    expect(first.rows[0].lease_id).toBeTruthy();
+
+    // Concurrent reservation cannot double-spend the leased credit.
+    const second = await db.query<ReserveRow>(
+      "select * from public.reserve_creative_tv_agent_turn($1, 'creative-guide', 3, 120)",
+      [WALLET_A],
+    );
+    expect(second.rows[0].granted).toBe(false);
+    expect(second.rows[0].source).toBe("none");
+
+    // Failed wallet B finalize attempt cannot touch wallet A's lease.
+    const spoofedFinalize = await db.query<{ finalize_creative_tv_agent_turn: boolean }>(
+      "select public.finalize_creative_tv_agent_turn($1, 'credit', $2, $3, true)",
+      [WALLET_B, ORDER_1, first.rows[0].lease_id],
+    );
+    expect(spoofedFinalize.rows[0].finalize_creative_tv_agent_turn).toBe(false);
+
+    // Release on upstream failure.
+    await db.query(
+      "select public.finalize_creative_tv_agent_turn($1, 'credit', $2, $3, false)",
+      [WALLET_A, ORDER_1, first.rows[0].lease_id],
+    );
+
+    // Re-reserve and succeed -> marks spent.
+    const retry = await db.query<ReserveRow>(
+      "select * from public.reserve_creative_tv_agent_turn($1, 'creative-tv', 3, 120)",
+      [WALLET_A],
+    );
+    expect(retry.rows[0].granted).toBe(true);
+    expect(retry.rows[0].order_id).toBe(ORDER_1);
+
+    await db.query(
+      "select public.finalize_creative_tv_agent_turn($1, 'credit', $2, $3, true)",
+      [WALLET_A, ORDER_1, retry.rows[0].lease_id],
+    );
+
+    const afterSpent = await db.query<ReserveRow>(
+      "select * from public.reserve_creative_tv_agent_turn($1, 'creative-tv', 3, 120)",
+      [WALLET_A],
+    );
+    expect(afterSpent.rows[0].granted).toBe(false);
+  });
+
+  it("rejects duplicate tx_log_key across orders and wallets", async () => {
+    await db.query(
+      `insert into public.creative_tv_agent_orders
+        (id, wallet_address, treasury, amount, start_block, expires, tx_log_key)
+       values ($1, $2, $3, '1000', 10, 9999999999, $4)`,
+      [ORDER_1, WALLET_A, TREASURY, TX_LOG_1],
+    );
+
+    await expect(
+      db.query(
+        `insert into public.creative_tv_agent_orders
+          (id, wallet_address, treasury, amount, start_block, expires, tx_log_key)
+         values ($1, $2, $3, '1000', 10, 9999999999, $4)`,
+        [ORDER_2, WALLET_B, TREASURY, TX_LOG_1],
+      ),
+    ).rejects.toThrow(/duplicate key value/i);
+  });
+
+  it("denies anon and authenticated roles access to tables and RPC functions", async () => {
+    for (const role of ["anon", "authenticated"]) {
+      await db.exec(`set role ${role}`);
+      try {
+        await expect(db.query("select * from public.creative_tv_agent_usage")).rejects.toThrow(/permission denied/i);
+        await expect(db.query("select * from public.creative_tv_agent_orders")).rejects.toThrow(/permission denied/i);
+        await expect(
+          db.query("select * from public.get_creative_tv_agent_entitlement($1, 3)", [WALLET_A]),
+        ).rejects.toThrow(/permission denied/i);
+        await expect(
+          db.query("select * from public.reserve_creative_tv_agent_turn($1, 'creative-tv', 3, 120)", [WALLET_A]),
+        ).rejects.toThrow(/permission denied/i);
+        await expect(
+          db.query("select public.finalize_creative_tv_agent_turn($1, 'free', null, null, false)", [WALLET_A]),
+        ).rejects.toThrow(/permission denied/i);
+      } finally {
+        await db.exec("reset role");
+      }
+    }
+  });
+});

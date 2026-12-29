@@ -7,9 +7,10 @@ import { serverLogger } from '@/lib/utils/logger';
 import {
   isHermesCreativeTvConfigured,
   runCreativeTvWorkflow,
-  type CreativeTvMessage,
+  sanitizeClientMessages,
   type CreativeTvTask,
 } from '@/lib/agent/hermes-creative-tv';
+import { withAgentTurnEntitlement } from '@/lib/agent/crtvai-billing';
 
 const ALLOWED_TASKS: ReadonlySet<CreativeTvTask> = new Set([
   'show_notes',
@@ -30,7 +31,7 @@ export async function POST(req: NextRequest) {
     const wallet = await requireWalletAuth(req);
     verifiedAddress = wallet.address;
   } catch (err) {
-    const status = err instanceof Error && 'status' in err ? (err as any).status : 401;
+    const status = err instanceof Error && 'status' in err ? (err as { status: number }).status : 401;
     const message = err instanceof Error ? err.message : 'Wallet authentication required';
     return withPlatformApiPaymentHeaders(NextResponse.json({ error: message }, { status }), botGuard);
   }
@@ -45,16 +46,8 @@ export async function POST(req: NextRequest) {
   const rawTask = typeof body.task === 'string' ? (body.task.trim() as CreativeTvTask) : 'chat';
   const task: CreativeTvTask = ALLOWED_TASKS.has(rawTask) ? rawTask : 'chat';
 
-  const messages = Array.isArray(body.messages)
-    ? (body.messages.filter(
-        (m): m is CreativeTvMessage =>
-          Boolean(m) &&
-          typeof m === 'object' &&
-          ((m as any).role === 'user' || (m as any).role === 'assistant' || (m as any).role === 'system') &&
-          typeof (m as any).content === 'string' &&
-          (m as any).content.trim().length > 0,
-      ) as CreativeTvMessage[])
-    : [];
+  // Strip client-supplied `system` (and any non-user/assistant) roles strictly.
+  const messages = sanitizeClientMessages(body.messages);
 
   const title = typeof body.title === 'string' ? body.title.trim() : '';
   const description = typeof body.description === 'string' ? body.description.trim() : '';
@@ -78,22 +71,31 @@ export async function POST(req: NextRequest) {
     ), botGuard);
   }
 
-  try {
-    const result = await runCreativeTvWorkflow({
-      task,
-      title,
-      description,
-      transcript,
-      videoUrl,
-      tags,
-      messages,
-      user: verifiedAddress,
-      signal: req.signal,
-    });
-    return withPlatformApiPaymentHeaders(NextResponse.json(result), botGuard);
-  } catch (error) {
-    serverLogger.error('[CreativeTV] Hermes creative-tv workflow error:', error);
-    const message = error instanceof Error ? error.message : 'Creative TV request failed';
-    return withPlatformApiPaymentHeaders(NextResponse.json({ error: message }, { status: 502 }), botGuard);
-  }
+  // Reserve a free starter turn or verified CRTVAI credit bound to verifiedAddress.
+  // Any client-supplied body.user / body.address / body.sessionId is ignored.
+  const response = await withAgentTurnEntitlement(
+    { walletAddress: verifiedAddress, route: 'creative-tv' },
+    async () => {
+      try {
+        const result = await runCreativeTvWorkflow({
+          task,
+          title,
+          description,
+          transcript,
+          videoUrl,
+          tags,
+          messages,
+          user: verifiedAddress,
+          signal: req.signal,
+        });
+        return NextResponse.json(result);
+      } catch (error) {
+        serverLogger.error('[CreativeTV] Hermes creative-tv workflow error:', error);
+        const message = error instanceof Error ? error.message : 'Creative TV request failed';
+        return NextResponse.json({ error: message }, { status: 502 });
+      }
+    },
+  );
+
+  return withPlatformApiPaymentHeaders(response, botGuard);
 }
