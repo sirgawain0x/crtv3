@@ -1,5 +1,9 @@
 import { describe, expect, it } from 'vitest';
-import { hasIndexedAnswer, isPredictionResolutionConfirmed } from './resolution-state';
+import {
+  getRealityMarketLifecycle,
+  hasIndexedAnswer,
+  isPredictionResolutionConfirmed,
+} from './resolution-state';
 const input = { finalizeTs: 0, now: 1000, isPendingArbitration: false, hasAnswer: true };
 describe('prediction resolution confirmation', () => {
   it('does not mistake an indexer default answer and creation timestamp for a submitted answer', () => {
@@ -20,5 +24,37 @@ describe('prediction resolution confirmation', () => {
   });
   it('does not announce a final answer during arbitration', () => {
     expect(isPredictionResolutionConfirmed({ ...input, finalizeTs: 500, isPendingArbitration: true })).toBe(false);
+  });
+});
+
+describe('getRealityMarketLifecycle', () => {
+  it('locks answers while opening_ts is in the future', () => {
+    expect(
+      getRealityMarketLifecycle({ openingTs: 200_000, finalizeTs: 0, isPendingArbitration: false, now: 100_000 }),
+    ).toMatchObject({ phase: 'scheduled', canSubmitAnswer: false, isScheduled: true });
+  });
+
+  it('keeps unanswered questions open well past opening_ts + timeout', () => {
+    expect(
+      getRealityMarketLifecycle({ openingTs: 1_000, finalizeTs: 0, isPendingArbitration: false, now: 500_000 }),
+    ).toMatchObject({ phase: 'open', canSubmitAnswer: true, isFinalized: false });
+  });
+
+  it('keeps answered markets challengeable while finalize_ts is in the future', () => {
+    expect(
+      getRealityMarketLifecycle({ openingTs: 1_000, finalizeTs: 600_000, isPendingArbitration: false, now: 500_000 }),
+    ).toMatchObject({ phase: 'finalizing', canSubmitAnswer: true, isFinalizing: true });
+  });
+
+  it('locks answers during Kleros arbitration even if finalize_ts elapsed', () => {
+    expect(
+      getRealityMarketLifecycle({ openingTs: 1_000, finalizeTs: 2_000, isPendingArbitration: true, now: 500_000 }),
+    ).toMatchObject({ phase: 'arbitration', canSubmitAnswer: false, isPendingArbitration: true });
+  });
+
+  it('finalizes when finalize_ts has elapsed without arbitration', () => {
+    expect(
+      getRealityMarketLifecycle({ openingTs: 1_000, finalizeTs: 400_000, isPendingArbitration: false, now: 500_000 }),
+    ).toMatchObject({ phase: 'finalized', canSubmitAnswer: false, isFinalized: true });
   });
 });

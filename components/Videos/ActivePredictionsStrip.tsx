@@ -15,6 +15,8 @@ import {
 } from "@/lib/predictions/parse-prediction-display";
 import { formatMarketAmount, marketToken } from "@/lib/sdk/reality-eth/market-token";
 import { type ListStakeSummary } from "@/lib/predictions/stake-stats";
+import { getRealityMarketLifecycle } from "@/lib/predictions/resolution-state";
+import { formatUtcDeadline } from "@/lib/predictions/question-formatting";
 import { GET_QUESTIONS } from "@/lib/sdk/reality-eth/reality-eth-subgraph";
 
 export type PredictionStripItem = {
@@ -55,10 +57,13 @@ type HydratedPrediction = {
   category: string;
   outcomes: string[];
   leadingLabel: string | null;
+  isScheduled: boolean;
+  isFinalizing: boolean;
+  isPendingArbitration: boolean;
   isActive: boolean;
   isClosed: boolean;
   isResolved: boolean;
-  closingDate: string | null;
+  timingLabel: string | null;
   poolAmount: string | null;
 };
 
@@ -141,10 +146,13 @@ export function ActivePredictionsStrip({
           category: p.category ?? "general",
           outcomes: p.outcomes ?? ["Yes", "No"],
           leadingLabel: null,
+          isScheduled: false,
+          isFinalizing: false,
+          isPendingArbitration: false,
           isActive: false,
           isClosed: false,
           isResolved: false,
-          closingDate: null,
+          timingLabel: null,
           poolAmount: null,
         }));
         if (!cancelled) {
@@ -220,11 +228,18 @@ export function ActivePredictionsStrip({
         const effectiveFinalizeTs =
           finalizeTs > 0 ? finalizeTs : inferredFinalizeTs;
 
-        const isScheduled = openingTs > now;
-        const isClosed = !isScheduled && timeout > 0 && openingTs + timeout <= now;
         const isResolved =
-          Boolean(leadingLabel) && effectiveFinalizeTs > 0 && effectiveFinalizeTs <= now;
-        const isActive = !isClosed && !isResolved;
+          Boolean(leadingLabel) && effectiveFinalizeTs > 0 && effectiveFinalizeTs <= now && !q.is_pending_arbitration;
+        const lifecycle = getRealityMarketLifecycle({
+          openingTs,
+          finalizeTs: Boolean(leadingLabel) ? effectiveFinalizeTs : 0,
+          isPendingArbitration: Boolean(q.is_pending_arbitration),
+          isResolved,
+          now,
+        });
+        const isScheduled = lifecycle.isScheduled;
+        const isClosed = lifecycle.isFinalized || lifecycle.isPendingArbitration;
+        const isActive = lifecycle.canSubmitAnswer;
 
         const stakeSummary = stats[q.id.toLowerCase()];
         const poolWei =
@@ -241,14 +256,18 @@ export function ActivePredictionsStrip({
           category: meta?.category ?? display.category,
           outcomes,
           leadingLabel,
+          isScheduled,
+          isFinalizing: lifecycle.isFinalizing,
+          isPendingArbitration: lifecycle.isPendingArbitration,
           isActive,
           isClosed,
           isResolved,
-          closingDate:
-            isScheduled
-              ? new Date(openingTs * 1000).toUTCString().replace("GMT", "UTC")
+          timingLabel: isScheduled
+            ? `Opens ${formatUtcDeadline(openingTs)}`
+            : Boolean(leadingLabel) && effectiveFinalizeTs > 0
+              ? `${isResolved ? "Finalized" : "Finalizes"} ${formatUtcDeadline(effectiveFinalizeTs)}`
               : timeout > 0
-                ? new Date((openingTs + timeout) * 1000).toUTCString().replace("GMT", "UTC")
+                ? `${Math.round(timeout / 3600)}h challenge after first answer`
                 : null,
           poolAmount: poolWei != null ? `${formatMarketAmount(poolWei, marketToken(q.contract))} ${marketToken(q.contract)}` : null,
         };
@@ -269,10 +288,13 @@ export function ActivePredictionsStrip({
         category: p.category ?? "general",
         outcomes: p.outcomes ?? ["Yes", "No"],
         leadingLabel: null,
+        isScheduled: false,
+        isFinalizing: false,
+        isPendingArbitration: false,
         isActive: false,
         isClosed: false,
         isResolved: false,
-        closingDate: null,
+        timingLabel: null,
         poolAmount: null,
       }));
 
@@ -333,10 +355,18 @@ export function ActivePredictionsStrip({
                 <div className="flex-1 min-w-0">
                   <div className="flex flex-wrap items-center gap-2 mb-1.5">
                     <h4 className="font-semibold line-clamp-2">{p.title}</h4>
-                    {p.isActive && <Badge variant="default">Active</Badge>}
+                    {p.isPendingArbitration && (
+                      <Badge variant="destructive">Arbitration Pending</Badge>
+                    )}
                     {p.isResolved && <Badge variant="secondary">Resolved</Badge>}
-                    {p.isClosed && !p.isResolved && (
-                      <Badge variant="outline">Closed</Badge>
+                    {p.isScheduled && !p.isResolved && !p.isPendingArbitration && (
+                      <Badge variant="outline">Awaiting Outcome</Badge>
+                    )}
+                    {p.isFinalizing && !p.isResolved && !p.isPendingArbitration && (
+                      <Badge variant="outline">Finalizing</Badge>
+                    )}
+                    {p.isActive && !p.isFinalizing && (
+                      <Badge variant="default">Open for Answers</Badge>
                     )}
                     {p.category && (
                       <Badge variant="outline" className="text-xs">
@@ -350,10 +380,10 @@ export function ActivePredictionsStrip({
                     </p>
                   )}
                   <div className="flex flex-wrap items-center gap-3 text-xs text-muted-foreground mt-1">
-                    {p.closingDate && (
+                    {p.timingLabel && (
                       <span className="inline-flex items-center gap-1">
                         <Clock className="h-3 w-3" />
-                        Closes {p.closingDate}
+                        {p.timingLabel}
                       </span>
                     )}
                     {p.poolAmount && <span>Pool: {p.poolAmount}</span>}

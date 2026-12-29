@@ -36,6 +36,7 @@ import {
   minBondRequired,
   type StakeStats,
 } from "@/lib/predictions/stake-stats";
+import { formatUtcDeadline } from "@/lib/predictions/question-formatting";
 import { getAlchemyApiKey } from "@/lib/web3/alchemy-key";
 
 
@@ -54,6 +55,7 @@ interface BetFormProps {
   minBond?: bigint;
   leadingBond?: bigint;
   leadingAnswerHex?: string;
+  openingTs?: number;
 }
 
 export function BetForm({
@@ -64,6 +66,7 @@ export function BetForm({
   minBond = 0n,
   leadingBond = 0n,
   leadingAnswerHex,
+  openingTs,
 }: BetFormProps) {
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -76,7 +79,10 @@ export function BetForm({
   } = usePredictionAccess();
   const { client: accountKitClient } = useSmartAccountClient({});
 
-  const canBet = isConnected && canBetOnPrediction;
+  const answersLocked = Boolean(
+    openingTs && openingTs > Math.floor(Date.now() / 1000)
+  );
+  const canBet = isConnected && canBetOnPrediction && !answersLocked;
 
   const formatBond = (amount: bigint) => formatMarketAmount(amount, "USDC");
   const requiredMinBond = minBondRequired(minBond, leadingBond);
@@ -90,6 +96,11 @@ export function BetForm({
 
   async function onSubmit(values: BetFormData) {
     setError(null);
+
+    if (openingTs && openingTs > Math.floor(Date.now() / 1000)) {
+      setError(`Answers open on ${formatUtcDeadline(openingTs)}.`);
+      return;
+    }
 
     if (!canBet) {
       setError(
@@ -301,6 +312,8 @@ export function BetForm({
             <>
               <Loader2 className="mr-2 h-4 w-4 animate-spin" /> Placing Bet...
             </>
+          ) : answersLocked && openingTs ? (
+            `Answers Open ${formatUtcDeadline(openingTs)}`
           ) : !isConnected ? (
             "Connect Wallet to Bet"
           ) : !canBetOnPrediction ? (
