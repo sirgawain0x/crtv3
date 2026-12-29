@@ -89,6 +89,62 @@ export function hasIndexedAnswer(input: { lastBond: unknown; finalizeTs: unknown
   }
 }
 
+/**
+ * Classifies an indexed subgraph prediction row without mistaking an inferred
+ * expiry (`last_bond_ts + timeout`) for an independently confirmed result.
+ */
+export function classifyIndexedPredictionStripState(input: {
+  openingTs: number;
+  timeout: number;
+  finalizeTs: number;
+  lastBondTs: number;
+  lastBond: unknown;
+  isPendingArbitration: boolean;
+  hasLeadingLabel: boolean;
+  now: number;
+}) {
+  const hasAnswer =
+    hasIndexedAnswer({ lastBond: input.lastBond, finalizeTs: input.finalizeTs }) &&
+    input.hasLeadingLabel;
+  const inferredFinalizeTs =
+    input.lastBondTs > 0 && input.timeout > 0 ? input.lastBondTs + input.timeout : 0;
+  const effectiveFinalizeTs =
+    input.finalizeTs > 0 ? input.finalizeTs : inferredFinalizeTs;
+  const isResolved = isPredictionResolutionConfirmed({
+    finalizeTs: input.finalizeTs,
+    now: input.now,
+    isPendingArbitration: input.isPendingArbitration,
+    hasAnswer,
+  });
+  const needsResultCheck =
+    hasAnswer &&
+    !isResolved &&
+    !input.isPendingArbitration &&
+    inferredFinalizeTs > 0 &&
+    inferredFinalizeTs <= input.now;
+  const lifecycle = getRealityMarketLifecycle({
+    openingTs: input.openingTs,
+    finalizeTs: hasAnswer
+      ? isResolved
+        ? input.finalizeTs
+        : effectiveFinalizeTs > input.now
+          ? effectiveFinalizeTs
+          : 0
+      : 0,
+    isPendingArbitration: input.isPendingArbitration,
+    isResolved,
+    now: input.now,
+  });
+  return {
+    hasAnswer,
+    inferredFinalizeTs,
+    effectiveFinalizeTs,
+    isResolved,
+    needsResultCheck,
+    lifecycle,
+  };
+}
+
 /** An estimated expiry is not confirmation that an oracle has a final answer. */
 export function isPredictionResolutionConfirmed(input: {
   finalizeTs: number;

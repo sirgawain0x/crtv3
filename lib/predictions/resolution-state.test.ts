@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  classifyIndexedPredictionStripState,
   getRealityMarketLifecycle,
   hasIndexedAnswer,
   isPredictionResolutionConfirmed,
@@ -56,5 +57,57 @@ describe('getRealityMarketLifecycle', () => {
     expect(
       getRealityMarketLifecycle({ openingTs: 1_000, finalizeTs: 400_000, isPendingArbitration: false, now: 500_000 }),
     ).toMatchObject({ phase: 'finalized', canSubmitAnswer: false, isFinalized: true });
+  });
+});
+
+describe('classifyIndexedPredictionStripState', () => {
+  it('flags elapsed inferred expiry as needsResultCheck instead of resolved', () => {
+    const state = classifyIndexedPredictionStripState({
+      openingTs: 10,
+      timeout: 100,
+      finalizeTs: 0,
+      lastBondTs: 100,
+      lastBond: '1000000',
+      isPendingArbitration: false,
+      hasLeadingLabel: true,
+      now: 500,
+    });
+    expect(state.isResolved).toBe(false);
+    expect(state.needsResultCheck).toBe(true);
+    expect(state.inferredFinalizeTs).toBe(200);
+    expect(state.lifecycle.isFinalized).toBe(false);
+  });
+
+  it('marks explicit elapsed finalize_ts as resolved without needsResultCheck', () => {
+    const state = classifyIndexedPredictionStripState({
+      openingTs: 10,
+      timeout: 100,
+      finalizeTs: 200,
+      lastBondTs: 100,
+      lastBond: '1000000',
+      isPendingArbitration: false,
+      hasLeadingLabel: true,
+      now: 500,
+    });
+    expect(state.isResolved).toBe(true);
+    expect(state.needsResultCheck).toBe(false);
+    expect(state.lifecycle.isFinalized).toBe(true);
+  });
+
+  it('ignores zero-bond unanswered defaults even if best_answer is present', () => {
+    const state = classifyIndexedPredictionStripState({
+      openingTs: 10,
+      timeout: 100,
+      finalizeTs: 0,
+      lastBondTs: 100,
+      lastBond: '0',
+      isPendingArbitration: false,
+      hasLeadingLabel: true,
+      now: 500,
+    });
+    expect(state.hasAnswer).toBe(false);
+    expect(state.isResolved).toBe(false);
+    expect(state.needsResultCheck).toBe(false);
+    expect(state.lifecycle.phase).toBe('open');
   });
 });
