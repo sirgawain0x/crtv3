@@ -73,15 +73,21 @@ export function isHermesCreativeTvConfigured(): boolean {
   return Boolean(process.env.HERMES_GATEWAY_API_KEY?.trim());
 }
 
+export const MAX_HERMES_REQUEST_TIMEOUT_MS = 90_000;
+
 export async function chatWithCreativeTv(
   messages: CreativeTvMessage[],
-  options: { user: string; signal?: AbortSignal },
+  options: { user: string; signal?: AbortSignal; timeoutMs?: number },
 ): Promise<CreativeTvChatResult> {
   const apiKey = process.env.HERMES_GATEWAY_API_KEY?.trim();
   if (!apiKey) {
     throw new Error('HERMES_GATEWAY_API_KEY is not configured');
   }
 
+  const effectiveTimeoutMs = Math.max(
+    1_000,
+    Math.min(options.timeoutMs ?? MAX_HERMES_REQUEST_TIMEOUT_MS, MAX_HERMES_REQUEST_TIMEOUT_MS),
+  );
   const scopedUser = scopeCreativeTvUser(options.user);
   const endpoint = `${getHermesGatewayUrl()}/v1/internal/creative-tv`;
   const response = await fetch(endpoint, {
@@ -95,8 +101,8 @@ export async function chatWithCreativeTv(
       user: scopedUser,
     }),
     signal: options.signal
-      ? AbortSignal.any([options.signal, AbortSignal.timeout(95_000)])
-      : AbortSignal.timeout(95_000),
+      ? AbortSignal.any([options.signal, AbortSignal.timeout(effectiveTimeoutMs)])
+      : AbortSignal.timeout(effectiveTimeoutMs),
   });
 
   const text = await response.text();
@@ -133,6 +139,7 @@ export async function runCreativeTvWorkflow(input: {
   messages?: unknown;
   user: string;
   signal?: AbortSignal;
+  timeoutMs?: number;
 }): Promise<{
   ok: true;
   model: string;
@@ -146,6 +153,7 @@ export async function runCreativeTvWorkflow(input: {
     const res = await chatWithCreativeTv(clientMessages, {
       user: input.user,
       signal: input.signal,
+      timeoutMs: input.timeoutMs,
     });
     return {
       ok: true,
@@ -186,7 +194,7 @@ export async function runCreativeTvWorkflow(input: {
       },
       ...userMessages,
     ],
-    { user: input.user, signal: input.signal },
+    { user: input.user, signal: input.signal, timeoutMs: input.timeoutMs },
   );
 
   return {

@@ -16,6 +16,7 @@ import {
   getAgentBillingMode,
   getWalletAgentEntitlement,
   isAgentBillingAllowedForWallet,
+  reconcileCrtvaiOrderPayment,
   verifyCrtvaiOrderPayment,
 } from "@/lib/agent/crtvai-billing";
 
@@ -102,6 +103,24 @@ export async function POST(req: NextRequest) {
         : typeof body.hash === "string"
           ? body.hash.trim()
           : "";
+
+    if (action === "reconcile" && UUID_RE.test(orderId)) {
+      const reconciled = await reconcileCrtvaiOrderPayment(verifiedAddress, orderId);
+      if (reconciled.status === "not_found") {
+        return withPlatformApiPaymentHeaders(
+          NextResponse.json(reconciled, { status: 404 }),
+          botGuard,
+        );
+      }
+      if (reconciled.status === "verified") {
+        const entitlement = await getWalletAgentEntitlement(verifiedAddress);
+        return withPlatformApiPaymentHeaders(
+          NextResponse.json({ ...reconciled, entitlement }),
+          botGuard,
+        );
+      }
+      return withPlatformApiPaymentHeaders(NextResponse.json(reconciled), botGuard);
+    }
 
     if (
       (action === "verify" || !action) &&

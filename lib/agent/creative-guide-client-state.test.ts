@@ -230,4 +230,208 @@ describe("creative-guide client state isolation & checkout recovery", () => {
       transactionHash: TX_HASH,
     });
   });
+
+  it("persists submitting intent before sendUserOperation, blocks duplicate pay on lost response, and reconciles on-chain", async () => {
+    const storage = createMemoryStorage();
+    const sendUserOperation = vi.fn(async () => {
+      // Confirm intent was ALREADY saved before the wallet call even finished.
+      const savedBeforeReturn = loadPendingCheckout(storage, WALLET_A);
+      expect(savedBeforeReturn).toMatchObject({
+        wallet: WALLET_A,
+        orderId: ORDER_ID,
+        status: "submitting",
+      });
+      throw new Error("Bundler response lost after broadcast");
+    });
+    const waitForUserOperationTransaction = vi.fn();
+    const postCheckout = vi.fn();
+
+    const first = await executeCrtvaiCheckoutStep({
+      wallet: WALLET_A,
+      action: "pay",
+      quote: sampleQuote(WALLET_A),
+      pending: null,
+      storage,
+      isCurrent: () => true,
+      nowMs: 1_000_000,
+      sendUserOperation,
+      waitForUserOperationTransaction,
+      postCheckout,
+    });
+
+    expect(first.kind).toBe("verification_pending");
+    const persisted = loadPendingCheckout(storage, WALLET_A);
+    expect(persisted?.status).toBe("submitting");
+    expect(persisted?.uoHash).toBeUndefined();
+
+    // Retry pay is blocked without sending another payment.
+    const blocked = await executeCrtvaiCheckoutStep({
+      wallet: WALLET_A,
+      action: "pay",
+      quote: sampleQuote(WALLET_A),
+      pending: persisted,
+      storage,
+      isCurrent: () => true,
+      nowMs: 1_000_000,
+      sendUserOperation,
+      waitForUserOperationTransaction,
+      postCheckout,
+    });
+    expect(blocked.kind).toBe("blocked_pending");
+    expect(sendUserOperation).toHaveBeenCalledTimes(1);
+
+    // Reconcile pending keeps the receipt persisted.
+    postCheckout.mockResolvedValueOnce({
+      ok: true,
+      status: 200,
+      data: { status: "pending", verified: false },
+    });
+    const stillPending = await executeCrtvaiCheckoutStep({
+      wallet: WALLET_A,
+      action: "resume",
+      quote: null,
+      pending: persisted,
+      storage,
+      isCurrent: () => true,
+      nowMs: 1_005_000,
+      sendUserOperation,
+      waitForUserOperationTransaction,
+      postCheckout,
+    });
+    expect(stillPending.kind).toBe("verification_pending");
+    expect(loadPendingCheckout(storage, WALLET_A)).not.toBeNull();
+
+    // Reconcile verified clears receipt with zero new sendUserOperation calls.
+    postCheckout.mockResolvedValueOnce({
+      ok: true,
+      status: 200,
+      data: {
+        status: "verified",
+        verified: true,
+        entitlement: { remainingFree: 0, availableCredits: 1, isMember: false },
+      },
+    });
+    const verified = await executeCrtvaiCheckoutStep({
+      wallet: WALLET_A,
+      action: "resume",
+      quote: null,
+      pending: persisted,
+      storage,
+      isCurrent: () => true,
+      nowMs: 1_010_000,
+      sendUserOperation,
+      waitForUserOperationTransaction,
+      postCheckout,
+    });
+    expect(verified.kind).toBe("verified");
+    expect(sendUserOperation).toHaveBeenCalledTimes(1);
+    expect(postCheckout).toHaveBeenLastCalledWith({
+      action: "reconcile",
+      orderId: ORDER_ID,
+    });
+    expect(loadPendingCheckout(storage, WALLET_A)).toBeNull();
+  });
+
+  it("clears submitting intent on definite user rejection (4001) or expired_unpaid reconciliation", async () => {
+    const storage = createMemoryStorage();
+    const rejectedSend = vi.fn(async () => {
+      throw Object.assign(new Error("User rejected the request"), { code: 4001 });
+    });
+    const rejected = await executeCrtvaiCheckoutStep({
+      wallet: WALLET_A,
+      action: "pay",
+      quote: sampleQuote(WALLET_A),
+      pending: null,
+      storage,
+      isCurrent: () => true,
+      nowMs: 1_000_000,
+      sendUserOperation: rejectedSend,
+      waitForUserOperationTransaction: vi.fn(),
+      postCheckout: vi.fn(),
+    });
+    expect(rejected.kind).toBe("error");
+    expect(loadPendingCheckout(storage, WALLET_A)).toBeNull();
+
+    const expiredPending = {
+      wallet: WALLET_A,
+      orderId: ORDER_ID,
+      status: "submitting" as const,
+      topUp: false,
+      amount: "500000000000000000",
+      expires: 2000,
+      createdAt: 1_000_000,
+    };
+    const expiredRes = await executeCrtvaiCheckoutStep({
+      wallet: WALLET_A,
+      action: "resume",
+      quote: null,
+      pending: expiredPending,
+      storage,
+      isCurrent: () => true,
+      nowMs: 3_000_000,
+      sendUserOperation: vi.fn(),
+      waitForUserOperationTransaction: vi.fn(),
+      postCheckout: vi.fn(async () => ({
+        ok: true,
+        status: 200,
+        data: { status: "expired_unpaid", verified: false },
+      })),
+    });
+    expect(expiredRes.kind).toBe("error");
+    expect(loadPendingCheckout(storage, WALLET_A)).toBeNull();
+  });
+
+  it("preserves paid receipt across 401 expired login without marking permanentError", async () => {
+    const storage = createMemoryStorage();
+    const sendUserOperation = vi.fn(async () => ({ hash: UO_HASH }));
+    const waitForUserOperationTransaction = vi.fn(async () => TX_HASH);
+    const postCheckout = vi.fn().mockResolvedValueOnce({
+      ok: false,
+      status: 401,
+      data: { error: "Auth signature is too old" },
+    });
+
+    const first = await executeCrtvaiCheckoutStep({
+      wallet: WALLET_A,
+      action: "pay",
+      quote: sampleQuote(WALLET_A),
+      pending: null,
+      storage,
+      isCurrent: () => true,
+      nowMs: 1_000_000,
+      sendUserOperation,
+      waitForUserOperationTransaction,
+      postCheckout,
+    });
+
+    expect(first.kind).toBe("auth_expired");
+    const persisted = loadPendingCheckout(storage, WALLET_A);
+    expect(persisted?.transactionHash).toBe(TX_HASH);
+    expect(persisted?.permanentError).toBeUndefined();
+
+    // After re-auth, resume verifies the exact same receipt with zero new payments.
+    postCheckout.mockResolvedValueOnce({
+      ok: true,
+      status: 200,
+      data: {
+        verified: true,
+        entitlement: { remainingFree: 0, availableCredits: 1, isMember: false },
+      },
+    });
+    const resumed = await executeCrtvaiCheckoutStep({
+      wallet: WALLET_A,
+      action: "resume",
+      quote: null,
+      pending: persisted,
+      storage,
+      isCurrent: () => true,
+      nowMs: 1_005_000,
+      sendUserOperation,
+      waitForUserOperationTransaction,
+      postCheckout,
+    });
+    expect(resumed.kind).toBe("verified");
+    expect(sendUserOperation).toHaveBeenCalledTimes(1);
+    expect(loadPendingCheckout(storage, WALLET_A)).toBeNull();
+  });
 });

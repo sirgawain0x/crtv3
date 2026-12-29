@@ -13,7 +13,10 @@ import {
   isHermesCreativeTvConfigured,
   sanitizeClientMessages,
 } from '@/lib/agent/hermes-creative-tv';
-import { withAgentTurnEntitlement } from '@/lib/agent/crtvai-billing';
+import {
+  AGENT_HERMES_PRIMARY_BUDGET_MS,
+  withAgentTurnEntitlement,
+} from '@/lib/agent/crtvai-billing';
 import { routeCreativeGuideMessage } from '@/lib/decision-models/creative-guide-router';
 
 /**
@@ -143,16 +146,20 @@ export async function POST(req: NextRequest) {
 
   // Paid / starter-allowance path: reserve entitlement bound to verifiedAddress.
   const response = await withAgentTurnEntitlement(
-    { walletAddress: verifiedAddress, route: 'creative-guide' },
+    { walletAddress: verifiedAddress, route: 'creative-guide', signal: req.signal },
     async (ctx) => {
       if (isHermesCreativeTvConfigured()) {
         try {
+          const hermesTimeoutMs = getApiKey()
+            ? Math.min(AGENT_HERMES_PRIMARY_BUDGET_MS, ctx.remainingBudgetMs())
+            : ctx.remainingBudgetMs();
           // Pass sanitized user/assistant messages directly with NO narrow
           // onboarding SYSTEM_PROMPT override so Hermes runs the full
           // `creative-tv` profile with wallet-scoped memory.
           const res = await chatWithCreativeTv(messages, {
             user: verifiedAddress,
-            signal: req.signal,
+            signal: ctx.signal,
+            timeoutMs: hermesTimeoutMs,
           });
 
           return new Response(`0:${JSON.stringify(res.content)}\n`, {
@@ -164,12 +171,25 @@ export async function POST(req: NextRequest) {
           });
         } catch (error) {
           serverLogger.error('[CreativeGuide] Hermes creative-tv error:', error);
+          if (ctx.signal.aborted || ctx.remainingBudgetMs() <= 1_000) {
+            return NextResponse.json(
+              { error: 'Creative TV assistant timed out' },
+              { status: 504 },
+            );
+          }
           if (!getApiKey()) {
             const message =
               error instanceof Error ? error.message : 'Creative Guide response failed';
             return NextResponse.json({ error: message }, { status: 502 });
           }
         }
+      }
+
+      if (ctx.signal.aborted || ctx.remainingBudgetMs() <= 1_000) {
+        return NextResponse.json(
+          { error: 'Creative TV assistant timed out' },
+          { status: 504 },
+        );
       }
 
       if (!getApiKey()) {
@@ -185,6 +205,7 @@ export async function POST(req: NextRequest) {
           system: FALLBACK_SYSTEM_PROMPT,
           messages,
           maxSteps: 4,
+          abortSignal: ctx.signal,
           tools: {
             explain_upload_flow: tool({
               description: 'Explain the clip upload flow in plain language.',

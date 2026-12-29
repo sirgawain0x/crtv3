@@ -3,6 +3,7 @@ import {
   erc20Abi,
   getAddress,
   isAddress,
+  parseAbiItem,
   parseEventLogs,
   zeroAddress,
   type Address,
@@ -34,6 +35,18 @@ import {
 export type AgentRouteName = "creative-guide" | "creative-tv";
 export type AgentBillingMode = "internal" | "mainnet";
 
+export const AGENT_TURN_LEASE_SECONDS = 120;
+export const AGENT_TURN_EXECUTION_BUDGET_MS = 90_000;
+export const AGENT_TURN_RENEW_INTERVAL_MS = 45_000;
+export const AGENT_TURN_RENEW_EXTEND_SECONDS = 90;
+export const AGENT_HERMES_PRIMARY_BUDGET_MS = 55_000;
+
+const ORDER_EXPIRY_GRACE_SECONDS = 825;
+const RECONCILE_MAX_BLOCK_SPAN = 1_000n;
+const ERC20_TRANSFER_EVENT = parseAbiItem(
+  "event Transfer(address indexed from, address indexed to, uint256 value)",
+);
+
 export type CrtvaiOrderRow = {
   id: string;
   wallet_address: string;
@@ -61,13 +74,41 @@ type EntitlementRow = {
   is_member: boolean;
 };
 
+export type FinalizeOutcome = {
+  finalized: boolean;
+  reason?: "rpc_error" | "rejected";
+};
+
 export type TurnExecutionContext = {
   turnId: string;
+  signal: AbortSignal;
+  deadlineMs: number;
+  remainingBudgetMs: () => number;
   deferFinalize: (
     response: Response,
-    options?: { onStreamOutcome?: (succeeded: boolean) => void },
+    options?: {
+      onStreamOutcome?: (succeeded: boolean, finalized: boolean) => void;
+    },
   ) => Response;
 };
+
+export type ReconcileOrderResult =
+  | {
+      status: "verified";
+      verified: true;
+      alreadyVerified?: boolean;
+      transactionHash?: string;
+    }
+  | {
+      status: "pending" | "expired_unpaid";
+      verified: false;
+      expiresAt: number;
+    }
+  | {
+      status: "not_found";
+      verified: false;
+      error: string;
+    };
 
 export class AgentBillingError extends Error {
   constructor(
@@ -167,7 +208,7 @@ export function findMatchingCrtvaiPaymentLog(
   if (
     receipt.status !== "success" ||
     receipt.blockNumber <= BigInt(order.start_block) ||
-    blockTimestamp > Number(order.expires) + 825 ||
+    blockTimestamp > Number(order.expires) + ORDER_EXPIRY_GRACE_SECONDS ||
     payer.toLowerCase() === order.treasury.toLowerCase()
   ) {
     return undefined;
@@ -450,16 +491,120 @@ export async function verifyCrtvaiOrderPayment(
   return { verified: true };
 }
 
+/**
+ * Reconciles an uncertain order submission (where the client lost the response
+ * before persisting a `uoHash` or `transactionHash`) by scanning Base CRTVAI
+ * Transfer logs strictly for that wallet, treasury, amount, and block window.
+ */
+export async function reconcileCrtvaiOrderPayment(
+  verifiedWallet: string,
+  orderId: string,
+): Promise<ReconcileOrderResult> {
+  const wallet = normalizeWallet(verifiedWallet);
+  if (!UUID_RE.test(orderId)) {
+    return { status: "not_found", verified: false, error: "Malformed order ID" };
+  }
+
+  const supabase = getSupabase();
+  const { data: order, error: fetchError } = await supabase
+    .from("creative_tv_agent_orders")
+    .select("id, wallet_address, treasury, amount, start_block, expires, tx_log_key, spent")
+    .eq("id", orderId)
+    .eq("wallet_address", wallet)
+    .maybeSingle();
+
+  if (fetchError) {
+    serverLogger.error("[crtvai-billing] reconcile order lookup failed", fetchError);
+    throw new AgentBillingUnavailableError();
+  }
+
+  if (!order) {
+    return {
+      status: "not_found",
+      verified: false,
+      error: "Order not found for authenticated wallet",
+    };
+  }
+
+  const typedOrder = order as CrtvaiOrderRow;
+  if (typedOrder.tx_log_key) {
+    return {
+      status: "verified",
+      verified: true,
+      alreadyVerified: true,
+      transactionHash: typedOrder.tx_log_key.split(":")[0],
+    };
+  }
+
+  const readLogs = async (client: typeof publicClient) => {
+    const currentBlock = await client.getBlock();
+    const fromBlock = BigInt(typedOrder.start_block) + 1n;
+    if (currentBlock.number < fromBlock) {
+      return { currentBlock, logs: [] };
+    }
+    const maxToBlock = fromBlock + RECONCILE_MAX_BLOCK_SPAN;
+    const toBlock =
+      currentBlock.number < maxToBlock ? currentBlock.number : maxToBlock;
+
+    const logs = await client.getLogs({
+      address: CRTVAI_TOKEN_ADDRESS,
+      event: ERC20_TRANSFER_EVENT,
+      args: {
+        from: getAddress(wallet),
+        to: getAddress(typedOrder.treasury),
+      },
+      fromBlock,
+      toBlock,
+    });
+    return { currentBlock, logs };
+  };
+
+  let currentBlock: Awaited<ReturnType<typeof publicClient.getBlock>>;
+  let logs: Awaited<ReturnType<typeof readLogs>>["logs"];
+  try {
+    ({ currentBlock, logs } = await readLogs(publicClient));
+  } catch {
+    serverLogger.warn("[crtvai-billing] primary RPC reconcile failed; trying fallback");
+    ({ currentBlock, logs } = await readLogs(fallbackPublicClient));
+  }
+
+  const expectedAmount = BigInt(typedOrder.amount);
+  for (const log of logs) {
+    if (log.args.value !== expectedAmount || !log.transactionHash) continue;
+    const verification = await verifyCrtvaiOrderPayment(wallet, {
+      orderId: typedOrder.id,
+      transactionHash: log.transactionHash,
+    });
+    if (verification.verified) {
+      return {
+        status: "verified",
+        verified: true,
+        alreadyVerified: verification.alreadyVerified,
+        transactionHash: log.transactionHash.toLowerCase(),
+      };
+    }
+  }
+
+  const expiresAt = Number(typedOrder.expires) + ORDER_EXPIRY_GRACE_SECONDS;
+  if (Number(currentBlock.timestamp) <= expiresAt) {
+    return { status: "pending", verified: false, expiresAt };
+  }
+
+  return { status: "expired_unpaid", verified: false, expiresAt };
+}
+
 function attachEntitlementHeaders(
   response: Response,
   remainingFree: number,
   availableCredits: number,
   turnId?: string | null,
+  finalizeStatus?: "finalized" | "unverified",
 ): Response {
   const apply = (headers: Headers) => {
     headers.set("X-AI-Remaining", String(Math.max(0, remainingFree)));
     headers.set("X-AI-Credits", String(Math.max(0, availableCredits)));
     if (turnId) headers.set("X-AI-Turn-Id", turnId);
+    if (finalizeStatus) headers.set("X-AI-Finalize-Status", finalizeStatus);
   };
 
   try {
@@ -531,11 +676,13 @@ function inspectDataStreamLine(
  *  - an AI SDK `3:` error frame appears inside the HTTP 200 stream
  *  - the stream emits no non-empty `0:` text content before EOF
  *  - the underlying reader throws mid-stream
+ *  - the shared deadline/lease-loss `signal` aborts
  *  - the consumer cancels/disconnects before EOF
  */
 export function wrapMonitoredDataStreamResponse(
   response: Response,
-  finalize: (succeeded: boolean) => Promise<void>,
+  finalize: (succeeded: boolean) => Promise<FinalizeOutcome | void>,
+  options?: { signal?: AbortSignal },
 ): Response {
   if (!response.ok || !response.body) {
     void finalize(false);
@@ -547,18 +694,68 @@ export function wrapMonitoredDataStreamResponse(
   const state = { sawTextChunk: false, sawErrorFrame: false };
   let buffer = "";
   let settled = false;
+  let activeController: ReadableStreamDefaultController<Uint8Array> | null = null;
+
+  const cleanupAbort = () => {
+    if (options?.signal) {
+      options.signal.removeEventListener("abort", onAbort);
+    }
+  };
 
   const finishOnce = async (succeeded: boolean) => {
     if (settled) return;
     settled = true;
+    cleanupAbort();
     await finalize(succeeded);
   };
 
+  const onAbort = () => {
+    const abortErr =
+      options?.signal?.reason instanceof Error
+        ? options.signal.reason
+        : new Error("Agent turn aborted");
+    // Mark settled/failed synchronously BEFORE awaiting reader.cancel() so a
+    // racing reader.read() -> { done: true } can never finalize as succeeded.
+    const finalizePromise = finishOnce(false);
+    void (async () => {
+      try {
+        await reader.cancel(abortErr);
+      } catch {
+        // Ignore cancel errors while releasing the billing reservation.
+      }
+      await finalizePromise;
+      try {
+        activeController?.error(abortErr);
+      } catch {
+        // Controller may already be closed/errored.
+      }
+    })();
+  };
+
+  if (options?.signal) {
+    if (options.signal.aborted) {
+      onAbort();
+    } else {
+      options.signal.addEventListener("abort", onAbort, { once: true });
+    }
+  }
+
   const monitored = new ReadableStream<Uint8Array>({
+    start(controller) {
+      activeController = controller;
+    },
     async pull(controller) {
+      if (options?.signal?.aborted) {
+        onAbort();
+        return;
+      }
       try {
         const { done, value } = await reader.read();
         if (done) {
+          if (settled || options?.signal?.aborted) {
+            await finishOnce(false);
+            return;
+          }
           buffer += decoder.decode();
           if (buffer.length > 0) {
             inspectDataStreamLine(buffer, state);
@@ -603,19 +800,30 @@ function createTurnFinalizer(
   supabase: NonNullable<typeof supabaseService>,
   wallet: string,
   turnId: string,
-): (succeeded: boolean) => Promise<void> {
-  let cached: Promise<void> | null = null;
+  stopTimers: () => void,
+): (succeeded: boolean) => Promise<FinalizeOutcome> {
+  let cached: Promise<FinalizeOutcome> | null = null;
 
   return (succeeded: boolean) => {
     if (cached) return cached;
+    stopTimers();
     cached = (async () => {
       for (let attempt = 0; attempt < 2; attempt++) {
-        const { error } = await supabase.rpc("finalize_creative_tv_agent_turn", {
+        const { data, error } = await supabase.rpc("finalize_creative_tv_agent_turn", {
           p_wallet_address: wallet,
           p_turn_id: turnId,
           p_succeeded: succeeded,
         });
-        if (!error) return;
+        if (!error) {
+          if (data === true) {
+            return { finalized: true };
+          }
+          serverLogger.error(
+            "[crtvai-billing] finalize rejected (turn expired or already settled)",
+            { turnId, succeeded },
+          );
+          return { finalized: false, reason: "rejected" };
+        }
         serverLogger.error(
           `[crtvai-billing] finalize RPC failed (attempt ${attempt + 1})`,
           error,
@@ -624,6 +832,7 @@ function createTurnFinalizer(
           await new Promise((resolve) => setTimeout(resolve, 100));
         }
       }
+      return { finalized: false, reason: "rpc_error" };
     })();
     return cached;
   };
@@ -631,14 +840,19 @@ function createTurnFinalizer(
 
 /**
  * Atomically reserves a starter turn or verified CRTVAI credit for the
- * authenticated wallet BEFORE invoking Hermes/Gemini.
- *
- * Non-streaming responses finalize immediately in `finally`. Streaming responses
- * must call `ctx.deferFinalize(response)` so finalization waits for real stream
- * completion (never charging a failed/errored/cancelled HTTP 200 stream).
+ * authenticated wallet BEFORE invoking Hermes/Gemini, enforces a shared
+ * execution deadline strictly below the lease expiry, renews the active lease
+ * on a heartbeat (aborting immediately if renewal fails), and verifies that
+ * finalization actually succeeded (`data === true`).
  */
 export async function withAgentTurnEntitlement(
-  options: { walletAddress: string; route: AgentRouteName },
+  options: {
+    walletAddress: string;
+    route: AgentRouteName;
+    signal?: AbortSignal;
+    executionBudgetMs?: number;
+    renewIntervalMs?: number;
+  },
   run: (ctx: TurnExecutionContext) => Promise<Response>,
 ): Promise<Response> {
   const wallet = normalizeWallet(options.walletAddress);
@@ -660,7 +874,7 @@ export async function withAgentTurnEntitlement(
     p_wallet_address: wallet,
     p_route: options.route,
     p_free_limit: CREATIVE_TV_FREE_STARTER_TURNS,
-    p_lease_seconds: 120,
+    p_lease_seconds: AGENT_TURN_LEASE_SECONDS,
   });
 
   if (error) {
@@ -683,18 +897,83 @@ export async function withAgentTurnEntitlement(
   }
 
   const turnId = reservation.turn_id;
-  const finalizeOnce = createTurnFinalizer(supabase, wallet, turnId);
+  const budgetMs = Math.max(10, options.executionBudgetMs ?? AGENT_TURN_EXECUTION_BUDGET_MS);
+  const renewIntervalMs = Math.max(10, options.renewIntervalMs ?? AGENT_TURN_RENEW_INTERVAL_MS);
+  const deadlineMs = Date.now() + budgetMs;
+  const turnController = new AbortController();
+
+  let deadlineTimer: ReturnType<typeof setTimeout> | null = setTimeout(() => {
+    turnController.abort(new Error("Agent turn deadline exceeded"));
+  }, budgetMs);
+
+  let renewTimer: ReturnType<typeof setInterval> | null = setInterval(() => {
+    if (turnController.signal.aborted) return;
+    void (async () => {
+      try {
+        const { data: renewed, error: renewError } = await supabase.rpc(
+          "renew_creative_tv_agent_turn_lease",
+          {
+            p_wallet_address: wallet,
+            p_turn_id: turnId,
+            p_extend_seconds: AGENT_TURN_RENEW_EXTEND_SECONDS,
+          },
+        );
+        if (renewError || renewed !== true) {
+          serverLogger.error("[crtvai-billing] lease renewal failed; aborting turn", {
+            turnId,
+            renewError,
+            renewed,
+          });
+          turnController.abort(new Error("Agent turn lease lost"));
+        }
+      } catch (err) {
+        serverLogger.error("[crtvai-billing] lease renewal threw; aborting turn", {
+          turnId,
+          err,
+        });
+        turnController.abort(new Error("Agent turn lease lost"));
+      }
+    })();
+  }, renewIntervalMs);
+
+  const stopTimers = () => {
+    if (deadlineTimer) {
+      clearTimeout(deadlineTimer);
+      deadlineTimer = null;
+    }
+    if (renewTimer) {
+      clearInterval(renewTimer);
+      renewTimer = null;
+    }
+  };
+
+  const sharedSignal = options.signal
+    ? AbortSignal.any([turnController.signal, options.signal])
+    : turnController.signal;
+
+  const finalizeOnce = createTurnFinalizer(supabase, wallet, turnId, stopTimers);
   let deferred = false;
   let succeeded = false;
+  let bufferedResponse: Response | null = null;
+  let adjustedFree = reservation.remaining_free;
+  let adjustedCredits = reservation.available_credits;
 
   const ctx: TurnExecutionContext = {
     turnId,
+    signal: sharedSignal,
+    deadlineMs,
+    remainingBudgetMs: () => Math.max(0, deadlineMs - Date.now()),
     deferFinalize: (response, deferOptions) => {
       deferred = true;
-      const wrapped = wrapMonitoredDataStreamResponse(response, async (ok) => {
-        await finalizeOnce(ok);
-        deferOptions?.onStreamOutcome?.(ok);
-      });
+      const wrapped = wrapMonitoredDataStreamResponse(
+        response,
+        async (ok) => {
+          const outcome = await finalizeOnce(ok);
+          deferOptions?.onStreamOutcome?.(ok, outcome.finalized);
+          return outcome;
+        },
+        { signal: sharedSignal },
+      );
       return attachEntitlementHeaders(
         wrapped,
         reservation.remaining_free,
@@ -710,25 +989,30 @@ export async function withAgentTurnEntitlement(
       return response;
     }
 
+    bufferedResponse = response;
     succeeded = response.ok;
-    const adjustedCredits =
+    adjustedCredits =
       reservation.source === "credit" && !succeeded
         ? reservation.available_credits + 1
         : reservation.available_credits;
-    const adjustedFree =
+    adjustedFree =
       reservation.source === "free" && !succeeded
         ? reservation.remaining_free + 1
         : reservation.remaining_free;
-
-    return attachEntitlementHeaders(
-      response,
-      adjustedFree,
-      adjustedCredits,
-      turnId,
-    );
   } finally {
     if (!deferred) {
-      await finalizeOnce(succeeded);
+      const outcome = await finalizeOnce(succeeded);
+      if (bufferedResponse) {
+        bufferedResponse = attachEntitlementHeaders(
+          bufferedResponse,
+          adjustedFree,
+          adjustedCredits,
+          turnId,
+          outcome.finalized ? "finalized" : "unverified",
+        );
+      }
     }
   }
+
+  return bufferedResponse!;
 }

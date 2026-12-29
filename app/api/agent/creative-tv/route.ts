@@ -74,8 +74,8 @@ export async function POST(req: NextRequest) {
   // Reserve a free starter turn or verified CRTVAI credit bound to verifiedAddress.
   // Any client-supplied body.user / body.address / body.sessionId is ignored.
   const response = await withAgentTurnEntitlement(
-    { walletAddress: verifiedAddress, route: 'creative-tv' },
-    async () => {
+    { walletAddress: verifiedAddress, route: 'creative-tv', signal: req.signal },
+    async (ctx) => {
       try {
         const result = await runCreativeTvWorkflow({
           task,
@@ -86,11 +86,18 @@ export async function POST(req: NextRequest) {
           tags,
           messages,
           user: verifiedAddress,
-          signal: req.signal,
+          signal: ctx.signal,
+          timeoutMs: ctx.remainingBudgetMs(),
         });
         return NextResponse.json(result);
       } catch (error) {
         serverLogger.error('[CreativeTV] Hermes creative-tv workflow error:', error);
+        if (ctx.signal.aborted) {
+          return NextResponse.json(
+            { error: 'Creative TV assistant timed out' },
+            { status: 504 },
+          );
+        }
         const message = error instanceof Error ? error.message : 'Creative TV request failed';
         return NextResponse.json({ error: message }, { status: 502 });
       }

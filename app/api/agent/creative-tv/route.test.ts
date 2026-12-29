@@ -51,8 +51,25 @@ describe('creative-tv POST', () => {
     vi.clearAllMocks();
     mockRequireWalletAuth.mockResolvedValue({ address: OWNER });
     mockWithEntitlement.mockImplementation(
-      async (_opts: unknown, run: () => Promise<Response>) => {
-        const res = await run();
+      async (
+        _opts: unknown,
+        run: (ctx: {
+          turnId: string;
+          signal: AbortSignal;
+          deadlineMs: number;
+          remainingBudgetMs: () => number;
+          deferFinalize: (res: Response) => Response;
+        }) => Promise<Response>,
+      ) => {
+        const controller = new AbortController();
+        const deadlineMs = Date.now() + 90_000;
+        const res = await run({
+          turnId: 'turn-tv-1',
+          signal: controller.signal,
+          deadlineMs,
+          remainingBudgetMs: () => Math.max(0, deadlineMs - Date.now()),
+          deferFinalize: (streamRes) => streamRes,
+        });
         res.headers.set('X-AI-Remaining', '2');
         res.headers.set('X-AI-Credits', '0');
         return res;
@@ -134,7 +151,7 @@ describe('creative-tv POST', () => {
     expect(res.status).toBe(200);
     expect(res.headers.get('X-AI-Remaining')).toBe('2');
     expect(mockWithEntitlement).toHaveBeenCalledWith(
-      { walletAddress: OWNER, route: 'creative-tv' },
+      expect.objectContaining({ walletAddress: OWNER, route: 'creative-tv' }),
       expect.any(Function),
     );
 

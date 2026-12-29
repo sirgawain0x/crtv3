@@ -85,7 +85,13 @@ export function CreativeGuideChat({
   onRevealDropzone?: (steps: string[]) => void;
 }) {
   const router = useRouter();
-  const { address, getAuthHeaders, getCachedAuthHeaders, isReady } = useWalletAuth();
+  const {
+    address,
+    getAuthHeaders,
+    getCachedAuthHeaders,
+    clearAuthCache,
+    isReady,
+  } = useWalletAuth();
   const { client: accountKitClient } = useSmartAccountClient({});
   const walletKey = normalizeWalletKey(address);
 
@@ -449,7 +455,17 @@ export function CreativeGuideChat({
         setCheckoutMessage(gate ?? 'Connect your wallet first.');
         return;
       }
-      if (action !== 'quote' && !accountKitClient) {
+      if ((action === 'pay' || action === 'mint') && !accountKitClient) {
+        setCheckoutMessage('Smart account wallet is not ready yet.');
+        return;
+      }
+      if (
+        action === 'resume' &&
+        pendingCheckout &&
+        pendingCheckout.uoHash &&
+        !pendingCheckout.transactionHash &&
+        !accountKitClient
+      ) {
         setCheckoutMessage('Smart account wallet is not ready yet.');
         return;
       }
@@ -520,6 +536,12 @@ export function CreativeGuideChat({
           setCheckoutMessage(result.message);
           return;
         }
+        if (result.kind === 'auth_expired') {
+          clearAuthCache();
+          setPendingCheckout(result.pending);
+          setCheckoutMessage(result.message);
+          return;
+        }
         if (result.kind === 'verification_pending' || result.kind === 'permanent_error') {
           setPendingCheckout(result.pending);
           setCheckoutMessage(result.message);
@@ -568,6 +590,7 @@ export function CreativeGuideChat({
       walletKey,
       accountKitClient,
       getAuthHeaders,
+      clearAuthCache,
       quote,
       pendingCheckout,
       pendingMessages,
@@ -749,7 +772,7 @@ export function CreativeGuideChat({
                     ? `Tx: ${shortenHash(pendingCheckout.transactionHash)}`
                     : pendingCheckout.uoHash
                       ? `Operation: ${shortenHash(pendingCheckout.uoHash)}`
-                      : `Order: ${shortenHash(pendingCheckout.orderId)}`}
+                      : `Submission pending check · Order: ${shortenHash(pendingCheckout.orderId)}`}
                 </p>
                 <button
                   type="button"

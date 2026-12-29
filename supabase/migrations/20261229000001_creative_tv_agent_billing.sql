@@ -404,6 +404,66 @@ BEGIN
 END;
 $$;
 
+-- Extends an active (non-expired, still-reserved) turn lease and any linked
+-- CRTVAI credit order lease so long-running turns never lose exclusivity.
+CREATE OR REPLACE FUNCTION public.renew_creative_tv_agent_turn_lease(
+  p_wallet_address TEXT,
+  p_turn_id UUID,
+  p_extend_seconds INTEGER DEFAULT 60
+)
+RETURNS BOOLEAN
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public
+AS $$
+DECLARE
+  v_wallet TEXT := LOWER(TRIM(p_wallet_address));
+  v_extend INTEGER := GREATEST(15, LEAST(COALESCE(p_extend_seconds, 60), 180));
+  v_new_until TIMESTAMPTZ := NOW() + make_interval(secs => v_extend);
+  v_turn RECORD;
+BEGIN
+  IF v_wallet IS NULL OR v_wallet !~ '^0x[a-f0-9]{40}$' THEN
+    RAISE EXCEPTION 'Invalid wallet address';
+  END IF;
+
+  IF p_turn_id IS NULL THEN
+    RETURN FALSE;
+  END IF;
+
+  PERFORM 1
+    FROM public.creative_tv_agent_usage AS u
+   WHERE u.wallet_address = v_wallet
+   FOR UPDATE;
+
+  SELECT t.turn_id, t.source, t.order_id, t.lease_id, t.status, t.reserved_until
+    INTO v_turn
+    FROM public.creative_tv_agent_turns AS t
+   WHERE t.turn_id = p_turn_id
+     AND t.wallet_address = v_wallet
+   FOR UPDATE;
+
+  IF NOT FOUND OR v_turn.status <> 'reserved' OR v_turn.reserved_until < NOW() THEN
+    RETURN FALSE;
+  END IF;
+
+  UPDATE public.creative_tv_agent_turns AS t
+     SET reserved_until = v_new_until
+   WHERE t.turn_id = p_turn_id;
+
+  IF v_turn.source = 'credit' AND v_turn.order_id IS NOT NULL AND v_turn.lease_id IS NOT NULL THEN
+    UPDATE public.creative_tv_agent_orders AS o
+       SET reserved_until = v_new_until,
+           updated_at = NOW()
+     WHERE o.id = v_turn.order_id
+       AND o.wallet_address = v_wallet
+       AND o.lease_id = v_turn.lease_id
+       AND o.spent = FALSE;
+  END IF;
+
+  RETURN TRUE;
+END;
+$$;
+
 REVOKE ALL ON FUNCTION public.reconcile_expired_creative_tv_agent_turns(TEXT)
   FROM PUBLIC, anon, authenticated;
 REVOKE ALL ON FUNCTION public.get_creative_tv_agent_entitlement(TEXT, INTEGER)
@@ -411,6 +471,8 @@ REVOKE ALL ON FUNCTION public.get_creative_tv_agent_entitlement(TEXT, INTEGER)
 REVOKE ALL ON FUNCTION public.reserve_creative_tv_agent_turn(TEXT, TEXT, INTEGER, INTEGER)
   FROM PUBLIC, anon, authenticated;
 REVOKE ALL ON FUNCTION public.finalize_creative_tv_agent_turn(TEXT, UUID, BOOLEAN)
+  FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON FUNCTION public.renew_creative_tv_agent_turn_lease(TEXT, UUID, INTEGER)
   FROM PUBLIC, anon, authenticated;
 
 GRANT EXECUTE ON FUNCTION public.reconcile_expired_creative_tv_agent_turns(TEXT)
@@ -420,4 +482,6 @@ GRANT EXECUTE ON FUNCTION public.get_creative_tv_agent_entitlement(TEXT, INTEGER
 GRANT EXECUTE ON FUNCTION public.reserve_creative_tv_agent_turn(TEXT, TEXT, INTEGER, INTEGER)
   TO service_role;
 GRANT EXECUTE ON FUNCTION public.finalize_creative_tv_agent_turn(TEXT, UUID, BOOLEAN)
+  TO service_role;
+GRANT EXECUTE ON FUNCTION public.renew_creative_tv_agent_turn_lease(TEXT, UUID, INTEGER)
   TO service_role;

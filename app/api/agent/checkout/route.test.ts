@@ -10,6 +10,7 @@ const mocks = vi.hoisted(() => ({
   getEntitlement: vi.fn(),
   createQuote: vi.fn(),
   verifyPayment: vi.fn(),
+  reconcilePayment: vi.fn(),
 }));
 
 vi.mock("@/lib/middleware/botIdGuard", () => ({
@@ -31,6 +32,7 @@ vi.mock("@/lib/agent/crtvai-billing", async (importOriginal) => {
     getWalletAgentEntitlement: (...args: unknown[]) => mocks.getEntitlement(...args),
     createCrtvaiOrderQuote: (...args: unknown[]) => mocks.createQuote(...args),
     verifyCrtvaiOrderPayment: (...args: unknown[]) => mocks.verifyPayment(...args),
+    reconcileCrtvaiOrderPayment: (...args: unknown[]) => mocks.reconcilePayment(...args),
   };
 });
 
@@ -68,6 +70,7 @@ describe("agent checkout POST", () => {
       tokenSymbol: "CRTVAI",
     });
     mocks.verifyPayment.mockResolvedValue({ verified: true });
+    mocks.reconcilePayment.mockResolvedValue({ status: "pending", verified: false, expiresAt: 9999999999 });
   });
 
   afterEach(() => {
@@ -106,6 +109,58 @@ describe("agent checkout POST", () => {
     );
     expect(verifyRes.status).toBe(503);
     expect(mocks.verifyPayment).not.toHaveBeenCalled();
+
+    const reconcileRes = await POST(
+      checkoutReq({ action: "reconcile", orderId: ORDER_ID }),
+    );
+    expect(reconcileRes.status).toBe(503);
+    expect(mocks.reconcilePayment).not.toHaveBeenCalled();
+  });
+
+  it("reconciles uncertain order submissions (verified, pending, expired_unpaid, not_found)", async () => {
+    const pendingRes = await POST(
+      checkoutReq({ action: "reconcile", orderId: ORDER_ID }),
+    );
+    expect(pendingRes.status).toBe(200);
+    expect(await pendingRes.json()).toMatchObject({ status: "pending", verified: false });
+
+    mocks.reconcilePayment.mockResolvedValueOnce({
+      status: "verified",
+      verified: true,
+      transactionHash: TX_HASH,
+    });
+    mocks.getEntitlement.mockResolvedValueOnce({ remainingFree: 0, availableCredits: 1, isMember: false });
+    const verifiedRes = await POST(
+      checkoutReq({ action: "reconcile", orderId: ORDER_ID }),
+    );
+    expect(verifiedRes.status).toBe(200);
+    expect(await verifiedRes.json()).toMatchObject({
+      status: "verified",
+      verified: true,
+      transactionHash: TX_HASH,
+      entitlement: { availableCredits: 1 },
+    });
+
+    mocks.reconcilePayment.mockResolvedValueOnce({
+      status: "expired_unpaid",
+      verified: false,
+      expiresAt: 1000,
+    });
+    const expiredRes = await POST(
+      checkoutReq({ action: "reconcile", orderId: ORDER_ID }),
+    );
+    expect(expiredRes.status).toBe(200);
+    expect(await expiredRes.json()).toMatchObject({ status: "expired_unpaid", verified: false });
+
+    mocks.reconcilePayment.mockResolvedValueOnce({
+      status: "not_found",
+      verified: false,
+      error: "Order not found",
+    });
+    const notFoundRes = await POST(
+      checkoutReq({ action: "reconcile", orderId: ORDER_ID }),
+    );
+    expect(notFoundRes.status).toBe(404);
   });
 
   it("returns wallet-bound entitlement status when allowed", async () => {

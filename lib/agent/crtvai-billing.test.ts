@@ -331,4 +331,112 @@ describe("withAgentTurnEntitlement", () => {
     expect(finalizeCancel).toHaveBeenCalledTimes(1);
     expect(finalizeCancel).toHaveBeenCalledWith(false);
   });
+
+  it("aborts a stalled deferred stream when the shared turn deadline expires and finalizes false", async () => {
+    mocks.rpc
+      .mockResolvedValueOnce({
+        data: [{ granted: true, source: "free", remaining_free: 2, available_credits: 0, turn_id: TURN_ID, order_id: null, lease_id: null }],
+        error: null,
+      })
+      .mockResolvedValueOnce({ data: true, error: null });
+
+    let capturedSignal: AbortSignal | null = null;
+    const stalledStream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(new TextEncoder().encode('0:"Started"\n'));
+        // Never closes on its own.
+      },
+    });
+
+    const res = await withAgentTurnEntitlement(
+      {
+        walletAddress: PAYER,
+        route: "creative-guide",
+        executionBudgetMs: 60,
+        renewIntervalMs: 5_000,
+      },
+      async (ctx) => {
+        capturedSignal = ctx.signal;
+        return ctx.deferFinalize(new Response(stalledStream, { status: 200 }));
+      },
+    );
+
+    await expect(consumeStream(res)).rejects.toThrow(/deadline exceeded/i);
+    expect(capturedSignal!.aborted).toBe(true);
+    expect(mocks.rpc).toHaveBeenLastCalledWith("finalize_creative_tv_agent_turn", {
+      p_wallet_address: PAYER.toLowerCase(),
+      p_turn_id: TURN_ID,
+      p_succeeded: false,
+    });
+  });
+
+  it("aborts execution immediately if lease renewal fails", async () => {
+    mocks.rpc
+      .mockResolvedValueOnce({
+        data: [{ granted: true, source: "credit", remaining_free: 0, available_credits: 0, turn_id: TURN_ID, order_id: ORDER_ID, lease_id: LEASE_ID }],
+        error: null,
+      })
+      .mockResolvedValueOnce({ data: false, error: null }) // renew failed
+      .mockResolvedValueOnce({ data: false, error: null }); // finalize rejected
+
+    let abortedByLeaseLoss = false;
+    const res = await withAgentTurnEntitlement(
+      {
+        walletAddress: PAYER,
+        route: "creative-tv",
+        executionBudgetMs: 5_000,
+        renewIntervalMs: 25,
+      },
+      async (ctx) => {
+        await new Promise<void>((resolve) => {
+          ctx.signal.addEventListener(
+            "abort",
+            () => {
+              abortedByLeaseLoss = true;
+              resolve();
+            },
+            { once: true },
+          );
+        });
+        return NextResponse.json({ error: "lease lost" }, { status: 504 });
+      },
+    );
+
+    expect(abortedByLeaseLoss).toBe(true);
+    expect(res.status).toBe(504);
+    expect(res.headers.get("X-AI-Finalize-Status")).toBe("unverified");
+    expect(mocks.rpc).toHaveBeenCalledWith("renew_creative_tv_agent_turn_lease", {
+      p_wallet_address: PAYER.toLowerCase(),
+      p_turn_id: TURN_ID,
+      p_extend_seconds: 90,
+    });
+  });
+
+  it("marks X-AI-Finalize-Status as finalized when RPC returns true and unverified when false", async () => {
+    mocks.rpc
+      .mockResolvedValueOnce({
+        data: [{ granted: true, source: "free", remaining_free: 2, available_credits: 0, turn_id: TURN_ID, order_id: null, lease_id: null }],
+        error: null,
+      })
+      .mockResolvedValueOnce({ data: true, error: null });
+
+    const okRes = await withAgentTurnEntitlement(
+      { walletAddress: PAYER, route: "creative-tv" },
+      async () => NextResponse.json({ ok: true }),
+    );
+    expect(okRes.headers.get("X-AI-Finalize-Status")).toBe("finalized");
+
+    mocks.rpc
+      .mockResolvedValueOnce({
+        data: [{ granted: true, source: "free", remaining_free: 1, available_credits: 0, turn_id: TURN_ID, order_id: null, lease_id: null }],
+        error: null,
+      })
+      .mockResolvedValueOnce({ data: false, error: null });
+
+    const rejectedRes = await withAgentTurnEntitlement(
+      { walletAddress: PAYER, route: "creative-tv" },
+      async () => NextResponse.json({ ok: true }),
+    );
+    expect(rejectedRes.headers.get("X-AI-Finalize-Status")).toBe("unverified");
+  });
 });

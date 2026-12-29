@@ -294,6 +294,63 @@ describe("creative_tv_agent_billing migration", () => {
     ).rejects.toThrow(/duplicate key value/i);
   });
 
+  it("renews active turn and credit order leases and rejects expired/finalized/cross-wallet renewals", async () => {
+    await db.query(
+      "insert into public.creative_tv_agent_usage (wallet_address, used, member) values ($1, 3, false)",
+      [WALLET_A],
+    );
+    await db.query(
+      `insert into public.creative_tv_agent_orders
+        (id, wallet_address, treasury, amount, start_block, expires, tx_log_key)
+       values ($1, $2, $3, '1000000000000000000', 100, 9999999999, $4)`,
+      [ORDER_1, WALLET_A, TREASURY, TX_LOG_1],
+    );
+
+    const creditTurn = await db.query<ReserveRow>(
+      "select * from public.reserve_creative_tv_agent_turn($1, 'creative-tv', 3, 60)",
+      [WALLET_A],
+    );
+    const turnId = creditTurn.rows[0].turn_id!;
+
+    const beforeOrder = await db.query<{ reserved_until: Date }>(
+      "select reserved_until from public.creative_tv_agent_orders where id = $1",
+      [ORDER_1],
+    );
+
+    // Cross-wallet renewal denied.
+    const spoofedRenew = await db.query<{ renew_creative_tv_agent_turn_lease: boolean }>(
+      "select public.renew_creative_tv_agent_turn_lease($1, $2, 120)",
+      [WALLET_B, turnId],
+    );
+    expect(spoofedRenew.rows[0].renew_creative_tv_agent_turn_lease).toBe(false);
+
+    // Valid owner renewal extends both turn and order lease.
+    const renewed = await db.query<{ renew_creative_tv_agent_turn_lease: boolean }>(
+      "select public.renew_creative_tv_agent_turn_lease($1, $2, 120)",
+      [WALLET_A, turnId],
+    );
+    expect(renewed.rows[0].renew_creative_tv_agent_turn_lease).toBe(true);
+
+    const afterOrder = await db.query<{ reserved_until: Date }>(
+      "select reserved_until from public.creative_tv_agent_orders where id = $1",
+      [ORDER_1],
+    );
+    expect(afterOrder.rows[0].reserved_until.getTime()).toBeGreaterThan(
+      beforeOrder.rows[0].reserved_until.getTime(),
+    );
+
+    // Finalized turn can no longer be renewed.
+    await db.query(
+      "select public.finalize_creative_tv_agent_turn($1, $2, true)",
+      [WALLET_A, turnId],
+    );
+    const afterFinalize = await db.query<{ renew_creative_tv_agent_turn_lease: boolean }>(
+      "select public.renew_creative_tv_agent_turn_lease($1, $2, 120)",
+      [WALLET_A, turnId],
+    );
+    expect(afterFinalize.rows[0].renew_creative_tv_agent_turn_lease).toBe(false);
+  });
+
   it("denies anon and authenticated roles access to tables and RPC functions", async () => {
     for (const role of ["anon", "authenticated"]) {
       await db.exec(`set role ${role}`);
@@ -312,6 +369,9 @@ describe("creative_tv_agent_billing migration", () => {
         ).rejects.toThrow(/permission denied/i);
         await expect(
           db.query("select public.finalize_creative_tv_agent_turn($1, $2, false)", [WALLET_A, ORDER_1]),
+        ).rejects.toThrow(/permission denied/i);
+        await expect(
+          db.query("select public.renew_creative_tv_agent_turn_lease($1, $2, 60)", [WALLET_A, ORDER_1]),
         ).rejects.toThrow(/permission denied/i);
       } finally {
         await db.exec("reset role");

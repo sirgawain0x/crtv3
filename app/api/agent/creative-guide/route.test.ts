@@ -84,14 +84,27 @@ describe('creative-guide POST', () => {
     mockWithEntitlement.mockImplementation(
       async (
         _opts: unknown,
-        run: (ctx: { turnId: string; deferFinalize: (res: Response) => Response }) => Promise<Response>,
+        run: (ctx: {
+          turnId: string;
+          signal: AbortSignal;
+          deadlineMs: number;
+          remainingBudgetMs: () => number;
+          deferFinalize: (res: Response) => Response;
+        }) => Promise<Response>,
       ) => {
         let deferred = false;
+        const controller = new AbortController();
+        const deadlineMs = Date.now() + 90_000;
         const res = await run({
           turnId: 'turn-1',
+          signal: controller.signal,
+          deadlineMs,
+          remainingBudgetMs: () => Math.max(0, deadlineMs - Date.now()),
           deferFinalize: (streamRes) => {
             deferred = true;
-            return wrapMonitoredDataStreamResponse(streamRes, finalizeSpy);
+            return wrapMonitoredDataStreamResponse(streamRes, finalizeSpy, {
+              signal: controller.signal,
+            });
           },
         });
         if (!deferred) {
@@ -155,7 +168,7 @@ describe('creative-guide POST', () => {
     expect(res.status).toBe(200);
     expect(res.headers.get('X-AI-Remaining')).toBe('2');
     expect(mockWithEntitlement).toHaveBeenCalledWith(
-      { walletAddress: OWNER, route: 'creative-guide' },
+      expect.objectContaining({ walletAddress: OWNER, route: 'creative-guide' }),
       expect.any(Function),
     );
     expect(mockChatWithCreativeTv).toHaveBeenCalledWith(
@@ -189,7 +202,47 @@ describe('creative-guide POST', () => {
 
     const streamed = await res.text();
     expect(streamed).toContain('Partial');
+    expect(mockStreamText).toHaveBeenCalledWith(
+      expect.objectContaining({ abortSignal: expect.any(AbortSignal) }),
+    );
     expect(finalizeSpy).toHaveBeenCalledTimes(1);
+    expect(finalizeSpy).toHaveBeenCalledWith(false);
+  });
+
+  it('returns 504 without starting Gemini fallback when Hermes exhausts the shared turn budget', async () => {
+    mockChatWithCreativeTv.mockRejectedValueOnce(new Error('Hermes timeout'));
+    mockWithEntitlement.mockImplementationOnce(
+      async (
+        _opts: unknown,
+        run: (ctx: {
+          turnId: string;
+          signal: AbortSignal;
+          deadlineMs: number;
+          remainingBudgetMs: () => number;
+          deferFinalize: (res: Response) => Response;
+        }) => Promise<Response>,
+      ) => {
+        const controller = new AbortController();
+        const res = await run({
+          turnId: 'turn-expired',
+          signal: controller.signal,
+          deadlineMs: Date.now() - 10,
+          remainingBudgetMs: () => 0,
+          deferFinalize: (streamRes) => streamRes,
+        });
+        await finalizeSpy(res.ok);
+        return res;
+      },
+    );
+
+    const res = await POST(
+      creativeGuideRequest({
+        messages: [{ role: 'user', content: 'Analyze video retention' }],
+      }),
+    );
+
+    expect(res.status).toBe(504);
+    expect(mockStreamText).not.toHaveBeenCalled();
     expect(finalizeSpy).toHaveBeenCalledWith(false);
   });
 
