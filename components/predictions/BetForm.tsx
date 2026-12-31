@@ -74,7 +74,7 @@ export function BetForm({
   const { isConnected, walletAddress } = useWalletStatus();
   const {
     canBetOnPrediction,
-    blockReason,
+    betBlockReason,
     isLoading: isAccessLoading,
   } = usePredictionAccess();
   const { client: accountKitClient } = useSmartAccountClient({});
@@ -104,7 +104,7 @@ export function BetForm({
 
     if (!canBet) {
       setError(
-        blockReason ??
+        betBlockReason ??
           "Please connect your wallet to place a bet."
       );
       return;

@@ -26,12 +26,34 @@ export function hasValidCreatorPass(
 }
 
 /**
- * Brand pass — required to create Snapshot campaigns (plus admin).
+ * Brand pass — allows unlimited prediction creation and Snapshot campaigns (plus admin).
  */
 export function hasValidBrandPass(
   memberships: MembershipLike[] | null | undefined
 ): boolean {
   return hasValidLock(memberships, [LOCK_ADDRESSES.BASE_CREATIVE_PASS_3]);
+}
+
+/**
+ * Whether a wallet's memberships block it from creating predictions.
+ * Creative Creator Pass holders are blocked (anti-cheat) unless they also
+ * hold a valid Creative Brand Pass.
+ */
+export function isBlockedFromCreatingPredictions(
+  memberships: MembershipLike[] | null | undefined
+): boolean {
+  return hasValidCreatorPass(memberships) && !hasValidBrandPass(memberships);
+}
+
+/**
+ * Whether a wallet's memberships block it from betting on predictions.
+ * Any valid Creative Creator Pass holder remains blocked from betting
+ * (anti-cheat), even if they also hold a Creative Brand Pass.
+ */
+export function isBlockedFromBettingPredictions(
+  memberships: MembershipLike[] | null | undefined
+): boolean {
+  return hasValidCreatorPass(memberships);
 }
 
 /**

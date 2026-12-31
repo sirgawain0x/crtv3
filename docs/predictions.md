@@ -67,14 +67,16 @@ Defined in `lib/predictions/categories.ts`: `creative tv`, `songchain`, `general
 
 `usePredictionAccess` (`lib/hooks/predictions/usePredictionAccess.ts`):
 
-| Actor | Create / bet |
-|-------|--------------|
-| Platform admin | Allowed |
-| Investor or Brand pass (`BASE_CREATIVE_PASS`, `BASE_CREATIVE_PASS_3`) | Allowed, unlimited monthly quota |
-| Creator tier (`BASE_CREATIVE_PASS_2`) | **Blocked** — keeps markets fan-facing |
-| Other connected wallets | Allowed, subject to monthly quota |
+| Actor | Create | Bet |
+|-------|--------|-----|
+| Platform admin | Allowed | Allowed |
+| Professional pass (`BASE_CREATIVE_PASS_2`) | Allowed, unlimited monthly quota | Allowed |
+| Brand pass only (`BASE_CREATIVE_PASS_3`) | Allowed, unlimited monthly quota | Allowed |
+| Creator + Brand pass | Allowed, unlimited monthly quota | **Blocked** — keeps betting fan-facing |
+| Creator tier only (`BASE_CREATIVE_PASS`) | **Blocked** — keeps markets fan-facing | **Blocked** — keeps betting fan-facing |
+| Other connected wallets | Allowed, subject to monthly quota | Allowed |
 
-Creator block message: *"Creator members can't create or bet on predictions — this keeps markets fair for fans."*
+Creator block messages: *"Creator memberships cannot create or bet on predictions — this keeps markets fair for fans."* (create) and *"Creator memberships cannot bet on predictions — this keeps markets fair for fans."* (bet).
 
 ## Monthly creation quota
 
@@ -226,7 +228,7 @@ Check `questionType` and `outcomes` in metadata. `answerBytesToLabel` hashes out
 
 ### Quota says limit reached but user has Investor/Brand pass
 
-Verify Unlock membership is valid on Base. Pass addresses: `BASE_CREATIVE_PASS` (Brand), `BASE_CREATIVE_PASS_3` (Investor) in `lib/sdk/unlock/services`.
+Verify Unlock membership is valid on Base. Pass addresses: `BASE_CREATIVE_PASS` (Creator), `BASE_CREATIVE_PASS_2` (Professional), `BASE_CREATIVE_PASS_3` (Brand) in `lib/sdk/unlock/services`.
 
 ### Search returns no results
 
@@ -234,7 +236,7 @@ Requires Supabase `pg_trgm` extension and `autocomplete_prediction_creations` RP
 
 ### Creator cannot create despite being connected
 
-Expected for Creator tier (`BASE_CREATIVE_PASS_2`). Only Investor, Brand, admin, or non-member wallets may create/bet.
+Expected for Creator-only tier (`BASE_CREATIVE_PASS`). Professional, Brand (including Creator + Brand), admin, or non-member wallets may create. Dual Creator + Brand Pass holders remain blocked from betting.
 
 ### Precog title not enriching
 

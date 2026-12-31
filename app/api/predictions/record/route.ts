@@ -15,7 +15,7 @@ import {
 } from "@/lib/predictions/prediction-quota";
 import { unlockService } from "@/lib/sdk/unlock/services";
 import { isPlatformAdmin } from "@/lib/access/platform-admin";
-import { hasValidCreatorPass } from "@/lib/access/creator-membership";
+import { isBlockedFromCreatingPredictions } from "@/lib/access/creator-membership";
 
 const bodySchema = z.object({
   address: z.string().refine(isAddress, "Invalid address"),
@@ -94,7 +94,7 @@ export async function POST(request: NextRequest) {
 
     const memberships = await unlockService.getAllMemberships(normalized);
 
-    if (!isPlatformAdmin(normalized) && hasValidCreatorPass(memberships)) {
+    if (!isPlatformAdmin(normalized) && isBlockedFromCreatingPredictions(memberships)) {
       return NextResponse.json(
         {
           error: "Creator members cannot create prediction markets",
