@@ -68,7 +68,9 @@ import {
   hasAnyValidPass,
   hasValidBrandPass,
   hasValidCreatorPass,
+  isBlockedFromCreatingPredictions,
 } from "@/lib/access/creator-membership";
+import { isPlatformAdmin } from "@/lib/access/platform-admin";
 import {
   Sheet,
   SheetClose,
@@ -667,7 +669,7 @@ export default function Navbar() {
                               <Plus className="mr-2 h-4 w-4 text-green-500" /> Campaigns
                             </Link>
                           )}
-                          {!hasValidCreatorPass(membershipDetails) && !hasValidBrandPass(membershipDetails) && (
+                          {(!isBlockedFromCreatingPredictions(membershipDetails) || isPlatformAdmin(primaryAddress)) && (
                             <Link
                               href="/predict/create"
                               className="flex w-full items-center rounded-md p-2 text-sm font-medium

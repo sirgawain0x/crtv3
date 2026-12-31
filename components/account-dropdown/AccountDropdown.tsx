@@ -142,7 +142,9 @@ import {
   hasAnyValidPass,
   hasValidBrandPass,
   hasValidCreatorPass,
+  isBlockedFromCreatingPredictions,
 } from "@/lib/access/creator-membership";
+import { isPlatformAdmin } from "@/lib/access/platform-admin";
 
 const chainIconMap: Record<number, string> = {
   [base.id]: "/images/chains/base.svg",
@@ -1759,8 +1761,8 @@ export const AccountDropdown = forwardRef<AccountDropdownHandle>(
                         </Link>
                       )}
 
-                      {/* Predict: non-members + Professional; blocked for Creator or Brand pass holders */}
-                      {!hasValidCreatorPass(membershipDetails) && !hasValidBrandPass(membershipDetails) && (
+                      {/* Predict: non-members, Professional, Brand, and admins; blocked for Creator-only pass holders */}
+                      {(!isBlockedFromCreatingPredictions(membershipDetails) || isPlatformAdmin(primaryAddress)) && (
                         <Link href="/predict/create" className="w-full">
                           <Button
                             variant="outline"

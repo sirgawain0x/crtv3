@@ -411,7 +411,7 @@ function CreatePrediction({
           fresh.remaining <= 0
         ) {
           setFormError(
-            "You've reached your limit of 3 prediction markets this month (UTC). Professional members can create unlimited markets."
+            "You've reached your limit of 3 prediction markets this month (UTC). Professional or Brand members can create unlimited markets."
           );
           setIsSubmitting(false);
           return;

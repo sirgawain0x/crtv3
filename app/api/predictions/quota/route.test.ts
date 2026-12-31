@@ -90,4 +90,28 @@ describe("GET /api/predictions/quota", () => {
     expect(body.remaining).toBe(2);
     expect(mockGetAllMemberships).toHaveBeenCalled();
   });
+
+  it("returns unlimited brand quota for Creative Brand Pass holders", async () => {
+    const { LOCK_ADDRESSES } = await import("@/lib/sdk/unlock/services");
+    mockGetAllMemberships.mockResolvedValue([
+      { address: LOCK_ADDRESSES.BASE_CREATIVE_PASS_3, isValid: true },
+    ]);
+
+    const { GET } = await import("./route");
+    const req = new NextRequest(
+      `http://localhost/api/predictions/quota?address=${USER}`
+    );
+    const res = await GET(req);
+    const body = await res.json();
+
+    expect(res.status).toBe(200);
+    expect(body).toEqual({
+      unlimited: true,
+      premiumTier: "brand",
+      usedThisMonth: 0,
+      monthlyLimit: 3,
+      remaining: null,
+    });
+    expect(mockCountPredictionMarketsThisMonthUtc).not.toHaveBeenCalled();
+  });
 });

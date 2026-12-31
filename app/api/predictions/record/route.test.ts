@@ -20,10 +20,14 @@ vi.mock("botid/server", () => ({
   checkBotId: vi.fn(async () => ({ isBot: false })),
 }));
 
-vi.mock("viem", () => ({
-  isAddress: (value: string) => /^0x[a-fA-F0-9]{40}$/.test(value),
-  getAddress: (value: string) => value.toLowerCase(),
-}));
+vi.mock("viem", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("viem")>();
+  return {
+    ...actual,
+    isAddress: (value: string) => /^0x[a-fA-F0-9]{40}$/.test(value),
+    getAddress: (value: string) => value.toLowerCase(),
+  };
+});
 
 vi.mock("@/lib/middleware/rateLimit", () => ({
   rateLimiters: { generous: vi.fn(async () => null) },
@@ -52,11 +56,16 @@ vi.mock("@/lib/predictions/verifyPredictionCreationTx", () => ({
   verifyPredictionCreationTx: (...args: unknown[]) => mockVerifyPredictionCreationTx(...args),
 }));
 
-vi.mock("@/lib/sdk/unlock/services", () => ({
-  unlockService: {
-    getAllMemberships: (...args: unknown[]) => mockGetAllMemberships(...args),
-  },
-}));
+vi.mock("@/lib/sdk/unlock/services", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/sdk/unlock/services")>();
+  return {
+    ...actual,
+    unlockService: {
+      ...actual.unlockService,
+      getAllMemberships: (...args: unknown[]) => mockGetAllMemberships(...args),
+    },
+  };
+});
 
 vi.mock("@/lib/predictions/prediction-quota", () => ({
   countPredictionMarketsThisMonthUtc: (...args: unknown[]) =>
@@ -68,10 +77,6 @@ vi.mock("@/lib/predictions/prediction-quota", () => ({
 
 vi.mock("@/lib/access/platform-admin", () => ({
   isPlatformAdmin: () => false,
-}));
-
-vi.mock("@/lib/access/creator-membership", () => ({
-  hasValidCreatorPass: () => false,
 }));
 
 // Supabase service-role double, routed by table name:
@@ -112,6 +117,7 @@ vi.mock("@/lib/sdk/supabase/service", () => ({
   },
 }));
 
+import { LOCK_ADDRESSES } from "@/lib/sdk/unlock/services";
 import { POST } from "./route";
 
 function recordRequest(body: Record<string, unknown>) {
@@ -283,5 +289,63 @@ describe("predictions/record POST security", () => {
     expect(json.recorded).toBe(true);
     expect(json.linked).toBe(false);
     expect(mockQuotaInsert).toHaveBeenCalled();
+  });
+
+  it("allows Brand pass only holders with unlimited access", async () => {
+    mockGetAllMemberships.mockResolvedValue([
+      { address: LOCK_ADDRESSES.BASE_CREATIVE_PASS_3, isValid: true },
+    ]);
+    mockGetPremiumPredictionAccess.mockReturnValue({ unlimited: true, tier: "brand" });
+
+    const res = await POST(recordRequest({
+      address: USER,
+      transactionHash: TX,
+      questionId: QUESTION_ID,
+    }));
+    const json = await res.json();
+
+    expect(res.status).toBe(200);
+    expect(json.recorded).toBe(false);
+    expect(json.unlimited).toBe(true);
+    expect(mockCountPredictionMarketsThisMonthUtc).not.toHaveBeenCalled();
+    expect(mockQuotaInsert).not.toHaveBeenCalled();
+  });
+
+  it("allows holders with both Creator and Brand passes", async () => {
+    mockGetAllMemberships.mockResolvedValue([
+      { address: LOCK_ADDRESSES.BASE_CREATIVE_PASS, isValid: true },
+      { address: LOCK_ADDRESSES.BASE_CREATIVE_PASS_3, isValid: true },
+    ]);
+    mockGetPremiumPredictionAccess.mockReturnValue({ unlimited: true, tier: "brand" });
+
+    const res = await POST(recordRequest({
+      address: USER,
+      transactionHash: TX,
+      questionId: QUESTION_ID,
+    }));
+    const json = await res.json();
+
+    expect(res.status).toBe(200);
+    expect(json.recorded).toBe(false);
+    expect(json.unlimited).toBe(true);
+    expect(mockCountPredictionMarketsThisMonthUtc).not.toHaveBeenCalled();
+    expect(mockQuotaInsert).not.toHaveBeenCalled();
+  });
+
+  it("returns 403 CREATOR_TIER_BLOCKED for Creator pass only holders", async () => {
+    mockGetAllMemberships.mockResolvedValue([
+      { address: LOCK_ADDRESSES.BASE_CREATIVE_PASS, isValid: true },
+    ]);
+
+    const res = await POST(recordRequest({
+      address: USER,
+      transactionHash: TX,
+      questionId: QUESTION_ID,
+    }));
+    const json = await res.json();
+
+    expect(res.status).toBe(403);
+    expect(json.code).toBe("CREATOR_TIER_BLOCKED");
+    expect(mockQuotaInsert).not.toHaveBeenCalled();
   });
 });
