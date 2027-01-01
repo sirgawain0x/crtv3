@@ -3,8 +3,11 @@ import {
   buildCreativeTvVideoUrl,
   CHALLENGE_TIMEOUT_OPTIONS,
   DEFAULT_CHALLENGE_TIMEOUT_SECONDS,
+  extractCreativeTvVideoAssetId,
+  extractReferenceUrlFromText,
   formatSelfContainedQuestionText,
   formatUtcDeadline,
+  getReferenceLinkPresentation,
 } from "./question-formatting";
 
 describe("Reality.eth question formatting & challenge timing", () => {
@@ -74,5 +77,35 @@ describe("Reality.eth question formatting & challenge timing", () => {
     expect(withGenericUtc).toBe(
       "Will this video trend before Sunday UTC (https://tv.creativeplatform.xyz/discover/video-123) before January 1, 2027, 00:00 UTC?"
     );
+  });
+
+  it("extracts Creative TV video asset IDs and embedded reference URLs cleanly", () => {
+    const questionText =
+      "Will the Creative TV video linked in the reference reach at least 50 total views (https://tv.creativeplatform.xyz/discover/202611302216551184caa996390ef0) before January 2, 2027, 04:59 UTC?";
+
+    const extracted = extractReferenceUrlFromText(questionText);
+    expect(extracted).toBe(
+      "https://tv.creativeplatform.xyz/discover/202611302216551184caa996390ef0"
+    );
+    expect(extractCreativeTvVideoAssetId(extracted)).toBe(
+      "202611302216551184caa996390ef0"
+    );
+    expect(extractCreativeTvVideoAssetId("https://example.com/discover/123")).toBeNull();
+
+    const presentation = getReferenceLinkPresentation(extracted);
+    expect(presentation).toEqual({
+      url: "https://tv.creativeplatform.xyz/discover/202611302216551184caa996390ef0",
+      internalHref: "/discover/202611302216551184caa996390ef0",
+      isCreativeTvVideo: true,
+      label: "Watch linked video",
+    });
+
+    const external = getReferenceLinkPresentation("https://mixtape.creativeplatform.xyz/app/m/madness");
+    expect(external).toEqual({
+      url: "https://mixtape.creativeplatform.xyz/app/m/madness",
+      internalHref: null,
+      isCreativeTvVideo: false,
+      label: "View reference link",
+    });
   });
 });

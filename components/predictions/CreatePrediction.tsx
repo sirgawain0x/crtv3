@@ -58,10 +58,15 @@ import {
   buildCreativeTvVideoUrl,
   CHALLENGE_TIMEOUT_OPTIONS,
   DEFAULT_CHALLENGE_TIMEOUT_SECONDS,
+  extractCreativeTvVideoAssetId,
   formatSelfContainedQuestionText,
   formatUtcDeadline,
   normalizeReferenceUrl,
 } from "@/lib/predictions/question-formatting";
+import {
+  VideoReferencePicker,
+  type VideoPickerItem,
+} from "./VideoReferencePicker";
 import { cn } from "@/lib/utils/utils";
 
 export type CreatePredictionProps = {
@@ -244,6 +249,7 @@ function CreatePrediction({
   const { createPost, isPosting: isSongchainPosting } = useSongchainPost();
   const songchainConfig = getSongchainConfig();
   const [shareOpen, setShareOpen] = useState(false);
+  const [selectedVideo, setSelectedVideo] = useState<VideoPickerItem | null>(null);
   const [createdMeta, setCreatedMeta] = useState<{
     title: string;
     category: string;
@@ -451,67 +457,6 @@ function CreatePrediction({
       }
       // For uint type, outcomes can be undefined
 
-      // Decision-model gate: type/category/clarity/resolvability only.
-      // Never used to settle Reality.eth markets. Soft-fail if the API is down.
-      // Jev review is free (platform absorbs negligible TypeSafe COGS).
-      // Keep a local category so gate suggestions apply to create/record (not only the form).
-      let category: PredictionCategoryValue =
-        values.category || defaultCategory || "general";
-      try {
-        const gateRes = await fetch("/api/predictions/gate", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            title: values.title,
-            description: values.description,
-            questionType: values.type,
-            outcomes: finalOutcomes,
-            category,
-            closeDate: values.closeDate,
-            closeTime: values.closeTime,
-          }),
-        });
-        const gateJson = (await gateRes.json().catch(() => ({}))) as {
-          decision?: {
-            blockCreate?: boolean;
-            reasons?: string[];
-            suggestedType?: string | null;
-            suggestedCategory?: string | null;
-            clarityScore?: number | null;
-          };
-        };
-
-        if (gateRes.ok) {
-          const decision = gateJson.decision;
-          if (decision?.blockCreate) {
-            setFormError(
-              decision.reasons?.[0] ||
-                "This question looks too ambiguous to create a fair market. Please clarify resolution criteria."
-            );
-            setIsSubmitting(false);
-            return;
-          }
-          if (
-            decision?.suggestedCategory &&
-            (!values.category || values.category === "general")
-          ) {
-            category = decision.suggestedCategory as PredictionCategoryValue;
-            form.setValue("category", category);
-          }
-          if (
-            decision?.reasons?.length &&
-            !decision.blockCreate &&
-            (decision.clarityScore ?? 3) < 1.5
-          ) {
-            toast.message("Market clarity tip", {
-              description: decision.reasons[0],
-            });
-          }
-        }
-      } catch (gateErr) {
-        logger.warn("Prediction gate skipped:", gateErr);
-      }
-
       const rawReferenceUrl =
         values.referenceUrl?.trim() || buildCreativeTvVideoUrl(videoAssetId) || "";
       if (rawReferenceUrl && !normalizeReferenceUrl(rawReferenceUrl)) {
@@ -548,6 +493,77 @@ function CreatePrediction({
         sourceUrl: rawReferenceUrl,
         deadlineUnixSeconds: openingTs,
       });
+
+      const closeDeadlineUtc = formatUtcDeadline(openingTs);
+
+      // Decision-model gate: type/category/clarity/resolvability only.
+      // Evaluate the formatted self-contained question (including reference URL
+      // and exact UTC deadline) so valid video markets are not flagged for
+      // missing link/deadline context. Never used to settle Reality.eth markets.
+      let category: PredictionCategoryValue =
+        values.category || defaultCategory || "general";
+      try {
+        const gateRes = await fetch("/api/predictions/gate", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            title: formattedTitle,
+            description: values.description,
+            referenceUrl: rawReferenceUrl || undefined,
+            questionType: values.type,
+            outcomes: finalOutcomes,
+            category,
+            closeDate: values.closeDate,
+            closeTime: values.closeTime,
+            closeDeadlineUtc,
+          }),
+        });
+        const gateJson = (await gateRes.json().catch(() => ({}))) as {
+          decision?: {
+            blockCreate?: boolean;
+            reasons?: string[];
+            suggestedType?: string | null;
+            suggestedCategory?: string | null;
+            clarityScore?: number | null;
+          };
+        };
+
+        if (gateRes.ok) {
+          const decision = gateJson.decision;
+          if (decision?.blockCreate) {
+            setFormError(
+              decision.reasons?.[0] ||
+                "This question looks too ambiguous to create a fair market. Please add a measurable metric, target link, and deadline."
+            );
+            setIsSubmitting(false);
+            return;
+          }
+          if (
+            decision?.suggestedCategory &&
+            (!values.category || values.category === "general")
+          ) {
+            category = decision.suggestedCategory as PredictionCategoryValue;
+            form.setValue("category", category);
+          }
+          if (
+            decision?.reasons?.length &&
+            !decision.blockCreate &&
+            (decision.clarityScore ?? 3) < 1.5
+          ) {
+            toast.message("Market clarity tip", {
+              description: decision.reasons[0],
+            });
+          }
+        }
+      } catch (gateErr) {
+        logger.warn("Prediction gate skipped:", gateErr);
+      }
+
+      const effectiveVideoAssetId =
+        videoAssetId ||
+        selectedVideo?.assetId ||
+        extractCreativeTvVideoAssetId(rawReferenceUrl) ||
+        undefined;
 
       const questionData: QuestionData = {
         type: values.type,
@@ -624,7 +640,7 @@ function CreatePrediction({
             category,
             questionType: values.type,
             outcomes: finalOutcomes,
-            videoAssetId,
+            videoAssetId: effectiveVideoAssetId,
           }),
         });
         recData = await rec.json();
@@ -648,7 +664,7 @@ function CreatePrediction({
       }
 
       toast.success("Prediction created successfully! Transaction submitted.");
-      if (recData?.linked === false && videoAssetId) {
+      if (recData?.linked === false && effectiveVideoAssetId) {
         toast.warning("Prediction created, but it may not appear on the video page.");
       }
       setCreatedMeta({
@@ -987,12 +1003,14 @@ function CreatePrediction({
             control={form.control}
             render={({ field }) => (
               <FormItem>
-                <FormLabel>Reference link (included on-chain for jurors)</FormLabel>
+                <FormLabel>Linked video or reference link (included on-chain for jurors)</FormLabel>
                 <FormControl>
-                  <Input
-                    type="url"
-                    placeholder="https://tv.creativeplatform.xyz/discover/…"
-                    {...field}
+                  <VideoReferencePicker
+                    value={field.value ?? ""}
+                    onChangeUrl={field.onChange}
+                    selectedVideo={selectedVideo}
+                    onSelectVideo={setSelectedVideo}
+                    disabled={isSubmitting}
                   />
                 </FormControl>
                 <FormMessage />

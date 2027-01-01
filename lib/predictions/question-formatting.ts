@@ -43,6 +43,87 @@ export function buildCreativeTvVideoUrl(videoAssetId?: string | null): string | 
   return `https://tv.creativeplatform.xyz/discover/${encodeURIComponent(trimmed)}`;
 }
 
+const CREATIVE_TV_HOSTS = new Set([
+  "tv.creativeplatform.xyz",
+  "www.tv.creativeplatform.xyz",
+  "localhost",
+  "127.0.0.1",
+]);
+
+/**
+ * Extracts a Creative TV video asset ID from a canonical `/discover/<assetId>` URL.
+ */
+export function extractCreativeTvVideoAssetId(rawUrl?: string | null): string | null {
+  const normalized = normalizeReferenceUrl(rawUrl);
+  if (!normalized) return null;
+  try {
+    const parsed = new URL(normalized);
+    if (!CREATIVE_TV_HOSTS.has(parsed.hostname.toLowerCase())) return null;
+    const match = parsed.pathname.match(/^\/discover\/([^/?#]+)\/?$/i);
+    if (!match?.[1]) return null;
+    const decoded = decodeURIComponent(match[1]).trim();
+    return decoded.length > 0 ? decoded : null;
+  } catch {
+    return null;
+  }
+}
+
+const INLINE_URL_RE = /https?:\/\/[^\s<>()]+/i;
+const TRAILING_URL_PUNCTUATION_RE = /[),.;!?]+$/;
+
+/**
+ * Extracts the first HTTP(S) reference URL embedded in a Reality.eth question title.
+ */
+export function extractReferenceUrlFromText(text?: string | null): string | null {
+  if (!text) return null;
+  const match = text.match(INLINE_URL_RE);
+  if (!match?.[0]) return null;
+  const cleaned = match[0].replace(TRAILING_URL_PUNCTUATION_RE, "");
+  return normalizeReferenceUrl(cleaned);
+}
+
+export type ReferenceLinkPresentation = {
+  url: string;
+  internalHref: string | null;
+  isCreativeTvVideo: boolean;
+  label: string;
+};
+
+/**
+ * Builds presentation metadata for a prediction's reference link so the UI can
+ * jump directly back to a Creative TV video (or open external references safely).
+ */
+export function getReferenceLinkPresentation(
+  rawUrl?: string | null
+): ReferenceLinkPresentation | null {
+  const url = normalizeReferenceUrl(rawUrl);
+  if (!url) return null;
+  try {
+    const parsed = new URL(url);
+    const host = parsed.hostname.toLowerCase();
+    const isCreativeTvHost = CREATIVE_TV_HOSTS.has(host);
+    const isVideoPath =
+      /^\/discover\/[^/?#]+\/?$/i.test(parsed.pathname) ||
+      /^\/watch\/[^/?#]+\/?$/i.test(parsed.pathname);
+    if (isCreativeTvHost && isVideoPath) {
+      return {
+        url,
+        internalHref: `${parsed.pathname}${parsed.search}${parsed.hash}`,
+        isCreativeTvVideo: true,
+        label: "Watch linked video",
+      };
+    }
+    return {
+      url,
+      internalHref: null,
+      isCreativeTvVideo: false,
+      label: "View reference link",
+    };
+  } catch {
+    return null;
+  }
+}
+
 const GENERATED_DEADLINE_SUFFIX_RE =
   /\s+before\s+[A-Z][a-z]+\s+\d{1,2},\s+\d{4},\s+\d{2}:\d{2}\s+UTC$/;
 

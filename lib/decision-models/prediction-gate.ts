@@ -11,11 +11,13 @@ import type { ChoiceAnswer, NoulAnswer, ScoreAnswer } from "./types";
 export type PredictionGateInput = {
   title: string;
   description?: string;
+  referenceUrl?: string;
   questionType?: QuestionType;
   outcomes?: string[];
   category?: string;
   closeDate?: string;
   closeTime?: string;
+  closeDeadlineUtc?: string;
 };
 
 export type PredictionGateResult = {
@@ -66,11 +68,13 @@ export async function evaluatePredictionDraft(
   const state = {
     title,
     description: input.description ?? "",
+    referenceUrl: input.referenceUrl ?? null,
     questionType: input.questionType ?? null,
     outcomes: input.outcomes ?? [],
     category: input.category ?? null,
     closeDate: input.closeDate ?? null,
     closeTime: input.closeTime ?? null,
+    closeDeadlineUtc: input.closeDeadlineUtc ?? null,
   };
 
   const typeCriteria = Object.fromEntries(

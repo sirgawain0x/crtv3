@@ -1,6 +1,7 @@
 "use client";
 
 import { useState, useEffect, useMemo } from "react";
+import Link from "next/link";
 import { Card } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -27,10 +28,14 @@ import {
   type StakeStats,
 } from "@/lib/predictions/stake-stats";
 import { getRealityMarketLifecycle } from "@/lib/predictions/resolution-state";
-import { formatUtcDeadline } from "@/lib/predictions/question-formatting";
+import {
+  extractReferenceUrlFromText,
+  formatUtcDeadline,
+  getReferenceLinkPresentation,
+} from "@/lib/predictions/question-formatting";
 import { BetForm } from "./BetForm";
 import { ClaimWinningsCard } from "./ClaimWinningsCard";
-import { Clock, Share2 } from "lucide-react";
+import { Clock, ExternalLink, Film, Share2 } from "lucide-react";
 import { logger } from "@/lib/utils/logger";
 import { EvidenceSubmissionModal } from "./EvidenceSubmissionModal";
 import { ShareDialog } from "@/components/Videos/ShareDialog";
@@ -306,6 +311,9 @@ export function PredictionDetails({ questionId }: PredictionDetailsProps) {
   const leadingLabel = hasSubmittedAnswer && question.best_answer
     ? answerBytesToLabel(question.best_answer, parsed)
     : null;
+  const referenceLink = getReferenceLinkPresentation(
+    extractReferenceUrlFromText(parsed.title)
+  );
 
   return (
     <div className="space-y-6 min-w-0 overflow-x-hidden">
@@ -336,6 +344,25 @@ export function PredictionDetails({ questionId }: PredictionDetailsProps) {
           >
             <Share2 className="h-4 w-4" />
           </Button>
+          {referenceLink && (
+            <Button variant="outline" size="sm" asChild>
+              {referenceLink.internalHref ? (
+                <Link href={referenceLink.internalHref}>
+                  <Film className="mr-1.5 h-3.5 w-3.5" />
+                  {referenceLink.label}
+                </Link>
+              ) : (
+                <a
+                  href={referenceLink.url}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                >
+                  {referenceLink.label}
+                  <ExternalLink className="ml-1.5 h-3.5 w-3.5" />
+                </a>
+              )}
+            </Button>
+          )}
         </div>
 
         <div className="text-sm text-muted-foreground space-y-1 mb-4">

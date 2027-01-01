@@ -6,8 +6,9 @@ import { rateLimiters } from "@/lib/middleware/rateLimit";
 import { evaluatePredictionDraft } from "@/lib/decision-models/prediction-gate";
 
 const bodySchema = z.object({
-  title: z.string().min(1).max(500),
+  title: z.string().min(1).max(800),
   description: z.string().max(2000).optional(),
+  referenceUrl: z.string().max(500).optional(),
   questionType: z
     .enum(["bool", "uint", "single-select", "multiple-select"])
     .optional(),
@@ -15,6 +16,7 @@ const bodySchema = z.object({
   category: z.string().max(64).optional(),
   closeDate: z.string().max(32).optional(),
   closeTime: z.string().max(32).optional(),
+  closeDeadlineUtc: z.string().max(128).optional(),
 });
 
 /**
