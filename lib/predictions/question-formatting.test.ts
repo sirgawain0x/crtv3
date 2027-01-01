@@ -8,6 +8,7 @@ import {
   formatSelfContainedQuestionText,
   formatUtcDeadline,
   getReferenceLinkPresentation,
+  resolveLinkedVideoAssetId,
 } from "./question-formatting";
 
 describe("Reality.eth question formatting & challenge timing", () => {
@@ -107,5 +108,63 @@ describe("Reality.eth question formatting & challenge timing", () => {
       isCreativeTvVideo: false,
       label: "View reference link",
     });
+  });
+
+  it("resolves linked video asset ID from the active selection or reference URL before fallback", () => {
+    // Embedded on video A, user picks video B via picker -> links to B
+    expect(
+      resolveLinkedVideoAssetId({
+        selectedVideoAssetId: "video-b",
+        selectedVideoUrl: "https://tv.creativeplatform.xyz/discover/video-b",
+        referenceUrl: "https://tv.creativeplatform.xyz/discover/video-b",
+        fallbackVideoAssetId: "video-a",
+      })
+    ).toBe("video-b");
+
+    // Embedded on video A, user pastes video C's Creative TV URL -> links to C
+    expect(
+      resolveLinkedVideoAssetId({
+        referenceUrl: "https://tv.creativeplatform.xyz/discover/video-c",
+        fallbackVideoAssetId: "video-a",
+      })
+    ).toBe("video-c");
+
+    // Embedded on video A, user replaces URL with external URL -> does not fall back to A
+    expect(
+      resolveLinkedVideoAssetId({
+        referenceUrl: "https://example.com/article",
+        fallbackVideoAssetId: "video-a",
+      })
+    ).toBeUndefined();
+
+    // Embedded on video A, leaves default video A URL (or empty referenceUrl) -> links to A
+    expect(
+      resolveLinkedVideoAssetId({
+        referenceUrl: "https://tv.creativeplatform.xyz/discover/video-a",
+        fallbackVideoAssetId: "video-a",
+      })
+    ).toBe("video-a");
+    expect(
+      resolveLinkedVideoAssetId({
+        referenceUrl: "",
+        fallbackVideoAssetId: "video-a",
+      })
+    ).toBe("video-a");
+
+    // Standalone creator picks opaque non-UUID video ID
+    expect(
+      resolveLinkedVideoAssetId({
+        selectedVideoAssetId: "202611302216551184caa996390ef0",
+        selectedVideoUrl:
+          "https://tv.creativeplatform.xyz/discover/202611302216551184caa996390ef0",
+        referenceUrl:
+          "https://tv.creativeplatform.xyz/discover/202611302216551184caa996390ef0",
+      })
+    ).toBe("202611302216551184caa996390ef0");
+
+    // Rejects malformed asset IDs in pasted /discover/ URLs
+    expect(
+      extractCreativeTvVideoAssetId("https://tv.creativeplatform.xyz/discover/not.valid")
+    ).toBeNull();
   });
 });

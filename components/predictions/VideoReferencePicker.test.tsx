@@ -90,4 +90,104 @@ describe("VideoReferencePicker", () => {
       container.remove();
     }
   });
+
+  it("resets loading state and shows recent videos when clearing an in-flight search", async () => {
+    vi.useFakeTimers();
+
+    const fetchMock = vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === "string" ? input : input.toString();
+      if (url.startsWith("/api/video-assets/published")) {
+        return Promise.resolve(
+          Response.json({
+            data: [
+              {
+                asset_id: "202611302216551184caa996390ef0",
+                title: "All-In Episode",
+                thumbnail_url: "https://example.com/thumb.jpg",
+              },
+            ],
+          })
+        );
+      }
+
+      if (url.startsWith("/api/search/videos")) {
+        return new Promise<Response>((_resolve, reject) => {
+          init?.signal?.addEventListener("abort", () => {
+            reject(new DOMException("Aborted", "AbortError"));
+          });
+        });
+      }
+
+      return Promise.reject(new Error(`Unexpected fetch: ${url}`));
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const root = createRoot(container);
+
+    try {
+      await act(async () => {
+        root.render(<Harness />);
+      });
+
+      const combobox = container.querySelector(
+        'input[role="combobox"]'
+      ) as HTMLInputElement;
+
+      await act(async () => {
+        combobox.focus();
+      });
+
+      expect(container.textContent).toContain("All-In Episode");
+
+      await act(async () => {
+        Object.getOwnPropertyDescriptor(
+          HTMLInputElement.prototype,
+          "value"
+        )?.set?.call(combobox, "ep");
+        combobox.dispatchEvent(new Event("input", { bubbles: true }));
+      });
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(250);
+      });
+
+      expect(fetchMock).toHaveBeenCalledWith(
+        "/api/search/videos?q=ep&limit=8",
+        expect.objectContaining({ signal: expect.any(AbortSignal) })
+      );
+      expect(container.textContent).toContain("Searching videos…");
+
+      const clearButton = container.querySelector(
+        'button[aria-label="Clear video search"]'
+      ) as HTMLButtonElement;
+      expect(clearButton).not.toBeNull();
+
+      await act(async () => {
+        clearButton.click();
+      });
+
+      expect(container.textContent).not.toContain("Loading videos…");
+      expect(container.textContent).not.toContain("Searching videos…");
+      expect(container.textContent).toContain("All-In Episode");
+
+      await act(async () => {
+        combobox.dispatchEvent(
+          new KeyboardEvent("keydown", { key: "Escape", bubbles: true })
+        );
+        combobox.blur();
+      });
+      await act(async () => {
+        combobox.focus();
+      });
+
+      expect(container.textContent).not.toContain("Loading videos…");
+      expect(container.textContent).not.toContain("Searching videos…");
+      expect(container.textContent).toContain("All-In Episode");
+    } finally {
+      await act(async () => root.unmount());
+      container.remove();
+    }
+  });
 });

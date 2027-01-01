@@ -58,10 +58,10 @@ import {
   buildCreativeTvVideoUrl,
   CHALLENGE_TIMEOUT_OPTIONS,
   DEFAULT_CHALLENGE_TIMEOUT_SECONDS,
-  extractCreativeTvVideoAssetId,
   formatSelfContainedQuestionText,
   formatUtcDeadline,
   normalizeReferenceUrl,
+  resolveLinkedVideoAssetId,
 } from "@/lib/predictions/question-formatting";
 import {
   VideoReferencePicker,
@@ -559,11 +559,12 @@ function CreatePrediction({
         logger.warn("Prediction gate skipped:", gateErr);
       }
 
-      const effectiveVideoAssetId =
-        videoAssetId ||
-        selectedVideo?.assetId ||
-        extractCreativeTvVideoAssetId(rawReferenceUrl) ||
-        undefined;
+      const effectiveVideoAssetId = resolveLinkedVideoAssetId({
+        selectedVideoAssetId: selectedVideo?.assetId,
+        selectedVideoUrl: selectedVideo?.url,
+        referenceUrl: rawReferenceUrl,
+        fallbackVideoAssetId: videoAssetId,
+      });
 
       const questionData: QuestionData = {
         type: values.type,

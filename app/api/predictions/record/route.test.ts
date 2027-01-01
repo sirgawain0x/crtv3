@@ -86,6 +86,7 @@ vi.mock("@/lib/access/platform-admin", () => ({
 type SupaChain = {
   select: (...args: unknown[]) => SupaChain;
   eq: (...args: unknown[]) => SupaChain;
+  or: (...args: unknown[]) => SupaChain;
   maybeSingle: () => Promise<{ data: unknown; error: unknown }>;
   insert: (row: Record<string, unknown>) => PromiseLike<{ error: unknown }>;
   upsert: (
@@ -100,6 +101,7 @@ vi.mock("@/lib/sdk/supabase/service", () => ({
       const chain = {} as SupaChain;
       chain.select = () => chain;
       chain.eq = () => chain;
+      chain.or = () => chain;
       chain.maybeSingle = () => {
         if (table === "video_assets") return mockVideoLookup();
         return Promise.resolve({ data: null, error: null });
@@ -346,6 +348,47 @@ describe("predictions/record POST security", () => {
 
     expect(res.status).toBe(403);
     expect(json.code).toBe("CREATOR_TIER_BLOCKED");
+    expect(mockQuotaInsert).not.toHaveBeenCalled();
+  });
+
+  it("accepts non-UUID opaque provider videoAssetId values and links the video", async () => {
+    const opaqueVideoId = "202611302216551184caa996390ef0";
+    const res = await POST(recordRequest({
+      address: USER,
+      transactionHash: TX,
+      questionId: QUESTION_ID,
+      videoAssetId: opaqueVideoId,
+    }));
+    const json = await res.json();
+
+    expect(res.status).toBe(200);
+    expect(json.recorded).toBe(true);
+    expect(json.linked).toBe(true);
+    expect(mockLinkUpsert).toHaveBeenCalledWith(
+      expect.objectContaining({
+        question_id: QUESTION_ID.toLowerCase(),
+        video_asset_id: VIDEO_PK,
+        created_by: USER,
+      }),
+      expect.objectContaining({ onConflict: "question_id", ignoreDuplicates: true }),
+    );
+    expect(mockQuotaInsert).toHaveBeenCalled();
+  });
+
+  it("returns 400 for malformed videoAssetId values without linking or recording", async () => {
+    for (const invalidId of [
+      "bad/id",
+      "https://tv.creativeplatform.xyz/discover/foo",
+    ]) {
+      const res = await POST(recordRequest({
+        address: USER,
+        transactionHash: TX,
+        questionId: QUESTION_ID,
+        videoAssetId: invalidId,
+      }));
+      expect(res.status).toBe(400);
+    }
+    expect(mockLinkUpsert).not.toHaveBeenCalled();
     expect(mockQuotaInsert).not.toHaveBeenCalled();
   });
 });

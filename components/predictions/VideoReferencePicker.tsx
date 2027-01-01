@@ -85,13 +85,17 @@ export function VideoReferencePicker({
   const [recentVideos, setRecentVideos] = useState<VideoPickerItem[]>([]);
   const [recentLoaded, setRecentLoaded] = useState(false);
   const [searchResults, setSearchResults] = useState<VideoPickerItem[]>([]);
-  const [loading, setLoading] = useState(false);
-  const [loadError, setLoadError] = useState<string | null>(null);
+  const [recentLoading, setRecentLoading] = useState(false);
+  const [recentError, setRecentError] = useState<string | null>(null);
+  const [searchLoading, setSearchLoading] = useState(false);
+  const [searchError, setSearchError] = useState<string | null>(null);
   const [activeIndex, setActiveIndex] = useState(-1);
 
   const trimmedQuery = query.trim();
   const isSearchMode = trimmedQuery.length >= 2;
   const items = isSearchMode ? searchResults : recentVideos;
+  const loading = isSearchMode ? searchLoading : recentLoading;
+  const loadError = isSearchMode ? searchError : recentError;
 
   // Close dropdown on outside click
   useEffect(() => {
@@ -110,13 +114,16 @@ export function VideoReferencePicker({
 
   // Lazy-load recent published Creative TV videos on first open
   useEffect(() => {
-    if (!open || recentLoaded) return;
+    if (!open || recentLoaded) {
+      setRecentLoading(false);
+      return;
+    }
     const controller = new AbortController();
     let cancelled = false;
 
     (async () => {
-      setLoading(true);
-      setLoadError(null);
+      setRecentLoading(true);
+      setRecentError(null);
       try {
         const res = await fetch(
           "/api/video-assets/published?limit=8&orderBy=created_at&order=desc",
@@ -134,34 +141,35 @@ export function VideoReferencePicker({
         setRecentLoaded(true);
       } catch (err) {
         if (cancelled || controller.signal.aborted) return;
-        setLoadError(
+        setRecentError(
           err instanceof Error ? err.message : "Could not load videos"
         );
       } finally {
-        if (!cancelled) setLoading(false);
+        if (!cancelled) setRecentLoading(false);
       }
     })();
 
     return () => {
       cancelled = true;
       controller.abort();
+      setRecentLoading(false);
     };
   }, [open, recentLoaded]);
 
   // Debounced search against /api/search/videos when query has >= 2 chars
   useEffect(() => {
-    if (!open) return;
-    if (!isSearchMode) {
+    if (!open || !isSearchMode) {
+      setSearchLoading(false);
       setSearchResults([]);
-      setLoadError(null);
+      setSearchError(null);
       return;
     }
 
     const controller = new AbortController();
     let cancelled = false;
     const timer = window.setTimeout(async () => {
-      setLoading(true);
-      setLoadError(null);
+      setSearchLoading(true);
+      setSearchError(null);
       try {
         const res = await fetch(
           `/api/search/videos?q=${encodeURIComponent(trimmedQuery)}&limit=8`,
@@ -179,9 +187,9 @@ export function VideoReferencePicker({
         setActiveIndex(mapped.length > 0 ? 0 : -1);
       } catch (err) {
         if (cancelled || controller.signal.aborted) return;
-        setLoadError(err instanceof Error ? err.message : "Search failed");
+        setSearchError(err instanceof Error ? err.message : "Search failed");
       } finally {
-        if (!cancelled) setLoading(false);
+        if (!cancelled) setSearchLoading(false);
       }
     }, 250);
 
@@ -189,6 +197,7 @@ export function VideoReferencePicker({
       cancelled = true;
       window.clearTimeout(timer);
       controller.abort();
+      setSearchLoading(false);
     };
   }, [open, isSearchMode, trimmedQuery]);
 

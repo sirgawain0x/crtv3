@@ -1,3 +1,5 @@
+import { isVideoAssetId } from "@/lib/video-provider/asset-id";
+
 export const DEFAULT_CHALLENGE_TIMEOUT_SECONDS = 86_400;
 
 export const CHALLENGE_TIMEOUT_OPTIONS = [
@@ -62,10 +64,36 @@ export function extractCreativeTvVideoAssetId(rawUrl?: string | null): string | 
     const match = parsed.pathname.match(/^\/discover\/([^/?#]+)\/?$/i);
     if (!match?.[1]) return null;
     const decoded = decodeURIComponent(match[1]).trim();
-    return decoded.length > 0 ? decoded : null;
+    return decoded.length > 0 && isVideoAssetId(decoded) ? decoded : null;
   } catch {
     return null;
   }
+}
+
+export function resolveLinkedVideoAssetId(params: {
+  selectedVideoAssetId?: string | null;
+  selectedVideoUrl?: string | null;
+  referenceUrl?: string | null;
+  fallbackVideoAssetId?: string | null;
+}): string | undefined {
+  const trimmedReferenceUrl = params.referenceUrl?.trim() ?? "";
+  const selected = params.selectedVideoAssetId?.trim();
+  const selectedMatchesReference =
+    !trimmedReferenceUrl ||
+    !params.selectedVideoUrl ||
+    normalizeReferenceUrl(params.selectedVideoUrl) ===
+      normalizeReferenceUrl(trimmedReferenceUrl);
+
+  if (selected && selectedMatchesReference && isVideoAssetId(selected)) {
+    return selected;
+  }
+
+  if (trimmedReferenceUrl) {
+    return extractCreativeTvVideoAssetId(trimmedReferenceUrl) ?? undefined;
+  }
+
+  const fallback = params.fallbackVideoAssetId?.trim();
+  return fallback && isVideoAssetId(fallback) ? fallback : undefined;
 }
 
 const INLINE_URL_RE = /https?:\/\/[^\s<>()]+/i;
