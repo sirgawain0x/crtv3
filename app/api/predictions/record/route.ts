@@ -16,6 +16,8 @@ import {
 import { unlockService } from "@/lib/sdk/unlock/services";
 import { isPlatformAdmin } from "@/lib/access/platform-admin";
 import { isBlockedFromCreatingPredictions } from "@/lib/access/creator-membership";
+import { isVideoAssetId } from "@/lib/video-provider/asset-id";
+import { filterVideoIdentity, normalizeVideoIdentity } from "@/lib/video-provider/identity-filter";
 
 const bodySchema = z.object({
   address: z.string().refine(isAddress, "Invalid address"),
@@ -27,7 +29,11 @@ const bodySchema = z.object({
   category: z.string().optional(),
   questionType: z.string().optional(),
   outcomes: z.array(z.string()).optional(),
-  videoAssetId: z.string().uuid("Invalid videoAssetId").optional(),
+  videoAssetId: z
+    .string()
+    .trim()
+    .refine(isVideoAssetId, "Invalid videoAssetId")
+    .optional(),
 });
 
 export async function POST(request: NextRequest) {
@@ -117,11 +123,12 @@ export async function POST(request: NextRequest) {
     let linked: boolean | null = null;
     if (videoAssetId && finalQuestionId) {
       linked = false;
-      const { data: videoRow, error: videoLookupError } = await supabaseService
-        .from("video_assets")
-        .select("id")
-        .eq("asset_id", videoAssetId)
-        .maybeSingle();
+      const normalizedVideoAssetId = normalizeVideoIdentity(videoAssetId);
+      const { data: videoRow, error: videoLookupError } = await filterVideoIdentity(
+        supabaseService.from("video_assets").select("id"),
+        "asset_id",
+        normalizedVideoAssetId,
+      ).maybeSingle();
 
       if (!videoLookupError && videoRow) {
         // Upsert: a question links to exactly one video; re-recording the same

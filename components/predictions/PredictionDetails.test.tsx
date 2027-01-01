@@ -137,3 +137,18 @@ it('locks answering during Kleros arbitration', async () => {
     expect(container.textContent).not.toContain('MOCK_BET_FORM');
   });
 });
+
+it('renders a Watch linked video button when a Creative TV video URL is embedded in the title', async () => {
+  state.text =
+    'Will the video reach 50 views (https://tv.creativeplatform.xyz/discover/202611302216551184caa996390ef0) before January 2, 2027, 04:59 UTC?\u241fgeneral\u241fen_US';
+  state.token = 'USDC';
+  state.openingTs = 1n;
+  state.timeout = 86_400n;
+  state.finalized = 0n;
+  state.answer = null;
+  await withDetails(container => {
+    const link = container.querySelector('a[href="/discover/202611302216551184caa996390ef0"]');
+    expect(link).not.toBeNull();
+    expect(link?.textContent).toContain('Watch linked video');
+  });
+});
