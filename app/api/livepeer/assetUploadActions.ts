@@ -10,11 +10,9 @@ import {
   requireVideoProviderForUploadsAndAssets,
   requireVodAssetsAdapter,
   resolveVodProviderId,
-  isBunnyStreamConfigured,
-  VideoProviderNotConfiguredError,
   type VodProviderId,
 } from "@/lib/video-provider";
-import { bunnyAssets } from "@/lib/video-provider/bunny/assets";
+import { resolveAssetsAdapterForId } from "@/lib/video-provider/asset-ownership";
 import { isVideoAssetId } from "@/lib/video-provider/asset-id";
 import type { AssetSummary } from "@/lib/video-provider/types";
 import { createServiceClient } from "@/lib/sdk/supabase/service";
@@ -220,37 +218,6 @@ export const completeFrameworksVodUpload = async (
 
   return assets.completeUpload({ uploadId, parts });
 };
-
-async function resolveAssetsAdapterForId(
-  assetId: string,
-  operation: string,
-): Promise<{ adapter: ReturnType<typeof requireVodAssetsAdapter>; targetId: string }> {
-  if (isVideoAssetId(assetId)) {
-    const { data, error } = await createServiceClient()
-      .from("video_assets")
-      .select("provider, bunny_video_id")
-      .eq("asset_id", assetId)
-      .maybeSingle();
-    if (!error && data) {
-      if (data.provider === "bunny") {
-        if (!isBunnyStreamConfigured()) {
-          throw new VideoProviderNotConfiguredError("bunny");
-        }
-        return {
-          adapter: bunnyAssets,
-          targetId: data.bunny_video_id || assetId,
-        };
-      }
-      if (data.provider === "frameworks" || data.provider === "livepeer") {
-        return {
-          adapter: requireVideoProviderForUploadsAndAssets(operation).assets,
-          targetId: assetId,
-        };
-      }
-    }
-  }
-  return { adapter: requireVodAssetsAdapter(operation), targetId: assetId };
-}
 
 export const getLivepeerAsset = async (
   livePeerAssetId: string,

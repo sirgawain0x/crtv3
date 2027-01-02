@@ -3,50 +3,18 @@ import {
   FrameWorksUploadsAssetsUnavailableError,
   requireVideoProviderForUploadsAndAssets,
   requireVodAssetsAdapter,
-  isBunnyStreamConfigured,
-  VideoProviderNotConfiguredError,
 } from "@/lib/video-provider";
-import { bunnyAssets } from "@/lib/video-provider/bunny/assets";
-import { isVideoAssetId } from "@/lib/video-provider/asset-id";
-import { createServiceClient } from "@/lib/sdk/supabase/service";
-import { verifyWalletAuthArgs, type WalletAuthArgs } from "@/lib/auth/require-wallet";
+import {
+  authorizeOwnedAssetDeletion,
+  resolveAssetsAdapterForId,
+} from "@/lib/video-provider/asset-ownership";
+import { type WalletAuthArgs } from "@/lib/auth/require-wallet";
 import {
   Asset,
   NewAssetFromUrlPayload,
   NewAssetPayload,
 } from "livepeer/models/components";
 import { serverLogger } from "@/lib/utils/logger";
-
-async function resolveAssetsAdapterForId(
-  assetId: string,
-  operation: string,
-): Promise<{ adapter: ReturnType<typeof requireVodAssetsAdapter>; targetId: string }> {
-  if (isVideoAssetId(assetId)) {
-    const { data, error } = await createServiceClient()
-      .from("video_assets")
-      .select("provider, bunny_video_id")
-      .eq("asset_id", assetId)
-      .maybeSingle();
-    if (!error && data) {
-      if (data.provider === "bunny") {
-        if (!isBunnyStreamConfigured()) {
-          throw new VideoProviderNotConfiguredError("bunny");
-        }
-        return {
-          adapter: bunnyAssets,
-          targetId: data.bunny_video_id || assetId,
-        };
-      }
-      if (data.provider === "frameworks" || data.provider === "livepeer") {
-        return {
-          adapter: requireVideoProviderForUploadsAndAssets(operation).assets,
-          targetId: assetId,
-        };
-      }
-    }
-  }
-  return { adapter: requireVodAssetsAdapter(operation), targetId: assetId };
-}
 
 // FETCH ALL ASSETS
 export const fetchAllAssets = async (options?: {
@@ -186,8 +154,6 @@ export const deleteAsset = async (
   auth: WalletAuthArgs,
 ) => {
   try {
-    const { address } = await verifyWalletAuthArgs(auth);
-
     let assetId: string;
 
     if (typeof id === "object") {
@@ -199,50 +165,9 @@ export const deleteAsset = async (
       assetId = id;
     }
 
-    if (!assetId || !isVideoAssetId(assetId)) {
-      throw new Error("Invalid asset ID");
-    }
-
-    const db = createServiceClient();
-    const { data: videoRow, error: videoLookupError } = await db
-      .from("video_assets")
-      .select("id, asset_id, creator_id, provider, bunny_video_id")
-      .or(`asset_id.eq.${assetId},bunny_video_id.eq.${assetId}`)
-      .maybeSingle();
-
-    if (videoLookupError) {
-      throw new Error("Asset ownership verification unavailable");
-    }
-
-    let lookupAssetId = assetId;
-    if (videoRow) {
-      if (videoRow.creator_id?.toLowerCase() !== address.toLowerCase()) {
-        throw new Error("Asset ownership authorization failed");
-      }
-      lookupAssetId = videoRow.asset_id || assetId;
-    } else {
-      const [{ data: bunnySession }, { data: fwSession }] = await Promise.all([
-        db
-          .from("bunny_upload_sessions")
-          .select("creator_id")
-          .eq("bunny_video_id", assetId)
-          .maybeSingle(),
-        db
-          .from("frameworks_vod_access")
-          .select("creator_id")
-          .eq("asset_id", assetId)
-          .maybeSingle(),
-      ]);
-      const sessionOwner =
-        bunnySession?.creator_id?.toLowerCase() ??
-        fwSession?.creator_id?.toLowerCase();
-      if (!sessionOwner || sessionOwner !== address.toLowerCase()) {
-        throw new Error("Asset ownership authorization failed");
-      }
-    }
-
-    const { adapter, targetId } = await resolveAssetsAdapterForId(
-      lookupAssetId,
+    const { adapter, targetId } = await authorizeOwnedAssetDeletion(
+      assetId,
+      auth,
       "actions.deleteAsset",
     );
     await adapter.delete(targetId);

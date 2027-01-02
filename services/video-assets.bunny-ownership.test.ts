@@ -4,11 +4,14 @@ import type { VideoAsset } from "@/lib/types/video-asset";
 const mocks = vi.hoisted(() => ({
   verifyWalletAuthArgs: vi.fn(),
   bunnyGet: vi.fn(),
+  bunnyDelete: vi.fn(),
+  providerDelete: vi.fn(),
   sessionMaybeSingle: vi.fn(),
   videoMaybeSingle: vi.fn(),
   insertSingle: vi.fn(),
   updateSingle: vi.fn(),
   updateSpy: vi.fn(),
+  deleteEq: vi.fn(),
 }));
 
 vi.mock("@/lib/auth/require-wallet", () => ({
@@ -22,8 +25,26 @@ vi.mock("@/lib/sdk/supabase/server", () => ({
 vi.mock("@/lib/video-provider/bunny/assets", () => ({
   bunnyAssets: {
     get: (...args: unknown[]) => mocks.bunnyGet(...args),
+    delete: (...args: unknown[]) => mocks.bunnyDelete(...args),
   },
 }));
+
+vi.mock("@/lib/video-provider", async () => {
+  const actual = await vi.importActual<typeof import("@/lib/video-provider")>(
+    "@/lib/video-provider",
+  );
+  return {
+    ...actual,
+    requireVideoProviderForUploadsAndAssets: () => ({
+      assets: {
+        delete: (...args: unknown[]) => mocks.providerDelete(...args),
+      },
+    }),
+    requireVodAssetsAdapter: () => ({
+      delete: (...args: unknown[]) => mocks.providerDelete(...args),
+    }),
+  };
+});
 
 vi.mock("@/lib/sdk/supabase/service", () => ({
   createServiceClient: () => ({
@@ -43,6 +64,9 @@ vi.mock("@/lib/sdk/supabase/service", () => ({
             eq: () => ({
               maybeSingle: mocks.videoMaybeSingle,
             }),
+            or: () => ({
+              maybeSingle: mocks.videoMaybeSingle,
+            }),
           }),
           insert: () => ({
             select: () => ({
@@ -59,6 +83,9 @@ vi.mock("@/lib/sdk/supabase/service", () => ({
               }),
             };
           },
+          delete: () => ({
+            eq: mocks.deleteEq,
+          }),
         };
       }
       throw new Error(`Unexpected table: ${table}`);
@@ -68,6 +95,7 @@ vi.mock("@/lib/sdk/supabase/service", () => ({
 
 import {
   createVideoAsset,
+  deleteVideoAsset,
   updateVideoAsset,
   updateVideoAssetMintingStatus,
   updateVideoAssetStoryIPStatus,
@@ -121,8 +149,14 @@ describe("Bunny & video-assets ownership enforcement", () => {
     vi.clearAllMocks();
     vi.stubEnv("VOD_PROVIDER", "bunny");
     vi.stubEnv("VIDEO_PROVIDER", "livepeer");
+    vi.stubEnv("BUNNY_STREAM_LIBRARY_ID", "777");
+    vi.stubEnv("BUNNY_STREAM_API_KEY", "secret");
+    vi.stubEnv("BUNNY_STREAM_CDN_HOSTNAME", "vz-demo.b-cdn.net");
     mocks.verifyWalletAuthArgs.mockResolvedValue({ address: CREATOR });
     mocks.bunnyGet.mockResolvedValue({ id: "bunny-guid-100" });
+    mocks.bunnyDelete.mockResolvedValue(undefined);
+    mocks.providerDelete.mockResolvedValue(undefined);
+    mocks.deleteEq.mockResolvedValue({ error: null });
     mocks.videoMaybeSingle.mockResolvedValue({ data: null, error: null });
     mocks.insertSingle.mockResolvedValue({
       data: { id: 99, asset_id: "bunny-guid-100", provider: "bunny" },
@@ -244,5 +278,77 @@ describe("Bunny & video-assets ownership enforcement", () => {
     ).rejects.toThrow("Video ownership authorization failed");
 
     expect(mocks.updateSpy).not.toHaveBeenCalled();
+  });
+
+  it("rejects unauthorized deleteVideoAsset without calling provider or DB delete", async () => {
+    mocks.videoMaybeSingle.mockResolvedValue({
+      data: {
+        id: 77,
+        asset_id: "legacy-fw-asset",
+        creator_id: CREATOR,
+        provider: "bunny",
+        bunny_video_id: "bunny-guid-migrated",
+      },
+      error: null,
+    });
+
+    await expect(
+      deleteVideoAsset("legacy-fw-asset", undefined as never),
+    ).rejects.toThrow("Wallet authorization is required");
+    expect(mocks.bunnyDelete).not.toHaveBeenCalled();
+    expect(mocks.providerDelete).not.toHaveBeenCalled();
+    expect(mocks.deleteEq).not.toHaveBeenCalled();
+
+    mocks.verifyWalletAuthArgs.mockResolvedValueOnce({ address: OTHER });
+    await expect(deleteVideoAsset("legacy-fw-asset", AUTH)).rejects.toThrow(
+      "Asset ownership authorization failed",
+    );
+    expect(mocks.bunnyDelete).not.toHaveBeenCalled();
+    expect(mocks.providerDelete).not.toHaveBeenCalled();
+    expect(mocks.deleteEq).not.toHaveBeenCalled();
+  });
+
+  it("deletes migrated Bunny videos from Bunny (not global provider) and removes DB row by id", async () => {
+    vi.stubEnv("VOD_PROVIDER", "frameworks");
+    vi.stubEnv("VIDEO_PROVIDER", "frameworks");
+    mocks.videoMaybeSingle.mockResolvedValueOnce({
+      data: {
+        id: 77,
+        asset_id: "legacy-fw-asset",
+        creator_id: CREATOR,
+        provider: "bunny",
+        bunny_video_id: "bunny-guid-migrated",
+      },
+      error: null,
+    });
+
+    await expect(deleteVideoAsset("legacy-fw-asset", AUTH)).resolves.toEqual({
+      success: true,
+    });
+    expect(mocks.bunnyDelete).toHaveBeenCalledWith("bunny-guid-migrated");
+    expect(mocks.providerDelete).not.toHaveBeenCalled();
+    expect(mocks.deleteEq).toHaveBeenCalledWith("id", 77);
+  });
+
+  it("deletes rolled-back videos from active provider even when bunny_video_id is retained", async () => {
+    vi.stubEnv("VOD_PROVIDER", "bunny");
+    vi.stubEnv("VIDEO_PROVIDER", "frameworks");
+    mocks.videoMaybeSingle.mockResolvedValueOnce({
+      data: {
+        id: 88,
+        asset_id: "fw-asset-1",
+        creator_id: CREATOR,
+        provider: "frameworks",
+        bunny_video_id: "retained-bunny-guid",
+      },
+      error: null,
+    });
+
+    await expect(deleteVideoAsset("fw-asset-1", AUTH)).resolves.toEqual({
+      success: true,
+    });
+    expect(mocks.providerDelete).toHaveBeenCalledWith("fw-asset-1");
+    expect(mocks.bunnyDelete).not.toHaveBeenCalled();
+    expect(mocks.deleteEq).toHaveBeenCalledWith("id", 88);
   });
 });

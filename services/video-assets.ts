@@ -8,7 +8,9 @@ import {
   FrameWorksUploadsAssetsUnavailableError,
   getVideoProvider,
   requireVideoProviderForUploadsAndAssets,
+  VideoProviderNotConfiguredError,
 } from "@/lib/video-provider";
+import { authorizeOwnedAssetDeletion } from "@/lib/video-provider/asset-ownership";
 import type { CollaboratorFormData } from "@/lib/types/splits";
 import { verifyWalletAuthArgs, type WalletAuthArgs } from "@/lib/auth/require-wallet";
 import { resolveVideoProviderId, resolveVodProviderId } from "@/lib/video-provider/config";
@@ -1005,46 +1007,37 @@ export async function deleteMultistreamTarget({
 
 
 /**
- * Delete a video asset from both Livepeer and the database
+ * Delete a video asset from its active provider and the database after
+ * verifying creator-wallet ownership via the shared deletion guard.
  */
-export async function deleteVideoAsset(assetId: string, creatorId: string) {
-  // Use service client to bypass RLS for deletion
-  const supabase = createServiceClient();
+export async function deleteVideoAsset(assetId: string, auth: WalletAuthArgs) {
+  const { videoRow, adapter, targetId } = await authorizeOwnedAssetDeletion(
+    assetId,
+    auth,
+    "video-assets.deleteVideoAsset",
+    { requireVideoAssetRow: true },
+  );
 
-  // 1. Verify ownership
-  const { data: asset } = await supabase
-    .from('video_assets')
-    .select('creator_id')
-    .eq('asset_id', assetId)
-    .single();
-
-  if (!asset) {
-    throw new Error('Asset not found');
-  }
-
-  // Normalize IDs for comparison (handle case differences)
-  if (asset.creator_id.toLowerCase() !== creatorId.toLowerCase()) {
-    throw new Error('Unauthorized: You can only delete your own videos');
-  }
-
-  // 2. Delete from Livepeer
+  // 1. Delete from the video's active provider (Bunny, FrameWorks, or Livepeer)
   try {
-    await requireVideoProviderForUploadsAndAssets(
-      "video-assets.deleteVideoAsset",
-    ).assets.delete(assetId);
+    await adapter.delete(targetId);
   } catch (error: unknown) {
-    if (error instanceof FrameWorksUploadsAssetsUnavailableError) {
+    if (
+      error instanceof FrameWorksUploadsAssetsUnavailableError ||
+      error instanceof VideoProviderNotConfiguredError
+    ) {
       throw error;
     }
-    console.error('Error deleting from Livepeer:', error);
-    // Proceed to delete from DB even if Livepeer fails (e.g. if already deleted)
+    console.error("Error deleting from video provider:", error);
+    // Proceed to delete from DB even if upstream fails (e.g. already deleted)
   }
 
-  // 3. Delete from DB
+  // 2. Delete the verified row from DB
+  const supabase = createServiceClient();
   const { error: dbError } = await supabase
-    .from('video_assets')
+    .from("video_assets")
     .delete()
-    .eq('asset_id', assetId);
+    .eq("id", videoRow!.id);
 
   if (dbError) {
     throw new Error(`Failed to delete from database: ${dbError.message}`);
