@@ -7,6 +7,7 @@
 
 import { createPublicClient, http, decodeEventLog, Log, TransactionReceipt } from 'viem';
 import { baseMainnet } from '@/lib/utils/chains/base';
+import { recentLogRange } from '@/lib/chain/log-range';
 import { logger } from '@/lib/utils/logger';
 import { getAlchemyApiKey } from "@/lib/web3/alchemy-key";
 
@@ -80,7 +81,7 @@ async function getPublicClient() {
 export async function pollUserOperationReceipt(
   userOpHash: string,
   options: {
-    maxBlocksBack?: number;
+    maxBlocksBack?: number; // Recent lookback; inclusive RPC range is capped.
     pollInterval?: number;
     maxAttempts?: number;
   } = {}
@@ -100,7 +101,10 @@ export async function pollUserOperationReceipt(
     try {
       const client = await getPublicClient();
       const currentBlock = await client.getBlockNumber();
-      const fromBlock = currentBlock - BigInt(maxBlocksBack);
+      const requested = Number.isSafeInteger(maxBlocksBack) && maxBlocksBack >= 0
+        ? BigInt(maxBlocksBack) + 1n
+        : 1001n;
+      const { fromBlock } = recentLogRange(currentBlock, requested);
       
       // Query both EntryPoint versions
       for (const [version, address] of Object.entries(ENTRY_POINTS)) {

@@ -3,7 +3,7 @@ import { promises as fs } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { HttpRequestError, RpcRequestError } from 'viem';
+import { HttpRequestError, RpcRequestError, keccak256, stringToHex } from 'viem';
 import {
   clearStockVaultInventoryCache,
   getCachedVaultStockInventory,
@@ -286,7 +286,7 @@ describe('scanVaultStockInventory', () => {
 });
 
 describe('scanGlobalDiamondInventory', () => {
-  it('scans wide 50k-block chunks across all vaults in O(blocks) and persists the global cursor', async () => {
+  it('caps caller-requested 50k chunks to 8k inclusive and persists the global cursor', async () => {
     const VAULT_1 = '0x1111111111111111111111111111111111111111' as const;
     const VAULT_2 = '0x2222222222222222222222222222222222222222' as const;
     const targetHead = STOCK_FACET_DEPLOY_BLOCK + 120_000n;
@@ -304,9 +304,11 @@ describe('scanGlobalDiamondInventory', () => {
       async ({
         event,
         fromBlock,
+        toBlock,
       }: {
         event: { name: string };
         fromBlock: bigint;
+        toBlock: bigint;
       }) => {
         if (
           event.name === 'StockConverted' &&
@@ -316,7 +318,8 @@ describe('scanGlobalDiamondInventory', () => {
         }
         if (
           event.name === 'StockStrategyConfigured' &&
-          fromBlock === STOCK_FACET_DEPLOY_BLOCK + 50_000n
+          fromBlock <= STOCK_FACET_DEPLOY_BLOCK + 50_000n &&
+          toBlock >= STOCK_FACET_DEPLOY_BLOCK + 50_000n
         ) {
           return [{ args: { meToken: VAULT_2, basketStocks: [STOCK_B] } }];
         }
@@ -331,7 +334,7 @@ describe('scanGlobalDiamondInventory', () => {
 
     const res = await scanGlobalDiamondInventory(client, store, {
       initialChunkSize: 50_000n,
-      maxChunks: 10,
+      maxChunks: 20,
     });
 
     expect(res.historyIncomplete).toBe(false);
@@ -339,16 +342,21 @@ describe('scanGlobalDiamondInventory', () => {
     expect(res.lastScannedBlock).toBe(targetHead);
     expect(res.stocksByMeToken[VAULT_1.toLowerCase()]).toEqual([STOCK_A]);
     expect(res.stocksByMeToken[VAULT_2.toLowerCase()]).toEqual([STOCK_B]);
-    // 120,001 blocks / 50,000 = 3 chunks * 3 events = 9 getLogs calls total for ALL vaults
-    expect(getLogs).toHaveBeenCalledTimes(9);
-    // Checkpoints each chunk's affected vaults and advances __global_diamond_cursor__ immediately
-    expect(writes.map((w) => w.key)).toEqual([
-      VAULT_1.toLowerCase(),
-      '__global_diamond_cursor__',
-      VAULT_2.toLowerCase(),
-      '__global_diamond_cursor__',
-      '__global_diamond_cursor__',
-    ]);
+    // 120,001 blocks / 8,000 = 16 chunks * 3 events.
+    expect(getLogs).toHaveBeenCalledTimes(48);
+    for (const [{ fromBlock, toBlock }] of getLogs.mock.calls) {
+      expect(toBlock - fromBlock + 1n).toBeLessThanOrEqual(8_000n);
+    }
+    // Every block is covered once per event and the global cursor is monotonic.
+    const ranges = getLogs.mock.calls.filter(([args]) => args.event.name === 'StockConverted').map(([args]) => args);
+    expect(ranges[0].fromBlock).toBe(STOCK_FACET_DEPLOY_BLOCK);
+    ranges.slice(1).forEach((r, i) => expect(r.fromBlock).toBe(ranges[i].toBlock + 1n));
+    expect(ranges[ranges.length - 1].toBlock).toBe(targetHead);
+    expect(writes.filter(w => w.key === VAULT_1.toLowerCase()).length).toBe(1);
+    expect(writes.filter(w => w.key === VAULT_2.toLowerCase()).length).toBe(1);
+    const cursors = writes.filter(w => w.key === '__global_diamond_cursor__').map(w => w.block);
+    expect(cursors[cursors.length - 1]).toBe(targetHead);
+    cursors.slice(1).forEach((cursor, i) => expect(cursor).toBeGreaterThan(cursors[i]));
     expect(res.backlogBlocks).toBe(0n);
     expect(res.backlogGrowing).toBe(false);
     expect(res.fallingBehind).toBe(false);
@@ -789,6 +797,49 @@ describe('scanGlobalDiamondInventory', () => {
       ]);
     } finally {
       nowSpy.mockRestore();
+    }
+  });
+
+  it('replays a legacy oversized resume marker in bounded chunks without losing persisted or later holdings', async () => {
+    const vaultA = '0x0000000000000000000000000000000000000001' as const;
+    const vaultB = '0x0000000000000000000000000000000000000002' as const;
+    const start = STOCK_FACET_DEPLOY_BLOCK;
+    const end = start + 49_999n;
+    const oldHash = keccak256(stringToHex(`${vaultA}=${STOCK_A}|${vaultB}=${STOCK_B}`));
+    const tmpFile = path.join(os.tmpdir(), `stock-vault-legacy-marker-${Date.now()}-${Math.random()}.json`);
+    const store = createFileInventoryStore(tmpFile);
+    try {
+      // Before rollout, vaultA was written for the first legacy 50k range,
+      // but vaultB was not. The global cursor was never advanced.
+      await store.mergeWrite(vaultA, [STOCK_A], end);
+      await store.mergeWrite('__global_chunk_resume__' as `0x${string}`, [
+        `${start}:${end}:${oldHash}:1` as `0x${string}`,
+      ], end);
+      const getLogs = vi.fn(async ({ event, fromBlock, toBlock }: {
+        event: { name: string }; fromBlock: bigint; toBlock: bigint;
+      }) => {
+        expect(toBlock - fromBlock + 1n).toBeLessThanOrEqual(8_000n);
+        if (event.name !== 'StockConverted') return [];
+        return [
+          { block: start + 100n, args: { meToken: vaultA, stockOut: STOCK_A } },
+          { block: end, args: { meToken: vaultB, stockOut: STOCK_B } },
+        ].filter(log => log.block >= fromBlock && log.block <= toBlock);
+      });
+      const client = { getBlockNumber: vi.fn().mockResolvedValue(end), getLogs };
+      const run1 = await scanGlobalDiamondInventory(client, store, { initialChunkSize: 50_000n, maxChunks: 1 });
+      expect(run1.historyIncomplete).toBe(true);
+      expect(run1.lastScannedBlock).toBe(start + 7_999n);
+      expect(await store.read(vaultA)).toEqual({ stocks: [STOCK_A], lastScannedBlock: end });
+      expect(await store.read(vaultB)).toBeNull();
+      // Resume after restart, with the old marker still in the durable store.
+      const restartedStore = createFileInventoryStore(tmpFile);
+      const run2 = await scanGlobalDiamondInventory(client, restartedStore, { initialChunkSize: 50_000n, maxChunks: 10 });
+      expect(run2.historyIncomplete).toBe(false);
+      expect(run2.lastScannedBlock).toBe(end);
+      expect(await restartedStore.read(vaultA)).toEqual({ stocks: [STOCK_A], lastScannedBlock: end });
+      expect(await restartedStore.read(vaultB)).toEqual({ stocks: [STOCK_B], lastScannedBlock: end });
+    } finally {
+      await fs.rm(tmpFile, { force: true });
     }
   });
 

@@ -1,4 +1,5 @@
 import { keccak256, stringToHex, type Address } from 'viem';
+import { RPC_LOG_MAX_BLOCKS, clampLogChunkSize } from '@/lib/chain/log-range';
 import { METOKEN_DIAMOND_BASE } from '@/lib/contracts/metokens/deployments';
 import { STOCK_INVENTORY_EVENTS_ABI } from '@/lib/contracts/metokens/stockFacet';
 import {
@@ -13,7 +14,7 @@ export type { SanitizedRpcError };
 export const STOCK_FACET_DEPLOY_BLOCK = BigInt(66_256_702);
 
 /** Initial bounded block span per eth_getLogs request. */
-export const STOCK_INVENTORY_LOG_CHUNK_SIZE = BigInt(10_000);
+export const STOCK_INVENTORY_LOG_CHUNK_SIZE = RPC_LOG_MAX_BLOCKS;
 
 /** Minimum adaptive block span when an RPC enforces tight range limits (e.g. Alchemy 10-block tier). */
 export const STOCK_INVENTORY_MIN_CHUNK_SIZE = BigInt(10);
@@ -670,7 +671,10 @@ export async function scanGlobalDiamondInventory(
   durableStore: DurableInventoryStoreLike,
   options: GlobalDiamondScanOptions = {}
 ): Promise<GlobalDiamondScanResult> {
-  const initialChunkSize = options.initialChunkSize ?? BigInt(50_000);
+  // A legacy resume marker may describe a larger chunk. Do not reuse a
+  // count for a different range; replay capped chunks from the durable global
+  // cursor. mergeWrite unions holdings and keeps monotonic per-vault cursors.
+  const initialChunkSize = clampLogChunkSize(options.initialChunkSize ?? STOCK_INVENTORY_LOG_CHUNK_SIZE);
   const maxChunks = options.maxChunks ?? 100;
   const timeBudgetMs = options.timeBudgetMs ?? 200_000;
   const writeBatchSize = Math.max(

@@ -5,6 +5,7 @@ import { queryRealityEthSubgraph } from "@/lib/subgraph/query-reality-eth-subgra
 import type { QuestionData } from "./reality-eth-utils";
 import { serverLogger } from '@/lib/utils/logger';
 import { appendBuilderCode } from "@/lib/utils/builder-code";
+import { RPC_LOG_MAX_BLOCKS, recentLogRange } from "@/lib/chain/log-range";
 import { BASE_USDC, REALITY_ETH, REALITY_USDC, marketAddress, type MarketToken } from "./market-token";
 
 export interface CreateQuestionParams {
@@ -301,6 +302,25 @@ function orderedHistory(entries: AnswerHistoryEntry[], tip: Hex) {
   throw new Error("Incomplete answer history. Wait for indexing before claiming.");
 }
 
+// Viem transports may retry requests. Stop waiting at the fallback deadline
+// and never issue additional chunks after it; an in-flight transport may finish
+// independently, but its late result will not be used.
+async function readBeforeDeadline<T>(read: () => Promise<T>, deadline: number): Promise<T> {
+  const remaining = deadline - Date.now();
+  if (remaining <= 0) throw new Error("Answer history RPC time budget exceeded");
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      read(),
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Error("Answer history RPC time budget exceeded")), remaining);
+      }),
+    ]);
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+  }
+}
+
 export async function getAnswerHistory(
   publicClient: PublicClient,
   questionId: string
@@ -308,6 +328,7 @@ export async function getAnswerHistory(
   const { token, data } = await readMarket(publicClient, questionId);
   const tip = (data as Hex[])[8];
   if (tip === zeroHash) return [];
+  let indexed: AnswerHistoryEntry[] = [];
   try {
     const result = await queryRealityEthSubgraph<{
       answers: Array<{ answer: Hex; history_hash: Hex; answerer: Address; bond: string; created: string; is_commitment: boolean }>;
@@ -316,20 +337,45 @@ export async function getAnswerHistory(
         answer history_hash answerer bond created is_commitment
       }
     }`, { qId: questionId.toLowerCase() });
-    return orderedHistory((result?.answers ?? []).map(a => ({
+    indexed = (result?.answers ?? []).map(a => ({
       answer: a.answer, history_hash: a.history_hash, user: a.answerer,
       bond: BigInt(a.bond), ts: BigInt(a.created), is_commitment: a.is_commitment,
-    })), tip);
+    }));
+    return orderedHistory(indexed, tip);
   } catch {
-    const logs = await publicClient.getLogs({
-      address: marketAddress(token),
-      event: parseAbi(["event LogNewAnswer(bytes32 answer, bytes32 indexed question_id, bytes32 history_hash, address indexed user, uint256 bond, uint256 ts, bool is_commitment)"])[0],
-      args: { question_id: questionId as Hex },
-      fromBlock: token === "USDC" ? 68001879n : 26260675n,
-      strict: true,
-    });
-    return orderedHistory(logs.map(log => log.args), tip);
+    // The index may be briefly behind. Reuse its entries but never trust
+    // them without reconstructing the complete chain to the on-chain tip.
   }
+
+  // Only repair recent gaps; do not scan from the contract deployment in a
+  // browser/status request. At most 3 bounded chunks (24k blocks total).
+  // A historical gap that cannot be proved complete is unavailable, not empty.
+  const entries = [...indexed];
+  const deadline = Date.now() + 8_000;
+  try {
+    let toBlock = await readBeforeDeadline(() => publicClient.getBlockNumber(), deadline);
+    const event = parseAbi(["event LogNewAnswer(bytes32 answer, bytes32 indexed question_id, bytes32 history_hash, address indexed user, uint256 bond, uint256 ts, bool is_commitment)"])[0];
+    for (let chunk = 0; chunk < 3 && Date.now() < deadline; chunk++) {
+      const range = recentLogRange(toBlock, RPC_LOG_MAX_BLOCKS);
+      const logs = await readBeforeDeadline(() => publicClient.getLogs({
+        address: marketAddress(token),
+        event,
+        args: { question_id: questionId as Hex },
+        ...range,
+        strict: true,
+      }), deadline);
+      entries.push(...logs.map(log => log.args));
+      try {
+        return orderedHistory(entries, tip);
+      } catch {
+        if (range.fromBlock === 0n) break;
+        toBlock = range.fromBlock - 1n;
+      }
+    }
+  } catch {
+    // RPC failures cannot establish an empty or partial answer history.
+  }
+  throw new Error("Incomplete answer history. Wait for indexing before claiming.");
 }
 
 export function buildClaimWinningsParams(entries: AnswerHistoryEntry[]) {
