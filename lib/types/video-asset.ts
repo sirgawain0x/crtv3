@@ -54,6 +54,9 @@ export interface VideoAsset {
   splits_address: string | null;  // Address of the Splits contract for revenue distribution
   // Livepeer Verifiable Video
   livepeer_attestation_id: string | null;  // Livepeer attestation id (creator attestation)
+  // Video backend provider metadata
+  provider?: "livepeer" | "frameworks" | "bunny" | null;
+  bunny_video_id?: string | null;
   // Clip / source origin (defaults to 'Upload' for non-clip content)
   source_type?: "Upload" | "Livestream" | "Clip";
   parent_playback_id?: string | null;  // For clips: playback_id of the source stream

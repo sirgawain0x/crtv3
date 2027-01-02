@@ -31,7 +31,8 @@ import { VideoPredictButton } from "@/components/Videos/VideoPredictButton";
 import { ActivePredictionsStripServer } from "./ActivePredictionsStripServer";
 import { NewsletterSignupStrip } from "@/components/dear-creative/NewsletterSignupStrip";
 import { logger } from '@/lib/utils/logger';
-import { resolveVideoProviderId } from "@/lib/video-provider/config";
+import { resolveVodProviderId } from "@/lib/video-provider/config";
+import { signBunnyAssetThumbnailIfNeeded } from "@/lib/video-provider/bunny/signing";
 import { convertFailingGateway } from "@/lib/utils/image-gateway";
 import {
   getSiteOrigin,
@@ -83,9 +84,9 @@ const loadVideoPageData = cache(async function loadVideoPageData(id: string): Pr
     return { assetData: null, videoAsset: null };
   }
 
-  const videoProvider = resolveVideoProviderId();
+  const vodProvider = resolveVodProviderId();
 
-  if (videoProvider === "frameworks") {
+  if (vodProvider === "frameworks" || vodProvider === "bunny") {
     let videoAsset: VideoAssetRow = null;
     try {
       videoAsset = await getVideoAssetByAssetId(id);
@@ -143,10 +144,22 @@ export default async function VideoDetailsPage({
   }
 
   const creatorAddress = videoAsset?.creator_id || null;
-  const initialThumbnailUrl = videoAsset.thumbnail_url?.trim()
+  const rawThumbnailUrl = videoAsset.thumbnail_url?.trim()
     ? convertFailingGateway(videoAsset.thumbnail_url)
     : null;
+  const initialThumbnailUrl = rawThumbnailUrl
+    ? signBunnyAssetThumbnailIfNeeded(rawThumbnailUrl, {
+        expectedVideoId:
+          videoAsset.provider === "bunny" ? videoAsset.bunny_video_id : null,
+      })
+    : null;
   const initialDbStatus = parseDbStatus(videoAsset.status);
+
+  const rowProvider = videoAsset.provider;
+  const resolvedVideoProvider =
+    rowProvider === "bunny" || rowProvider === "frameworks" || rowProvider === "livepeer"
+      ? rowProvider
+      : resolveVodProviderId();
 
   return (
     <div className="container max-w-7xl mx-auto px-4">
@@ -190,7 +203,7 @@ export default async function VideoDetailsPage({
               asset={assetData}
               videoTitle={videoAsset?.title || assetData?.name}
               creatorAddress={creatorAddress}
-              videoProvider={resolveVideoProviderId()}
+              videoProvider={resolvedVideoProvider}
               requiresMeToken={Boolean(videoAsset.requires_metoken)}
               meTokenPrice={videoAsset.metoken_price ?? null}
               livepeerAttestationId={videoAsset?.livepeer_attestation_id ?? null}

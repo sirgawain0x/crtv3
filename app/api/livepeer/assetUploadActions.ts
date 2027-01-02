@@ -8,9 +8,13 @@ import {
 import {
   FrameWorksUploadsAssetsUnavailableError,
   requireVideoProviderForUploadsAndAssets,
+  requireVodAssetsAdapter,
+  resolveVodProviderId,
+  type VodProviderId,
 } from "@/lib/video-provider";
+import { resolveAssetsAdapterForId } from "@/lib/video-provider/asset-ownership";
+import { isVideoAssetId } from "@/lib/video-provider/asset-id";
 import type { AssetSummary } from "@/lib/video-provider/types";
-import { resolveVideoProviderId } from "@/lib/video-provider/config";
 import { createServiceClient } from "@/lib/sdk/supabase/service";
 import { registerProtectedVod } from "@/lib/video-provider/frameworks/vod-access";
 import { WebhookContext } from "./token-gate/route";
@@ -29,6 +33,8 @@ import {
 export type LivepeerUploadSession = {
   asset?: Asset;
   tusEndpoint?: string;
+  tusHeaders?: Record<string, string>;
+  vodProvider?: VodProviderId;
   uploadId?: string;
   partSize?: number;
   uploadTicket?: string;
@@ -122,18 +128,34 @@ export const getLivepeerUploadUrl = async (
   }
 
   try {
-    const result = (await requireVideoProviderForUploadsAndAssets(
+    const vodProvider = resolveVodProviderId();
+    const result = (await requireVodAssetsAdapter(
       "assetUploadActions.getLivepeerUploadUrl",
-    ).assets.create(createAssetBody)) as {
+    ).create(createAssetBody)) as {
       data?: LivepeerUploadSession;
     };
 
     const session = result.data as LivepeerUploadSession | undefined;
     if (!session) return session;
 
-    if (resolveVideoProviderId() === 'frameworks') {
+    if (vodProvider === "frameworks") {
       if (!session.asset?.id || !session.asset.playbackId) throw new Error('Missing protected upload identity');
       await registerProtectedVod(createServiceClient(), {assetId:session.asset.id,playbackId:session.asset.playbackId,creator:creatorAddress});
+    } else if (vodProvider === "bunny") {
+      const bunnyVideoId = session.asset?.id?.trim();
+      if (!bunnyVideoId || !isVideoAssetId(bunnyVideoId)) {
+        throw new Error("Missing Bunny upload session identity");
+      }
+      // Insert only (never upsert) so retries cannot reassign upload ownership.
+      const { error: bindError } = await createServiceClient()
+        .from("bunny_upload_sessions")
+        .insert({
+          bunny_video_id: bunnyVideoId,
+          creator_id: creatorAddress.toLowerCase(),
+        });
+      if (bindError) {
+        throw new Error("Could not register Bunny upload session ownership");
+      }
     }
     const uploadId = session.uploadId?.trim();
     const uploadTicket = uploadId
@@ -142,6 +164,7 @@ export const getLivepeerUploadUrl = async (
 
     return {
       ...session,
+      vodProvider,
       uploadTicket,
     };
   } catch (err) {
@@ -204,22 +227,24 @@ export const getLivepeerAsset = async (
       throw new Error("Asset ID is required");
     }
 
-    const result = (await requireVideoProviderForUploadsAndAssets(
+    const { adapter, targetId } = await resolveAssetsAdapterForId(
+      livePeerAssetId,
       "assetUploadActions.getLivepeerAsset",
-    ).assets.getById(livePeerAssetId)) as {
+    );
+    const result = (await adapter.getById(targetId)) as {
       asset?: unknown;
     } | null;
 
     if (!result?.asset) {
       serverLogger.error("No asset found in result:", result);
-      throw new Error("Asset not found or invalid response from Livepeer");
+      throw new Error("Asset not found or invalid response from video provider");
     }
 
     return result.asset as Asset & Pick<AssetSummary, "providerProcessingStatus">;
   } catch (error: unknown) {
     if (error instanceof FrameWorksUploadsAssetsUnavailableError) throw error;
     const err = error as { message?: string; statusCode?: number };
-    serverLogger.error("Error fetching Livepeer asset:", {
+    serverLogger.error("Error fetching video asset:", {
       assetId: livePeerAssetId,
       error: err?.message,
       statusCode: err?.statusCode,

@@ -1,5 +1,8 @@
 import { NextResponse } from "next/server";
-import { resolveVideoProviderId } from "@/lib/video-provider/config";
+import {
+  resolveVideoProviderId,
+  resolveVodProviderId,
+} from "@/lib/video-provider/config";
 
 /**
  * Public, cacheable video-provider flag for client components (e.g. the
@@ -8,7 +11,10 @@ import { resolveVideoProviderId } from "@/lib/video-provider/config";
  */
 export async function GET() {
   return NextResponse.json(
-    { provider: resolveVideoProviderId() },
+    {
+      provider: resolveVideoProviderId(),
+      vodProvider: resolveVodProviderId(),
+    },
     {
       headers: {
         "Cache-Control": "public, max-age=60, stale-while-revalidate=300",

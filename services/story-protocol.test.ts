@@ -80,9 +80,14 @@ describe("Story Protocol metadata for video uploads", () => {
     expect(mocks.mint).toHaveBeenCalledWith(undefined, expect.objectContaining({
       metadataURI: metadata.ipMetadataURI, metadataHash: metadata.ipMetadataHash,
     }));
-    expect(mocks.updateStatus).toHaveBeenCalledWith(row.id, expect.objectContaining({
-      story_ip_registered: true, metadata_uri: metadata.ipMetadataURI,
-    }));
+    expect(mocks.updateStatus).toHaveBeenCalledWith(
+      row.id,
+      expect.objectContaining({
+        story_ip_registered: true,
+        metadata_uri: metadata.ipMetadataURI,
+      }),
+      auth,
+    );
   });
 
   it("fails cleanly without calling Story client or collection creation when STORY_PROTOCOL_PRIVATE_KEY is unset", async () => {

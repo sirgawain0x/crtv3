@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { resolveFrameworksPlaybackAlias } from '@/lib/video-provider/frameworks/playback-alias';
-import { getVideoProvider } from '@/lib/video-provider';
+import { getVideoProvider, isBunnyStreamConfigured } from '@/lib/video-provider';
+import { resolveAuthorizedBunnyPlayback } from '@/lib/video-provider/bunny/playback';
 import { LIVEPEER_NOT_CONFIGURED } from '@/lib/sdk/livepeer/studioAuth';
 import { serverLogger } from '@/lib/utils/logger';
 import { handleSignJwt } from './sign-jwt-handler';
@@ -40,14 +41,6 @@ function loggablePlaybackId(value: string): string | null {
  */
 export async function handlePlaybackInfo(request: NextRequest): Promise<NextResponse> {
   try {
-    const provider = getVideoProvider();
-    if (!provider.isConfigured()) {
-      return NextResponse.json(
-        { error: 'Video playback is not configured on this deployment', code: LIVEPEER_NOT_CONFIGURED },
-        { status: 503 },
-      );
-    }
-
     const { searchParams } = new URL(request.url);
     const playbackId = searchParams.get('playbackId');
 
@@ -66,6 +59,27 @@ export async function handlePlaybackInfo(request: NextRequest): Promise<NextResp
           code: 'INVALID_PLAYBACK_ID',
         },
         { status: 400 },
+      );
+    }
+
+    // Check Bunny Stream VOD catalog first when configured so Bunny VODs and
+    // FrameWorks live streams / legacy VODs coexist seamlessly.
+    if (isBunnyStreamConfigured() && isVideoAssetId(playbackId)) {
+      const bunnyResponse = await resolveAuthorizedBunnyPlayback(
+        request,
+        playbackId,
+        searchParams.get('companionAddress') ?? undefined,
+      );
+      if (bunnyResponse) {
+        return bunnyResponse;
+      }
+    }
+
+    const provider = getVideoProvider();
+    if (!provider.isConfigured()) {
+      return NextResponse.json(
+        { error: 'Video playback is not configured on this deployment', code: LIVEPEER_NOT_CONFIGURED },
+        { status: 503 },
       );
     }
 

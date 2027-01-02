@@ -34,11 +34,24 @@ function formatViewsCount(views: number | null | undefined): string | null {
 }
 
 type TopVideosProps = {
-  videoProvider?: "livepeer" | "frameworks";
+  videoProvider?: "livepeer" | "frameworks" | "bunny";
 };
 
+function resolveItemProvider(
+  video: VideoAsset,
+  fallback?: "livepeer" | "frameworks" | "bunny",
+): "livepeer" | "frameworks" | "bunny" | undefined {
+  if (
+    video.provider === "bunny" ||
+    video.provider === "frameworks" ||
+    video.provider === "livepeer"
+  ) {
+    return video.provider;
+  }
+  return fallback;
+}
+
 export function TopVideos({ videoProvider }: TopVideosProps = {}) {
-  const useFrameworksPlayer = videoProvider === "frameworks";
   const [videos, setVideos] = React.useState<VideoAsset[]>([]);
   const [playbackSources, setPlaybackSources] = React.useState<
     Record<string, Src[] | null>
@@ -79,7 +92,8 @@ export function TopVideos({ videoProvider }: TopVideosProps = {}) {
     setFrameworksSessions((prev) => ({ ...prev, [video.asset_id]: null }));
 
     try {
-      if (useFrameworksPlayer) {
+      const itemProvider = resolveItemProvider(video, videoProvider);
+      if (itemProvider === "frameworks") {
         const session = await fetchFrameworksPlaybackSession(video.playback_id);
         if (!isMountedRef.current) return;
         playbackFetchedAtRef.current[video.asset_id] = Date.now();
@@ -119,7 +133,7 @@ export function TopVideos({ videoProvider }: TopVideosProps = {}) {
         setLoadingPlaybackIds((prev) => ({ ...prev, [video.asset_id]: false }));
       }
     }
-  }, [useFrameworksPlayer]);
+  }, [videoProvider]);
 
   React.useEffect(() => {
     let isMounted = true;
@@ -277,7 +291,11 @@ export function TopVideos({ videoProvider }: TopVideosProps = {}) {
       <div className="relative mx-auto w-full max-w-7xl">
         <Carousel className="min-w-sm mx-auto w-full max-w-7xl">
           <CarouselContent className="-ml-1">
-            {videos.map((video, index) => (
+            {videos.map((video, index) => {
+              const itemProvider = resolveItemProvider(video, videoProvider);
+              const deferVisibilityPrefetch =
+                itemProvider === "frameworks" || itemProvider === "bunny";
+              return (
               <CarouselItem
                 key={video.asset_id}
                 className="basis-full pl-0 sm:basis-1/2 sm:pl-1 md:basis-1/2 lg:basis-1/3 xl:basis-1/3"
@@ -291,9 +309,9 @@ export function TopVideos({ videoProvider }: TopVideosProps = {}) {
                           src={playbackSources[video.asset_id] ?? null}
                           title={video.title}
                           assetId={video.asset_id}
-                          videoProvider={videoProvider}
-                          // Scrolling through the carousel alone can exhaust the signing limit.
-                          prefetchOnVisible={!useFrameworksPlayer}
+                          videoProvider={itemProvider}
+                          // Scrolling through the carousel alone can exhaust signing/playback limits.
+                          prefetchOnVisible={!deferVisibilityPrefetch}
                           frameworksSession={
                             frameworksSessions[video.asset_id] ?? null
                           }
@@ -333,7 +351,8 @@ export function TopVideos({ videoProvider }: TopVideosProps = {}) {
                   </Card>
                 </div>
               </CarouselItem>
-            ))}
+              );
+            })}
           </CarouselContent>
           <CarouselPrevious className="absolute left-0 top-1/2 -translate-y-1/2 transform text-[#EC407A] hover:text-[#EC407A]/80 h-12 w-12" />
           <CarouselNext className="absolute right-0 top-1/2 -translate-y-1/2 transform text-[#EC407A] hover:text-[#EC407A]/80 h-12 w-12" />

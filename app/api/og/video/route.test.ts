@@ -77,4 +77,49 @@ describe("video share images", () => {
     expect(response.headers.get("Cache-Control")).toContain("s-maxage=60");
     await response.body?.cancel();
   });
+
+  it("signs verified Bunny CDN thumbnails before fetching when token auth is configured", async () => {
+    vi.stubEnv("BUNNY_STREAM_CDN_HOSTNAME", "vz-demo.b-cdn.net");
+    vi.stubEnv("BUNNY_STREAM_TOKEN_KEY", "og-token-key");
+    const bunnyThumb = "https://vz-demo.b-cdn.net/guid-99/thumbnail.jpg";
+    byId.mockResolvedValue({
+      status: "published",
+      provider: "bunny",
+      bunny_video_id: "guid-99",
+      thumbnail_url: bunnyThumb,
+    });
+
+    const response = await GET(request({ id: assetId }));
+    expect(response.status).toBe(200);
+    expect(fetchThumbnail).toHaveBeenCalledTimes(1);
+    const fetchedUrl = fetchThumbnail.mock.calls[0]?.[0] as string;
+    expect(fetchedUrl).toContain(`${bunnyThumb}?token=HS256-`);
+    expect(fetchedUrl).toContain("&expires=");
+    vi.unstubAllEnvs();
+  });
+
+  it("refuses to sign or fetch unverified Bunny media paths or mismatched video thumbnails", async () => {
+    vi.stubEnv("BUNNY_STREAM_CDN_HOSTNAME", "vz-demo.b-cdn.net");
+    vi.stubEnv("BUNNY_STREAM_TOKEN_KEY", "og-token-key");
+
+    for (const badUrl of [
+      "https://vz-demo.b-cdn.net/guid-99/playlist.m3u8",
+      "https://vz-demo.b-cdn.net/other-guid/thumbnail.jpg",
+    ]) {
+      fetchThumbnail.mockClear();
+      byId.mockResolvedValue({
+        status: "published",
+        provider: "bunny",
+        bunny_video_id: "guid-99",
+        thumbnail_url: badUrl,
+      });
+
+      const response = await GET(request({ id: assetId }));
+      expect(response.status).toBe(200);
+      expect(response.headers.get("Cache-Control")).toContain("s-maxage=60");
+      expect(fetchThumbnail).not.toHaveBeenCalled();
+      await response.body?.cancel();
+    }
+    vi.unstubAllEnvs();
+  });
 });

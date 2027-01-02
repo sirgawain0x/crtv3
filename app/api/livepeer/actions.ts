@@ -2,7 +2,13 @@
 import {
   FrameWorksUploadsAssetsUnavailableError,
   requireVideoProviderForUploadsAndAssets,
+  requireVodAssetsAdapter,
 } from "@/lib/video-provider";
+import {
+  authorizeOwnedAssetDeletion,
+  resolveAssetsAdapterForId,
+} from "@/lib/video-provider/asset-ownership";
+import { type WalletAuthArgs } from "@/lib/auth/require-wallet";
 import {
   Asset,
   NewAssetFromUrlPayload,
@@ -19,10 +25,9 @@ export const fetchAllAssets = async (options?: {
     const limit = options?.limit || 20; // Default to 20 items per page
     const offset = options?.offset || 0;
     
-    // The Livepeer SDK's getAll() method retrieves all assets
-    const response = (await requireVideoProviderForUploadsAndAssets(
+    const response = (await requireVodAssetsAdapter(
       "actions.fetchAllAssets",
-    ).assets.getAll()) as {
+    ).getAll()) as {
       data?: Asset[];
     };
 
@@ -62,9 +67,11 @@ export const fetchAssetId = async (
       assetId = queryAssetId;
     }
 
-    const asset = (await requireVideoProviderForUploadsAndAssets(
+    const { adapter, targetId } = await resolveAssetsAdapterForId(
+      assetId,
       "actions.fetchAssetId",
-    ).assets.getById(assetId)) as {
+    );
+    const asset = (await adapter.getById(targetId)) as {
       asset?: Asset;
     } | null;
 
@@ -143,7 +150,8 @@ export const createViaUrl = async (data: NewAssetFromUrlPayload) => {
 
 // DELETE ASSET BY ID
 export const deleteAsset = async (
-  id: string | { queryKey: [unknown, { assetId: string }] }
+  id: string | { queryKey: [unknown, { assetId: string }] },
+  auth: WalletAuthArgs,
 ) => {
   try {
     let assetId: string;
@@ -157,9 +165,12 @@ export const deleteAsset = async (
       assetId = id;
     }
 
-    await requireVideoProviderForUploadsAndAssets(
+    const { adapter, targetId } = await authorizeOwnedAssetDeletion(
+      assetId,
+      auth,
       "actions.deleteAsset",
-    ).assets.delete(assetId);
+    );
+    await adapter.delete(targetId);
     return { assetId, deleted: true };
   } catch (error) {
     if (error instanceof FrameWorksUploadsAssetsUnavailableError) throw error;

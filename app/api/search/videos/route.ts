@@ -11,6 +11,7 @@ import { serverLogger } from "@/lib/utils/logger";
 import { sanitizeAutocompleteQuery } from "@/lib/search/sanitize-autocomplete-query";
 import { getSiteOrigin } from "@/lib/utils/og-image";
 import { isVideoAssetId } from "@/lib/video-provider/asset-id";
+import { signBunnyAssetThumbnailIfNeeded } from "@/lib/video-provider/bunny/signing";
 
 export const OPTIONS = platformApiOptionsResponse;
 
@@ -64,13 +65,18 @@ export async function GET(request: NextRequest) {
 
   const assetMap = new Map<
     number,
-    { asset_id: string | null; playback_id: string | null }
+    {
+      asset_id: string | null;
+      playback_id: string | null;
+      provider: string | null;
+      bunny_video_id: string | null;
+    }
   >();
   if (rows.length > 0) {
     const ids = rows.map((row) => row.id);
     const { data: assetRows, error: assetError } = await supabaseService
       .from("video_assets")
-      .select("id, asset_id, playback_id")
+      .select("id, asset_id, playback_id, provider, bunny_video_id")
       .in("id", ids);
 
     if (assetError) {
@@ -87,10 +93,14 @@ export async function GET(request: NextRequest) {
       id: number;
       asset_id: string | null;
       playback_id: string | null;
+      provider: string | null;
+      bunny_video_id: string | null;
     }>) {
       assetMap.set(assetRow.id, {
         asset_id: assetRow.asset_id ?? null,
         playback_id: assetRow.playback_id ?? null,
+        provider: assetRow.provider ?? null,
+        bunny_video_id: assetRow.bunny_video_id ?? null,
       });
     }
   }
@@ -119,7 +129,12 @@ export async function GET(request: NextRequest) {
         ...(assetId ? { assetId } : {}),
         ...(playbackId ? { playbackId } : {}),
         title: row.title ?? "Untitled",
-        thumbnailUrl: row.thumbnail_url ?? undefined,
+        thumbnailUrl: row.thumbnail_url
+          ? signBunnyAssetThumbnailIfNeeded(row.thumbnail_url, {
+              expectedVideoId:
+                meta?.provider === "bunny" ? meta.bunny_video_id : null,
+            }) ?? undefined
+          : undefined,
         href,
         url: `${siteOrigin}${href}`,
       },

@@ -9,6 +9,9 @@ import {
 import { convertFailingGateway } from "@/lib/utils/image-gateway";
 import { serverLogger } from "@/lib/utils/logger";
 import { isVideoAssetId } from "@/lib/video-provider/asset-id";
+import { bunnyStreamCdnHostname } from "@/lib/video-provider/config";
+import { signBunnyAssetThumbnailIfNeeded } from "@/lib/video-provider/bunny/signing";
+import { normalizeBunnyHostname } from "@/lib/video-provider/bunny/url";
 
 export const runtime = "nodejs";
 
@@ -44,6 +47,7 @@ const ALLOWED_HOST_SUFFIXES = [
   "orb.club",
   "vercel-storage.com",
   "public.blob.vercel-storage.com",
+  "b-cdn.net",
 ] as const;
 
 async function fallbackImage(): Promise<NextResponse> {
@@ -93,6 +97,10 @@ function isAllowedHostname(hostname: string): boolean {
     host === "[::1]"
   ) {
     return false;
+  }
+  const customBunnyHost = normalizeBunnyHostname(bunnyStreamCdnHostname());
+  if (customBunnyHost && host === customBunnyHost) {
+    return true;
   }
   return ALLOWED_HOST_SUFFIXES.some(
     (suffix) => host === suffix || host.endsWith(`.${suffix}`)
@@ -181,10 +189,15 @@ async function livepeerThumbnailFallback(
   return null;
 }
 
+type ResolvedThumbnail = {
+  url: string;
+  expectedBunnyVideoId: string | null;
+};
+
 async function resolveThumbnailUrl(
   id: string | null,
   playbackId: string | null
-): Promise<string | null> {
+): Promise<ResolvedThumbnail | null> {
   if (id) {
     if (!isVideoAssetId(id)) return null;
     const asset = await getVideoAssetByAssetId(id).catch((err) => {
@@ -192,14 +205,18 @@ async function resolveThumbnailUrl(
       return null;
     });
     if (asset && asset.status !== "published" && asset.status !== "minted") return null;
+    const expectedBunnyVideoId =
+      asset?.provider === "bunny" ? asset.bunny_video_id ?? null : null;
     const raw = asset?.thumbnail_url;
-    if (raw?.trim()) return convertFailingGateway(raw.trim());
+    if (raw?.trim()) {
+      return { url: convertFailingGateway(raw.trim()), expectedBunnyVideoId };
+    }
 
     // Discover pages pass asset id only — fall back to Livepeer via playback_id
     const assetPlaybackId = asset?.playback_id?.trim();
     if (assetPlaybackId) {
       const lpThumb = await livepeerThumbnailFallback(assetPlaybackId);
-      if (lpThumb) return lpThumb;
+      if (lpThumb) return { url: lpThumb, expectedBunnyVideoId: null };
     }
   }
 
@@ -209,13 +226,17 @@ async function resolveThumbnailUrl(
       return null;
     });
     if (asset && asset.status !== "published" && asset.status !== "minted") return null;
+    const expectedBunnyVideoId =
+      asset?.provider === "bunny" ? asset.bunny_video_id ?? null : null;
     const raw = asset?.thumbnail_url;
-    if (raw?.trim()) return convertFailingGateway(raw.trim());
+    if (raw?.trim()) {
+      return { url: convertFailingGateway(raw.trim()), expectedBunnyVideoId };
+    }
 
     // Fallback: fetch thumbnail directly from Livepeer API
     if (!raw) {
       const lpThumb = await livepeerThumbnailFallback(playbackId);
-      if (lpThumb) return lpThumb;
+      if (lpThumb) return { url: lpThumb, expectedBunnyVideoId: null };
     }
   }
 
@@ -232,12 +253,19 @@ export async function GET(request: NextRequest) {
       return fallbackImage();
     }
 
-    const thumbnailUrl = await resolveThumbnailUrl(id, playbackId);
+    const resolved = await resolveThumbnailUrl(id, playbackId);
 
-    if (thumbnailUrl) {
+    if (resolved) {
+      const thumbnailUrl = resolved.url;
+      const fetchTargetUrl = signBunnyAssetThumbnailIfNeeded(thumbnailUrl, {
+        expectedVideoId: resolved.expectedBunnyVideoId,
+      });
+      if (!fetchTargetUrl) {
+        return fallbackImage();
+      }
       // Try the primary URL first
-      if (await isSafeRemoteThumbnailUrl(thumbnailUrl)) {
-        const remote = await fetchRemoteImage(thumbnailUrl);
+      if (await isSafeRemoteThumbnailUrl(fetchTargetUrl)) {
+        const remote = await fetchRemoteImage(fetchTargetUrl);
         if (remote) {
           return new NextResponse(remote.body, {
             status: 200,

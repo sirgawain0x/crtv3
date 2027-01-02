@@ -11,6 +11,8 @@ import { useState } from "react";
 import { Button } from "@/components/ui/button";
 import { useToast } from "@/components/ui/use-toast";
 import { deleteVideoAsset } from "@/services/video-assets";
+import { useWalletAuth } from "@/lib/auth/useWalletAuth";
+import { walletAuthHeadersToArgs } from "@/lib/auth/require-wallet";
 
 interface UploadHistoryCardProps {
   asset: VideoAsset;
@@ -19,6 +21,7 @@ interface UploadHistoryCardProps {
 
 export function UploadHistoryCard({ asset, index }: UploadHistoryCardProps) {
   const { toast } = useToast();
+  const { getAuthHeaders } = useWalletAuth();
   const [isDeleting, setIsDeleting] = useState(false);
   const [isDeleted, setIsDeleted] = useState(false);
 
@@ -36,7 +39,8 @@ export function UploadHistoryCard({ asset, index }: UploadHistoryCardProps) {
     if (window.confirm("Are you sure you want to delete this video? This action cannot be undone.")) {
       setIsDeleting(true);
       try {
-        await deleteVideoAsset(asset.asset_id, asset.creator_id);
+        const auth = walletAuthHeadersToArgs(await getAuthHeaders());
+        await deleteVideoAsset(asset.asset_id, auth);
         toast({
           title: "Video deleted",
           description: "The video has been successfully deleted.",
