@@ -8,8 +8,8 @@ import { fetchPublishedVideos } from "@/lib/utils/published-videos-client";
 import type { VideoAsset } from "@/lib/types/video-asset";
 import { logger } from "@/lib/utils/logger";
 import { useMediaQuery } from "@/hooks/useMediaQuery";
-import { getClientVideoProvider } from "@/lib/video-provider/client";
-import type { VideoProviderId } from "@/lib/video-provider/config";
+import { getClientVodProvider } from "@/lib/video-provider/client";
+import type { VodProviderId } from "@/lib/video-provider/config";
 
 const ITEMS_PER_PAGE = 12;
 
@@ -80,12 +80,12 @@ const VideoCardGrid: React.FC<VideoCardGridProps> = ({
   const [totalAssets, setTotalAssets] = useState<number>(0);
   const [hasNextPage, setHasNextPage] = useState<boolean>(false);
   const [validVideosCount, setValidVideosCount] = useState<number>(0);
-  const [videoProvider, setVideoProvider] = useState<VideoProviderId>("livepeer");
+  const [videoProvider, setVideoProvider] = useState<VodProviderId>("livepeer");
 
-  // Server-selected video backend, fetched once; cards hover-preview with the new player under frameworks.
+  // Server-selected VOD backend, fetched once; cards override per-video when provider='bunny'.
   useEffect(() => {
     let cancelled = false;
-    void getClientVideoProvider().then((provider) => {
+    void getClientVodProvider().then((provider) => {
       if (!cancelled) setVideoProvider(provider);
     });
     return () => {

@@ -2,13 +2,49 @@
 import {
   FrameWorksUploadsAssetsUnavailableError,
   requireVideoProviderForUploadsAndAssets,
+  requireVodAssetsAdapter,
+  isBunnyStreamConfigured,
 } from "@/lib/video-provider";
+import { bunnyAssets } from "@/lib/video-provider/bunny/assets";
+import { isVideoAssetId } from "@/lib/video-provider/asset-id";
+import { createServiceClient } from "@/lib/sdk/supabase/service";
 import {
   Asset,
   NewAssetFromUrlPayload,
   NewAssetPayload,
 } from "livepeer/models/components";
 import { serverLogger } from "@/lib/utils/logger";
+
+async function resolveAssetsAdapterForId(
+  assetId: string,
+  operation: string,
+): Promise<{ adapter: ReturnType<typeof requireVodAssetsAdapter>; targetId: string }> {
+  if (isVideoAssetId(assetId)) {
+    try {
+      const { data } = await createServiceClient()
+        .from("video_assets")
+        .select("provider, bunny_video_id")
+        .eq("asset_id", assetId)
+        .maybeSingle();
+      if (data?.provider === "bunny" || data?.bunny_video_id) {
+        if (isBunnyStreamConfigured()) {
+          return {
+            adapter: bunnyAssets,
+            targetId: data.bunny_video_id || assetId,
+          };
+        }
+      } else if (data?.provider === "frameworks" || data?.provider === "livepeer") {
+        return {
+          adapter: requireVideoProviderForUploadsAndAssets(operation).assets,
+          targetId: assetId,
+        };
+      }
+    } catch {
+      // Fall back to configured VOD adapter when DB lookup is unavailable.
+    }
+  }
+  return { adapter: requireVodAssetsAdapter(operation), targetId: assetId };
+}
 
 // FETCH ALL ASSETS
 export const fetchAllAssets = async (options?: {
@@ -19,10 +55,9 @@ export const fetchAllAssets = async (options?: {
     const limit = options?.limit || 20; // Default to 20 items per page
     const offset = options?.offset || 0;
     
-    // The Livepeer SDK's getAll() method retrieves all assets
-    const response = (await requireVideoProviderForUploadsAndAssets(
+    const response = (await requireVodAssetsAdapter(
       "actions.fetchAllAssets",
-    ).assets.getAll()) as {
+    ).getAll()) as {
       data?: Asset[];
     };
 
@@ -62,9 +97,11 @@ export const fetchAssetId = async (
       assetId = queryAssetId;
     }
 
-    const asset = (await requireVideoProviderForUploadsAndAssets(
+    const { adapter, targetId } = await resolveAssetsAdapterForId(
+      assetId,
       "actions.fetchAssetId",
-    ).assets.getById(assetId)) as {
+    );
+    const asset = (await adapter.getById(targetId)) as {
       asset?: Asset;
     } | null;
 
@@ -157,9 +194,11 @@ export const deleteAsset = async (
       assetId = id;
     }
 
-    await requireVideoProviderForUploadsAndAssets(
+    const { adapter, targetId } = await resolveAssetsAdapterForId(
+      assetId,
       "actions.deleteAsset",
-    ).assets.delete(assetId);
+    );
+    await adapter.delete(targetId);
     return { assetId, deleted: true };
   } catch (error) {
     if (error instanceof FrameWorksUploadsAssetsUnavailableError) throw error;

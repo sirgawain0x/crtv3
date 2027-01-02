@@ -427,15 +427,23 @@ const FileUpload: React.FC<FileUploadProps> = ({
         return;
       }
 
+      const isBunnyTus = Boolean(uploadRequestResult?.tusHeaders);
       const tusUpload = new tus.Upload(fileToUpload, {
         endpoint: uploadRequestResult.tusEndpoint,
+        ...(isBunnyTus ? { headers: uploadRequestResult.tusHeaders } : {}),
         retryDelays: [0, 1000, 3000, 5000], // Retry configuration for mobile reliability
         chunkSize: 5 * 1024 * 1024, // 5MB chunks for better mobile handling
-        overridePatchMethod: true, // Use POST instead of PATCH for better mobile compatibility
-        metadata: {
-          filename: fileToUpload.name,
-          filetype: fileToUpload.type || "application/octet-stream",
-        },
+        // Bunny TUS expects native HTTP PATCH; Livepeer TUS uses POST override for mobile.
+        ...(isBunnyTus ? {} : { overridePatchMethod: true }),
+        metadata: isBunnyTus
+          ? {
+              filetype: fileToUpload.type || "video/mp4",
+              title: newAssetTitle || fileToUpload.name,
+            }
+          : {
+              filename: fileToUpload.name,
+              filetype: fileToUpload.type || "application/octet-stream",
+            },
         uploadSize: fileToUpload.size,
         onError(err: any) {
           logger.error("Error uploading file:", err);
@@ -456,7 +464,9 @@ const FileUpload: React.FC<FileUploadProps> = ({
           setProgress(percentage);
         },
         onSuccess() {
-          finishSuccessfulUpload();
+          finishSuccessfulUpload(
+            isBunnyTus ? { skipIpfsMetadataPoll: true } : undefined,
+          );
         },
       });
 

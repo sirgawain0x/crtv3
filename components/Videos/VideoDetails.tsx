@@ -42,7 +42,9 @@ import {
   PlaybackAuthorizationError,
 } from "@/lib/hooks/livepeer/useDetailPlaybackSources";
 import { CreativeFrameworksPlayer } from "@/components/Player/CreativeFrameworksPlayer";
+import { CreativeHlsPlayer } from "@/components/Player/CreativeHlsPlayer";
 import { UnmutePill } from "@/components/Player/UnmutePill";
+import { isBunnyPlaybackUrl } from "@/lib/video-provider/bunny/url";
 import {
   fetchFrameworksPlaybackSession,
   isFrameworksPlaybackUrl,
@@ -200,7 +202,7 @@ type VideoDetailsProps = {
   /** Creator wallet — shown below the title. */
   creatorAddress?: string | null;
   /** Server-selected video provider; falls back to playback URL detection when omitted. */
-  videoProvider?: "livepeer" | "frameworks";
+  videoProvider?: "livepeer" | "frameworks" | "bunny";
   /** Whether viewing this asset requires a creator MeToken balance. */
   requiresMeToken?: boolean;
   /** Minimum MeToken balance required when gated. */
@@ -240,9 +242,13 @@ export default function VideoDetails({
 }: VideoDetailsProps) {
   const isVideoAdmin = useIsVideoAdmin();
   const { getAuthHeaders, getCachedAuthHeaders, isReady: walletAuthReady } = useWalletAuth();
+  const useBunnyPlayer =
+    videoProvider === "bunny" ||
+    (!videoProvider && isBunnyPlaybackUrl(asset?.playbackUrl));
   const useFrameworksPlayer =
-    videoProvider === "frameworks" ||
-    (!videoProvider && isFrameworksPlaybackUrl(asset?.playbackUrl));
+    !useBunnyPlayer &&
+    (videoProvider === "frameworks" ||
+      (!videoProvider && isFrameworksPlaybackUrl(asset?.playbackUrl)));
   const isTokenGated = isMeTokenGateActive(requiresMeToken, meTokenPrice);
   // Playback sessions are always acquired client-side through the gated
   // signing endpoint — never SSR-minted — so bots cannot extract viewer JWTs
@@ -430,7 +436,7 @@ export default function VideoDetails({
   );
 
   useEffect(() => {
-    if (useFrameworksPlayer || !asset?.playbackId || !playbackSources?.length) return;
+    if (useFrameworksPlayer || useBunnyPlayer || !asset?.playbackId || !playbackSources?.length) return;
 
     let cancelled = false;
     let attachedVideo: HTMLVideoElement | null = null;
@@ -485,7 +491,7 @@ export default function VideoDetails({
         attachedVideo.removeEventListener("play", handlePlay);
       }
     };
-  }, [useFrameworksPlayer, asset?.playbackId, playbackSources, incrementViewCount]);
+  }, [useFrameworksPlayer, useBunnyPlayer, asset?.playbackId, playbackSources, incrementViewCount]);
 
   const loadPlaybackSources = useCallback(async (verifyWallet = false, bypassCache = false) => {
     playbackRequestRef.current?.abort();
@@ -553,7 +559,7 @@ export default function VideoDetails({
       } else {
         setAuthRequired(false);
         setSourcesError(
-          useFrameworksPlayer
+          useFrameworksPlayer || useBunnyPlayer
             ? "Unable to load playback session."
             : "Unable to load playback sources.",
         );
@@ -1012,6 +1018,36 @@ export default function VideoDetails({
                 ) : null}
               </div>
             </div>
+          ) : useBunnyPlayer && playbackSources?.[0]?.src ? (
+            <CreativeHlsPlayer
+              hlsUrl={playbackSources[0].src}
+              thumbnailUrl={thumbnailUrl}
+              title={videoTitle || asset?.name}
+              assetId={asset.id}
+              onPlay={() => void incrementViewCount(asset?.playbackId || asset.id)}
+              onTimeUpdate={handleFrameworksTimeUpdate}
+              onRetry={() => void loadPlaybackSources(false, true)}
+              overlayChildren={
+                <>
+                  <CreativeBrandOverlay />
+                  {shoppableCampaignId && shoppableAnnotations.length > 0 ? (
+                    <ShoppableOverlay
+                      activeAnnotations={activeShoppable}
+                      campaignId={shoppableCampaignId}
+                      allAnnotations={shoppableAnnotations}
+                    />
+                  ) : null}
+                  {hasStoredSubtitles ? (
+                    <>
+                      <div className="pointer-events-auto absolute right-3 top-3 z-30">
+                        <SubtitlesControl />
+                      </div>
+                      <TimedSubtitlesDisplay currentTime={currentTime} />
+                    </>
+                  ) : null}
+                </>
+              }
+            />
           ) : useFrameworksPlayer && frameworksSession ? (
             <CreativeFrameworksPlayer
               contentId={frameworksSession.contentId}
@@ -1047,7 +1083,7 @@ export default function VideoDetails({
                 </>
               }
             />
-          ) : !useFrameworksPlayer && playbackSources ? (
+          ) : !useFrameworksPlayer && !useBunnyPlayer && playbackSources ? (
             <>
               <Player.Root
                 src={playbackSources}

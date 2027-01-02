@@ -11,6 +11,7 @@ import { serverLogger } from "@/lib/utils/logger";
 import { sanitizeAutocompleteQuery } from "@/lib/search/sanitize-autocomplete-query";
 import { getSiteOrigin } from "@/lib/utils/og-image";
 import { isVideoAssetId } from "@/lib/video-provider/asset-id";
+import { signBunnyAssetThumbnailIfNeeded } from "@/lib/video-provider/bunny/signing";
 
 export const OPTIONS = platformApiOptionsResponse;
 
@@ -119,7 +120,9 @@ export async function GET(request: NextRequest) {
         ...(assetId ? { assetId } : {}),
         ...(playbackId ? { playbackId } : {}),
         title: row.title ?? "Untitled",
-        thumbnailUrl: row.thumbnail_url ?? undefined,
+        thumbnailUrl: row.thumbnail_url
+          ? signBunnyAssetThumbnailIfNeeded(row.thumbnail_url) ?? undefined
+          : undefined,
         href,
         url: `${siteOrigin}${href}`,
       },

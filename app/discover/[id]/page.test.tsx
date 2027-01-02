@@ -19,9 +19,16 @@ vi.mock("@/app/api/livepeer/actions", () => ({
   fetchAssetId: mocks.fetchAssetId,
 }));
 
-vi.mock("@/lib/video-provider/config", () => ({
-  resolveVideoProviderId: mocks.resolveVideoProviderId,
-}));
+vi.mock("@/lib/video-provider/config", async () => {
+  const actual = await vi.importActual<typeof import("@/lib/video-provider/config")>(
+    "@/lib/video-provider/config",
+  );
+  return {
+    ...actual,
+    resolveVideoProviderId: mocks.resolveVideoProviderId,
+    resolveVodProviderId: mocks.resolveVideoProviderId,
+  };
+});
 
 vi.mock("@/lib/utils/logger", () => ({
   logger: {
@@ -172,6 +179,54 @@ describe("app/discover/[id]/page", () => {
     expect(detailsProps).toMatchObject({
       videoProvider: "livepeer",
       asset: livepeerAsset,
+    });
+  });
+
+  it("overrides videoProvider to bunny when the DB row has provider='bunny'", async () => {
+    mocks.resolveVideoProviderId.mockReturnValue("frameworks");
+    const bunnyRow = {
+      ...FRAMEWORKS_DB_ROW,
+      provider: "bunny",
+      bunny_video_id: "bunny-guid-42",
+      playback_id: "bunny-guid-42",
+    };
+    mocks.getVideoAssetByAssetId.mockResolvedValue(bunnyRow);
+
+    const tree = await VideoDetailsPage({
+      params: Promise.resolve({ id: bunnyRow.asset_id }),
+    });
+
+    expect(mocks.fetchAssetId).not.toHaveBeenCalled();
+    const detailsProps = findElementProps(tree, (el) => el.type === VideoDetails);
+    expect(detailsProps).toMatchObject({
+      videoProvider: "bunny",
+      asset: {
+        id: bunnyRow.asset_id,
+        playbackId: "bunny-guid-42",
+      },
+    });
+  });
+
+  it("respects rollback when provider='frameworks' even if bunny_video_id is still present", async () => {
+    mocks.resolveVideoProviderId.mockReturnValue("bunny");
+    const rolledBackRow = {
+      ...FRAMEWORKS_DB_ROW,
+      provider: "frameworks",
+      bunny_video_id: "bunny-guid-42",
+    };
+    mocks.getVideoAssetByAssetId.mockResolvedValue(rolledBackRow);
+
+    const tree = await VideoDetailsPage({
+      params: Promise.resolve({ id: rolledBackRow.asset_id }),
+    });
+
+    const detailsProps = findElementProps(tree, (el) => el.type === VideoDetails);
+    expect(detailsProps).toMatchObject({
+      videoProvider: "frameworks",
+      asset: {
+        id: rolledBackRow.asset_id,
+        playbackId: rolledBackRow.playback_id,
+      },
     });
   });
 });

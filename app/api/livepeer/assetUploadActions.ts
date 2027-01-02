@@ -8,9 +8,14 @@ import {
 import {
   FrameWorksUploadsAssetsUnavailableError,
   requireVideoProviderForUploadsAndAssets,
+  requireVodAssetsAdapter,
+  resolveVodProviderId,
+  isBunnyStreamConfigured,
+  type VodProviderId,
 } from "@/lib/video-provider";
+import { bunnyAssets } from "@/lib/video-provider/bunny/assets";
+import { isVideoAssetId } from "@/lib/video-provider/asset-id";
 import type { AssetSummary } from "@/lib/video-provider/types";
-import { resolveVideoProviderId } from "@/lib/video-provider/config";
 import { createServiceClient } from "@/lib/sdk/supabase/service";
 import { registerProtectedVod } from "@/lib/video-provider/frameworks/vod-access";
 import { WebhookContext } from "./token-gate/route";
@@ -29,6 +34,8 @@ import {
 export type LivepeerUploadSession = {
   asset?: Asset;
   tusEndpoint?: string;
+  tusHeaders?: Record<string, string>;
+  vodProvider?: VodProviderId;
   uploadId?: string;
   partSize?: number;
   uploadTicket?: string;
@@ -122,16 +129,17 @@ export const getLivepeerUploadUrl = async (
   }
 
   try {
-    const result = (await requireVideoProviderForUploadsAndAssets(
+    const vodProvider = resolveVodProviderId();
+    const result = (await requireVodAssetsAdapter(
       "assetUploadActions.getLivepeerUploadUrl",
-    ).assets.create(createAssetBody)) as {
+    ).create(createAssetBody)) as {
       data?: LivepeerUploadSession;
     };
 
     const session = result.data as LivepeerUploadSession | undefined;
     if (!session) return session;
 
-    if (resolveVideoProviderId() === 'frameworks') {
+    if (vodProvider === "frameworks") {
       if (!session.asset?.id || !session.asset.playbackId) throw new Error('Missing protected upload identity');
       await registerProtectedVod(createServiceClient(), {assetId:session.asset.id,playbackId:session.asset.playbackId,creator:creatorAddress});
     }
@@ -142,6 +150,7 @@ export const getLivepeerUploadUrl = async (
 
     return {
       ...session,
+      vodProvider,
       uploadTicket,
     };
   } catch (err) {
@@ -196,6 +205,26 @@ export const completeFrameworksVodUpload = async (
   return assets.completeUpload({ uploadId, parts });
 };
 
+async function resolveAssetsAdapterForId(assetId: string, operation: string) {
+  if (isVideoAssetId(assetId)) {
+    try {
+      const { data } = await createServiceClient()
+        .from("video_assets")
+        .select("provider, bunny_video_id")
+        .eq("asset_id", assetId)
+        .maybeSingle();
+      if (data?.provider === "bunny" || data?.bunny_video_id) {
+        if (isBunnyStreamConfigured()) return bunnyAssets;
+      } else if (data?.provider === "frameworks" || data?.provider === "livepeer") {
+        return requireVideoProviderForUploadsAndAssets(operation).assets;
+      }
+    } catch {
+      // Fall back to configured VOD adapter when DB lookup is unavailable (e.g. brand-new upload).
+    }
+  }
+  return requireVodAssetsAdapter(operation);
+}
+
 export const getLivepeerAsset = async (
   livePeerAssetId: string,
 ): Promise<Asset & Pick<AssetSummary, "providerProcessingStatus">> => {
@@ -204,22 +233,24 @@ export const getLivepeerAsset = async (
       throw new Error("Asset ID is required");
     }
 
-    const result = (await requireVideoProviderForUploadsAndAssets(
+    const adapter = await resolveAssetsAdapterForId(
+      livePeerAssetId,
       "assetUploadActions.getLivepeerAsset",
-    ).assets.getById(livePeerAssetId)) as {
+    );
+    const result = (await adapter.getById(livePeerAssetId)) as {
       asset?: unknown;
     } | null;
 
     if (!result?.asset) {
       serverLogger.error("No asset found in result:", result);
-      throw new Error("Asset not found or invalid response from Livepeer");
+      throw new Error("Asset not found or invalid response from video provider");
     }
 
     return result.asset as Asset & Pick<AssetSummary, "providerProcessingStatus">;
   } catch (error: unknown) {
     if (error instanceof FrameWorksUploadsAssetsUnavailableError) throw error;
     const err = error as { message?: string; statusCode?: number };
-    serverLogger.error("Error fetching Livepeer asset:", {
+    serverLogger.error("Error fetching video asset:", {
       assetId: livePeerAssetId,
       error: err?.message,
       statusCode: err?.statusCode,

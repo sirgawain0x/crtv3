@@ -9,6 +9,9 @@ import {
 import { convertFailingGateway } from "@/lib/utils/image-gateway";
 import { serverLogger } from "@/lib/utils/logger";
 import { isVideoAssetId } from "@/lib/video-provider/asset-id";
+import { bunnyStreamCdnHostname } from "@/lib/video-provider/config";
+import { signBunnyAssetThumbnailIfNeeded } from "@/lib/video-provider/bunny/signing";
+import { normalizeBunnyHostname } from "@/lib/video-provider/bunny/url";
 
 export const runtime = "nodejs";
 
@@ -44,6 +47,7 @@ const ALLOWED_HOST_SUFFIXES = [
   "orb.club",
   "vercel-storage.com",
   "public.blob.vercel-storage.com",
+  "b-cdn.net",
 ] as const;
 
 async function fallbackImage(): Promise<NextResponse> {
@@ -93,6 +97,10 @@ function isAllowedHostname(hostname: string): boolean {
     host === "[::1]"
   ) {
     return false;
+  }
+  const customBunnyHost = normalizeBunnyHostname(bunnyStreamCdnHostname());
+  if (customBunnyHost && host === customBunnyHost) {
+    return true;
   }
   return ALLOWED_HOST_SUFFIXES.some(
     (suffix) => host === suffix || host.endsWith(`.${suffix}`)
@@ -235,9 +243,11 @@ export async function GET(request: NextRequest) {
     const thumbnailUrl = await resolveThumbnailUrl(id, playbackId);
 
     if (thumbnailUrl) {
+      const fetchTargetUrl =
+        signBunnyAssetThumbnailIfNeeded(thumbnailUrl) ?? thumbnailUrl;
       // Try the primary URL first
-      if (await isSafeRemoteThumbnailUrl(thumbnailUrl)) {
-        const remote = await fetchRemoteImage(thumbnailUrl);
+      if (await isSafeRemoteThumbnailUrl(fetchTargetUrl)) {
+        const remote = await fetchRemoteImage(fetchTargetUrl);
         if (remote) {
           return new NextResponse(remote.body, {
             status: 200,

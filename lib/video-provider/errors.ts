@@ -47,11 +47,13 @@ export class FrameworksGraphqlUnionError extends Error {
 export class VideoProviderNotConfiguredError extends Error {
   readonly code = "VIDEO_PROVIDER_NOT_CONFIGURED" as const;
 
-  constructor(provider: "livepeer" | "frameworks") {
+  constructor(provider: "livepeer" | "frameworks" | "bunny") {
     super(
       provider === "livepeer"
         ? "LIVEPEER_NOT_CONFIGURED"
-        : "FRAMEWORKS_NOT_CONFIGURED",
+        : provider === "bunny"
+          ? "BUNNY_NOT_CONFIGURED"
+          : "FRAMEWORKS_NOT_CONFIGURED",
     );
     this.name = "VideoProviderNotConfiguredError";
   }

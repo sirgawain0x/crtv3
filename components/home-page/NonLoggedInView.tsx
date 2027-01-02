@@ -11,7 +11,7 @@ import DearCreativePublications from "./DearCreativePublications";
 import { NewsletterSignupStrip } from "@/components/dear-creative/NewsletterSignupStrip";
 
 type NonLoggedInViewProps = {
-  videoProvider?: "livepeer" | "frameworks";
+  videoProvider?: "livepeer" | "frameworks" | "bunny";
 };
 
 const NonLoggedInView: React.FC<NonLoggedInViewProps> = ({ videoProvider }) => {

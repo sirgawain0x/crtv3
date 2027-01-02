@@ -46,14 +46,16 @@ type DiscoverAssetExtras = {
   title?: string;
   views_count?: number;
   sourceType?: "Upload" | "Livestream" | "Clip";
+  provider?: "livepeer" | "frameworks" | "bunny" | null;
+  bunny_video_id?: string | null;
 };
 
 interface VideoCardProps {
   asset: Asset & DiscoverAssetExtras;
   playbackSources: Src[] | null;
   priority?: boolean;
-  /** Server-selected video provider; hover previews use the new player under frameworks. */
-  videoProvider?: "livepeer" | "frameworks";
+  /** Server-selected video provider; hover previews use the matching player. */
+  videoProvider?: "livepeer" | "frameworks" | "bunny";
 }
 
 function hasListMetadata(asset: Asset & DiscoverAssetExtras): boolean {
@@ -72,7 +74,14 @@ const VideoCard: FC<VideoCardProps> = ({
   priority = false,
   videoProvider,
 }) => {
-  const useFrameworksPlayer = videoProvider === "frameworks";
+  const itemProvider =
+    asset.provider === "bunny" ||
+    asset.provider === "frameworks" ||
+    asset.provider === "livepeer"
+      ? asset.provider
+      : videoProvider;
+  const useBunnyPlayer = itemProvider === "bunny";
+  const useFrameworksPlayer = itemProvider === "frameworks";
   const isVideoAdmin = useIsVideoAdmin();
   const queryClient = useQueryClient();
   const [dbStatus, setDbStatus] = useState<
@@ -161,9 +170,8 @@ const VideoCard: FC<VideoCardProps> = ({
         for (const entry of entries) {
           if (entry.isIntersecting) {
             setNearViewport(true);
-            // FrameWorks sessions come from a rate-limited signing endpoint,
-            // so fetch them on hover intent only — not for every visible card.
-            if (!useFrameworksPlayer) {
+            // FrameWorks and Bunny sessions are fetched on hover/touch intent only.
+            if (!useFrameworksPlayer && !useBunnyPlayer) {
               void ensurePlaybackSources();
             }
           }
@@ -353,11 +361,10 @@ const VideoCard: FC<VideoCardProps> = ({
             }
             enablePreview={true}
             priority={priority}
-            videoProvider={videoProvider}
+            videoProvider={itemProvider}
             frameworksSession={frameworksSession}
-            // FrameWorks sessions come from a rate-limited signing endpoint:
-            // hover and touch intent may prefetch, but mere visibility may not.
-            prefetchOnVisible={!useFrameworksPlayer}
+            // FrameWorks and Bunny sessions are fetched on hover/touch intent only.
+            prefetchOnVisible={!useFrameworksPlayer && !useBunnyPlayer}
             onRequestPlayback={() => {
               void ensurePlaybackSources();
             }}

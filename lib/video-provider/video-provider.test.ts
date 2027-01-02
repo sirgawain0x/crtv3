@@ -2,7 +2,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   getVideoProvider,
   getVideoProviderId,
+  getVodAssetsAdapter,
+  resolveVodProviderId,
   resetVideoProviderForTests,
+  VideoProviderNotConfiguredError,
 } from "./index";
 import { assertUploadsAndAssetsAvailable } from "./uploads-assets-guard";
 import { assertStreamCreationAvailable } from "./streams-create-guard";
@@ -48,6 +51,22 @@ describe("video provider selection", () => {
       expect.stringContaining("invalid VIDEO_PROVIDER"),
       expect.objectContaining({ provided: "frameworkz", fallback: "livepeer" }),
     );
+  });
+
+  it("supports VOD_PROVIDER=bunny independently of VIDEO_PROVIDER", () => {
+    vi.stubEnv("VIDEO_PROVIDER", "frameworks");
+    vi.stubEnv("VOD_PROVIDER", "bunny");
+    vi.stubEnv("BUNNY_STREAM_LIBRARY_ID", "123");
+    vi.stubEnv("BUNNY_STREAM_API_KEY", "key");
+    vi.stubEnv("BUNNY_STREAM_CDN_HOSTNAME", "vz-demo.b-cdn.net");
+    resetVideoProviderForTests();
+
+    expect(getVideoProviderId()).toBe("frameworks");
+    expect(resolveVodProviderId()).toBe("bunny");
+    expect(getVodAssetsAdapter()).toBeDefined();
+
+    vi.stubEnv("BUNNY_STREAM_API_KEY", "");
+    expect(() => getVodAssetsAdapter()).toThrow(VideoProviderNotConfiguredError);
   });
 });
 

@@ -77,4 +77,19 @@ describe("video share images", () => {
     expect(response.headers.get("Cache-Control")).toContain("s-maxage=60");
     await response.body?.cancel();
   });
+
+  it("signs Bunny CDN thumbnails before fetching when token auth is configured", async () => {
+    vi.stubEnv("BUNNY_STREAM_CDN_HOSTNAME", "vz-demo.b-cdn.net");
+    vi.stubEnv("BUNNY_STREAM_TOKEN_KEY", "og-token-key");
+    const bunnyThumb = "https://vz-demo.b-cdn.net/guid-99/thumbnail.jpg";
+    byId.mockResolvedValue({ status: "published", thumbnail_url: bunnyThumb });
+
+    const response = await GET(request({ id: assetId }));
+    expect(response.status).toBe(200);
+    expect(fetchThumbnail).toHaveBeenCalledTimes(1);
+    const fetchedUrl = fetchThumbnail.mock.calls[0]?.[0] as string;
+    expect(fetchedUrl).toContain(`${bunnyThumb}?token=HS256-`);
+    expect(fetchedUrl).toContain("&expires=");
+    vi.unstubAllEnvs();
+  });
 });

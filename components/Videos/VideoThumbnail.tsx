@@ -5,6 +5,7 @@ import { getThumbnailUrl } from '@/lib/utils/thumbnail';
 import { fetchVideoAssetByPlaybackId } from '@/lib/utils/video-assets-client';
 import { Player } from '@/components/Player/Player';
 import { CreativeFrameworksPlayer } from '@/components/Player/CreativeFrameworksPlayer';
+import { CreativeHlsPlayer } from '@/components/Player/CreativeHlsPlayer';
 import type { FrameworksPlaybackSession } from '@/lib/video-provider/frameworks/playback-session';
 import { Loader2, PlayIcon, Volume2, VolumeX } from 'lucide-react';
 import { Src } from '@livepeer/react';
@@ -29,8 +30,8 @@ interface VideoThumbnailProps {
   enablePreview?: boolean;
   priority?: boolean; // If true, uses loading="eager" for above-the-fold images (LCP optimization)
   hidePlayOverlay?: boolean; // If true, hides the play button overlay
-  /** Server-selected video provider; FrameWorks renders the new player for click-to-play. */
-  videoProvider?: "livepeer" | "frameworks";
+  /** Server-selected video provider; FrameWorks/Bunny render their dedicated HLS players. */
+  videoProvider?: "livepeer" | "frameworks" | "bunny";
   /** FrameWorks playback session for click-to-play when the provider is frameworks. */
   frameworksSession?: FrameworksPlaybackSession | null;
   /**
@@ -58,6 +59,7 @@ const VideoThumbnail: React.FC<VideoThumbnailProps> = ({
   frameworksSession = null,
   prefetchOnVisible = true,
 }) => {
+  const useBunnyPlayer = videoProvider === "bunny";
   const useFrameworksPlayer = videoProvider === "frameworks";
   const hasInitial = Boolean(initialThumbnailUrl && initialThumbnailUrl.trim() !== "");
   const [thumbnailUrl, setThumbnailUrl] = useState<string | null>(() =>
@@ -385,13 +387,21 @@ const VideoThumbnail: React.FC<VideoThumbnailProps> = ({
     setIsMuted((prev) => !prev);
   };
 
-  // Find MP4 source for preview
+  // Find MP4 or HLS source for preview/inline Bunny playback
   const mp4Source = src?.find(s => (s.type as string) === 'video/mp4' || (s.src as string).endsWith('.mp4'))?.src;
+  const hlsSource = src?.find(
+    s =>
+      (s.type as string) === 'hls' ||
+      String(s.type).includes('mpegurl') ||
+      String(s.src).includes('.m3u8'),
+  )?.src;
 
+  const showBunnyPreview =
+    isPreviewing && enablePreview && useBunnyPlayer && Boolean(hlsSource);
   const showFrameworksPreview =
     isPreviewing && enablePreview && useFrameworksPlayer && frameworksSession;
   const showMp4Preview =
-    isPreviewing && enablePreview && !useFrameworksPlayer && mp4Source;
+    isPreviewing && enablePreview && !useFrameworksPlayer && !useBunnyPlayer && mp4Source;
 
   // Show inline full player if clicked (and not in preview mode context usually, but kept for backward compat)
   if (showPlayer && playbackLoading && !src?.length && !frameworksSession) {
@@ -413,6 +423,22 @@ const VideoThumbnail: React.FC<VideoThumbnailProps> = ({
           <Loader2 className="h-10 w-10 animate-spin text-white" aria-hidden />
           <span className="sr-only">Loading video</span>
         </div>
+      </div>
+    );
+  }
+
+  if (showPlayer && useBunnyPlayer && hlsSource) {
+    return (
+      <div ref={containerCallbackRef} className={className}>
+        <CreativeHlsPlayer
+          hlsUrl={hlsSource}
+          thumbnailUrl={thumbnailUrl}
+          title={title}
+          assetId={assetId}
+          playOnMount
+          onPlay={onPlay}
+          className="!aspect-auto h-full"
+        />
       </div>
     );
   }
@@ -470,9 +496,19 @@ const VideoThumbnail: React.FC<VideoThumbnailProps> = ({
       onTouchStart={handleTouchStart}
     >
       {/* Preview Player */}
-      {showFrameworksPreview || showMp4Preview ? (
+      {showBunnyPreview || showFrameworksPreview || showMp4Preview ? (
         <div className="absolute inset-0 z-10 rounded-lg overflow-hidden bg-black">
-          {showFrameworksPreview && frameworksSession ? (
+          {showBunnyPreview && hlsSource ? (
+            <CreativeHlsPlayer
+              hlsUrl={hlsSource}
+              title={title}
+              autoplay
+              muted
+              controls={false}
+              onVideoElementChange={handleFrameworksPreviewVideo}
+              className="!aspect-auto h-full"
+            />
+          ) : showFrameworksPreview && frameworksSession ? (
             <CreativeFrameworksPlayer
               contentId={frameworksSession.contentId}
               contentType="vod"
@@ -505,7 +541,7 @@ const VideoThumbnail: React.FC<VideoThumbnailProps> = ({
       ) : null}
 
       {/* Fallback to Image */}
-      {!showFrameworksPreview && (!isPreviewing || !mp4Source) && (
+      {!showBunnyPreview && !showFrameworksPreview && (!isPreviewing || !mp4Source) && (
         <>
           {/* Skeleton loader while image loads */}
           {imageLoading && (

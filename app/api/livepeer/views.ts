@@ -1,4 +1,6 @@
 import { resolveVideoProviderId } from '@/lib/video-provider/config';
+import { createServiceClient } from '@/lib/sdk/supabase/service';
+import { isVideoAssetId } from '@/lib/video-provider/asset-id';
 import { fetchFrameworksViewMetrics } from '@/lib/video-provider/frameworks/vod-views';
 import { serverLogger } from '@/lib/utils/logger';
 import {
@@ -322,6 +324,28 @@ async function fetchViewsViaSdk(
 export const fetchAllViews = async (
   playbackId: string,
 ): Promise<FetchAllViewsResult> => {
+  if (isVideoAssetId(playbackId)) {
+    try {
+      const { data: bunnyRow } = await createServiceClient()
+        .from('video_assets')
+        .select('views_count, provider, bunny_video_id')
+        .or(`playback_id.eq.${playbackId},bunny_video_id.eq.${playbackId}`)
+        .maybeSingle();
+      if (bunnyRow && bunnyRow.provider === 'bunny') {
+        return {
+          ok: true,
+          metrics: {
+            playbackId,
+            viewCount: Number(bunnyRow.views_count ?? 0),
+            playtimeMins: 0,
+            legacyViewCount: 0,
+          },
+        };
+      }
+    } catch {
+      // Fall through to configured provider metrics if DB lookup fails.
+    }
+  }
   if (resolveVideoProviderId() === 'frameworks') {
     return fetchFrameworksViewMetrics(playbackId);
   }

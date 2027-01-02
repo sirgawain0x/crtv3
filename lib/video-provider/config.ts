@@ -1,10 +1,12 @@
 import { serverLogger } from "@/lib/utils/logger";
 
 export type VideoProviderId = "livepeer" | "frameworks";
+export type VodProviderId = VideoProviderId | "bunny";
 
 const DEFAULT_PROVIDER: VideoProviderId = "livepeer";
 
 let lastInvalidVideoProviderWarning: string | undefined;
+let lastInvalidVodProviderWarning: string | undefined;
 
 /** Server-side selector for the video backend (default: Livepeer, unchanged in prod). */
 export function resolveVideoProviderId(): VideoProviderId {
@@ -24,9 +26,66 @@ export function resolveVideoProviderId(): VideoProviderId {
   return DEFAULT_PROVIDER;
 }
 
+/**
+ * Server-side selector for VOD storage/playback. Defaults to VIDEO_PROVIDER
+ * when VOD_PROVIDER is unset so existing deployments behave identically.
+ */
+export function resolveVodProviderId(): VodProviderId {
+  const raw = process.env.VOD_PROVIDER?.trim().toLowerCase();
+  if (raw === "bunny" || raw === "frameworks" || raw === "livepeer") {
+    return raw;
+  }
+  if (raw) {
+    if (lastInvalidVodProviderWarning !== raw) {
+      lastInvalidVodProviderWarning = raw;
+      const fallback = resolveVideoProviderId();
+      serverLogger.warn(
+        "[video-provider] Ignoring invalid VOD_PROVIDER; falling back to VIDEO_PROVIDER",
+        { provided: process.env.VOD_PROVIDER?.trim(), fallback },
+      );
+    }
+  }
+  return resolveVideoProviderId();
+}
+
 /** Test helper — reset invalid-provider warning dedupe. */
 export function resetInvalidVideoProviderWarningForTests(): void {
   lastInvalidVideoProviderWarning = undefined;
+  lastInvalidVodProviderWarning = undefined;
+}
+
+export function bunnyStreamLibraryId(): string | undefined {
+  const id = process.env.BUNNY_STREAM_LIBRARY_ID?.trim();
+  return id || undefined;
+}
+
+export function bunnyStreamApiKey(): string | undefined {
+  const key = process.env.BUNNY_STREAM_API_KEY?.trim();
+  return key || undefined;
+}
+
+export function bunnyStreamReadOnlyApiKey(): string | undefined {
+  const key = process.env.BUNNY_STREAM_READ_ONLY_API_KEY?.trim();
+  return key || undefined;
+}
+
+export function bunnyStreamCdnHostname(): string | undefined {
+  const raw = process.env.BUNNY_STREAM_CDN_HOSTNAME?.trim();
+  if (!raw) return undefined;
+  return raw.replace(/^https?:\/\//i, "").replace(/\/+$/, "") || undefined;
+}
+
+export function bunnyStreamTokenKey(): string | undefined {
+  const key = process.env.BUNNY_STREAM_TOKEN_KEY?.trim();
+  return key || undefined;
+}
+
+export function isBunnyStreamConfigured(): boolean {
+  return Boolean(
+    bunnyStreamLibraryId() &&
+      bunnyStreamApiKey() &&
+      bunnyStreamCdnHostname(),
+  );
 }
 
 export function frameworksGraphqlUrl(): string {
