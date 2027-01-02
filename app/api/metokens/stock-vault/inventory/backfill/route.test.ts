@@ -172,6 +172,9 @@ describe('GET /api/metokens/stock-vault/inventory/backfill', () => {
     expect(supa.getSavedOffset()).toBe(0);
     expect(supa.getSavedBacklog()).toBe(0);
     expect(mocks.scanGlobalDiamondInventory).toHaveBeenCalledTimes(1);
+    expect(mocks.scanGlobalDiamondInventory).toHaveBeenCalledWith(
+      expect.anything(), expect.anything(), expect.objectContaining({ initialChunkSize: 8_000n })
+    );
   });
 
   it('stops cleanly on time budget exhaustion and resumes across scheduled runs without skipping vaults', async () => {

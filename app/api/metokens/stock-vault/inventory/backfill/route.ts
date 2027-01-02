@@ -2,6 +2,7 @@ import { NextResponse } from 'next/server';
 import { createPublicClient, http, isAddress, type Address } from 'viem';
 import { base } from '@account-kit/infra';
 import { getBaseRpcUrl } from '@/lib/chain/base-rpc';
+import { RPC_LOG_MAX_BLOCKS } from '@/lib/chain/log-range';
 import { createServiceClient } from '@/lib/sdk/supabase/service';
 import { serverLogger } from '@/lib/utils/logger';
 import {
@@ -43,7 +44,7 @@ function parseBoundedInt(
  * Scheduled / operator backfill endpoint for durable Stock Vault holdings history.
  *
  * 1. Runs a global O(blocks) scan of `METOKEN_DIAMOND_BASE` (`scanGlobalDiamondInventory`)
- *    at up to 50,000 blocks/chunk so scheduled runs keep up with Base's block production
+ *    at up to 8,000 blocks/chunk so scheduled runs keep up with Base's block production
  *    rate (~900 blocks / 30 min) and immediately flag misconfigured 10-block RPC tiers.
  * 2. Paginates `public.metokens` with deterministic `.order('address').range(...)` pages
  *    and persists a durable resume offset (`__backfill_vault_offset__`) whenever the
@@ -178,7 +179,7 @@ export async function GET(request: Request) {
     Math.max(1, Math.floor(timeBudgetMs * 0.75))
   );
   const globalScan = await scanGlobalDiamondInventory(client, durableStore, {
-    initialChunkSize: BigInt(50_000),
+    initialChunkSize: RPC_LOG_MAX_BLOCKS,
     maxChunks: 100,
     timeBudgetMs: globalScanBudgetMs,
     previousBacklogBlocks,

@@ -1,5 +1,6 @@
 import { createPublicClient, http, parseAbi, formatEther } from 'viem';
 import { baseMainnet } from '@/lib/utils/chains/base';
+import { RPC_LOG_MAX_BLOCKS, recentLogRange } from '@/lib/chain/log-range';
 import { logger } from '@/lib/utils/logger';
 import { METOKEN_DIAMOND_BASE, METOKEN_FACTORY_BASE } from '@/lib/contracts/metokens/deployments';
 import { calculateMeTokenVaultTvlUsd } from '@/lib/utils/hubAssetUtils';
@@ -167,48 +168,26 @@ export async function getLatestMeTokenByOwner(ownerAddress: string): Promise<str
     try {
       logger.debug(`🔎 Searching for MeTokens created by: ${ownerAddress} (attempt ${attempt + 1}/${maxRetries})`);
 
-      // Get the current block
+      // Keep the same lookback, but query the owner-specific logs in
+      // newest-first bounded chunks. No unfiltered diagnostic request.
       const currentBlock = await publicClient.getBlockNumber();
-      const fromBlock = currentBlock - 10000n; // Search last ~10k blocks (~2 hours on Base)
-
-      logger.debug(`📊 Searching blocks ${fromBlock} to ${currentBlock}`);
-
-      // First, query ALL MeTokenCreated events to see if any were created
-      const allLogs = await publicClient.getLogs({
-        address: METOKEN_FACTORY_ADDRESS as `0x${string}`,
-        event: METOKEN_FACTORY_ABI[0],
-        fromBlock,
-        toBlock: currentBlock
-      });
-
-      logger.debug(`📊 Total MeTokenCreated events in range: ${allLogs.length}`);
-      if (allLogs.length > 0) {
-        logger.debug('Recent events:', allLogs.slice(-3).map(log => ({
-          meToken: log.args.meToken,
-          owner: log.args.owner,
-          block: log.blockNumber
-        })));
-      }
-
-      // Query MeTokenCreated events for this specific owner
-      const logs = await publicClient.getLogs({
-        address: METOKEN_FACTORY_ADDRESS as `0x${string}`,
-        event: METOKEN_FACTORY_ABI[0],
-        args: {
-          owner: ownerAddress as `0x${string}`
-        },
-        fromBlock,
-        toBlock: currentBlock
-      });
-
-      logger.debug(`📋 Found ${logs.length} MeToken creation events for owner ${ownerAddress}`);
-
-      if (logs.length > 0) {
-        // Get the most recent one
-        const latestLog = logs[logs.length - 1];
-        const meTokenAddress = latestLog.args.meToken as string;
-        logger.debug('✅ Latest MeToken address:', meTokenAddress);
-        return meTokenAddress;
+      const oldest = currentBlock > 10_000n ? currentBlock - 10_000n : 0n;
+      let toBlock = currentBlock;
+      while (toBlock >= oldest) {
+        const { fromBlock } = recentLogRange(toBlock, RPC_LOG_MAX_BLOCKS);
+        const start = fromBlock < oldest ? oldest : fromBlock;
+        const logs = await publicClient.getLogs({
+          address: METOKEN_FACTORY_ADDRESS as `0x${string}`,
+          event: METOKEN_FACTORY_ABI[0],
+          args: { owner: ownerAddress as `0x${string}` },
+          fromBlock: start,
+          toBlock,
+        });
+        if (logs.length > 0) {
+          return logs[logs.length - 1].args.meToken as string;
+        }
+        if (start === oldest) break;
+        toBlock = start - 1n;
       }
 
       logger.debug('⚠️ No MeTokens found for this owner');
