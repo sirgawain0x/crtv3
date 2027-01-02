@@ -1,5 +1,8 @@
 import type { AssetSummary } from "../types";
-import { FrameworksGraphqlUnionError } from "../errors";
+import {
+  FrameworksGraphqlUnionError,
+  VideoProviderNotConfiguredError,
+} from "../errors";
 import { frameworksGraphqlRequest } from "../frameworks-graphql";
 import { serverLogger } from "@/lib/utils/logger";
 import { frameworksPlayHlsUrl } from "./constants";
@@ -333,26 +336,51 @@ async function fetchStorageArtifactByHash(hash: string): Promise<AssetSummary | 
   return asset;
 }
 
+function isFrameworksNotFoundError(error: unknown): boolean {
+  if (!(error instanceof Error)) return false;
+  if (
+    error instanceof FrameworksGraphqlUnionError ||
+    error instanceof VideoProviderNotConfiguredError ||
+    error.name === "AbortError" ||
+    error.name === "TimeoutError"
+  ) {
+    return false;
+  }
+  if (/transient|429|\b5\d\d\b|unauthorized|forbidden|auth/i.test(error.message)) {
+    return false;
+  }
+  return /\b(resource\s+not\s+found|not\s+found|does\s+not\s+exist)\b/i.test(error.message);
+}
+
 async function fetchAssetSummary(assetId: string): Promise<AssetSummary | null> {
   const storageArtifact = await fetchStorageArtifactByHash(assetId);
   if (storageArtifact) return storageArtifact;
 
-  const vod = await frameworksGraphqlRequest<VodAssetQuery>(GET_VOD_ASSET, { id: assetId });
-  if (vod.vodAsset) return mapVodToSummary(vod.vodAsset);
-  const clip = await frameworksGraphqlRequest<ClipQuery>(GET_CLIP, { id: assetId });
-  if (clip.clip) {
-    return mapVodToSummary(
-      {
-        id: clip.clip.id,
-        artifactHash: clip.clip.clipHash,
-        playbackId: clip.clip.playbackId,
-        title: clip.clip.title,
-        status: clip.clip.status,
-        durationMs: clip.clip.duration != null ? clip.clip.duration * 1000 : undefined,
-        streamId: clip.clip.streamId,
-      },
-      "clip",
-    );
+  try {
+    const vod = await frameworksGraphqlRequest<VodAssetQuery>(GET_VOD_ASSET, { id: assetId });
+    if (vod.vodAsset) return mapVodToSummary(vod.vodAsset);
+  } catch (error) {
+    if (!isFrameworksNotFoundError(error)) throw error;
+  }
+
+  try {
+    const clip = await frameworksGraphqlRequest<ClipQuery>(GET_CLIP, { id: assetId });
+    if (clip.clip) {
+      return mapVodToSummary(
+        {
+          id: clip.clip.id,
+          artifactHash: clip.clip.clipHash,
+          playbackId: clip.clip.playbackId,
+          title: clip.clip.title,
+          status: clip.clip.status,
+          durationMs: clip.clip.duration != null ? clip.clip.duration * 1000 : undefined,
+          streamId: clip.clip.streamId,
+        },
+        "clip",
+      );
+    }
+  } catch (error) {
+    if (!isFrameworksNotFoundError(error)) throw error;
   }
   return null;
 }

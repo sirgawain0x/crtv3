@@ -342,6 +342,21 @@ describe("VideoThumbnail one-tap prefetch", () => {
     expect(onRequestPlayback).toHaveBeenCalledTimes(1);
   });
 
+  it("skips touchstart and click prefetch on link-navigating preview cards while keeping hover prefetch", async () => {
+    const onRequestPlayback = vi.fn();
+    await renderThumbnail({ enablePreview: true, onRequestPlayback });
+
+    const card = container.firstElementChild as HTMLElement;
+    await act(async () => {
+      card.dispatchEvent(new Event("touchstart", { bubbles: true }));
+    });
+    await clickThumbnail();
+    expect(onRequestPlayback).not.toHaveBeenCalled();
+
+    await hoverThumbnail(true);
+    expect(onRequestPlayback).toHaveBeenCalledTimes(1);
+  });
+
   it("plays at once on tap when the source was already prefetched", async () => {
     await renderThumbnail({
       src: [{ type: "hls", src: "https://example.com/video.m3u8" } as never],

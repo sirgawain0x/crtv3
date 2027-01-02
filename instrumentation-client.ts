@@ -50,6 +50,7 @@ if (!botIdGlobal.__crtvBotIdInit) {
       botIdDeepAnalysisRoute('/api/story/register-stream', 'POST'),
       botIdDeepAnalysisRoute('/api/story/mint-derivative', 'POST'),
       botIdDeepAnalysisRoute('/api/story/prepare-mint', 'POST'),
+      botIdDeepAnalysisRoute('/api/story/mint-license', 'POST'),
       // rpc-proxy omitted: BotID blocks legitimate client RPC (e.g. eth_getBalance for funding wallet).
       // metokens-subgraph omitted: read-only GraphQL proxy; BotID 403 breaks portfolio balance queries.
       // reality-eth-subgraph omitted: read-only GraphQL proxy; BotID 403 breaks predictions list queries.
@@ -66,6 +67,7 @@ if (!botIdGlobal.__crtvBotIdInit) {
       // membership omitted: read-only Unlock lookup; BotID Deep Analysis caused profile 403s.
       // metokens-subgraph: read-only GraphQL proxy — excluded from BotID (see rpc-proxy note above).
       botIdDeepAnalysisRoute('/api/livepeer/sign-jwt', 'POST'),
+      botIdDeepAnalysisRoute('/api/livepeer/token-gate', 'POST'),
       botIdDeepAnalysisRoute('/api/livepeer/stream/*/recording', 'POST'),
       botIdDeepAnalysisRoute('/api/streams/recordings/finalize', 'POST'),
       botIdDeepAnalysisRoute('/api/livepeer/clips', 'POST'),
@@ -88,6 +90,10 @@ if (!botIdGlobal.__crtvBotIdInit) {
       // Soft BotID (requireHumanOrVerifiedBot): humans + Vercel-verified bots.
       botIdDeepAnalysisRoute('/api/predictions/gate', 'POST'),
       botIdDeepAnalysisRoute('/api/campaigns', 'POST'),
+      botIdDeepAnalysisRoute('/api/campaigns/*', 'PATCH'),
+      botIdDeepAnalysisRoute('/api/campaigns/*/results', 'GET'),
+      botIdDeepAnalysisRoute('/api/campaigns/*/attach-video', 'POST'),
+      botIdDeepAnalysisRoute('/api/campaigns/by-playback/*', 'GET'),
       botIdDeepAnalysisRoute('/api/stickers/upload', 'POST'),
       botIdDeepAnalysisRoute('/api/stickers/register', 'POST'),
       botIdDeepAnalysisRoute('/api/stickers/verify-vote', 'POST'),

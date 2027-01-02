@@ -238,6 +238,14 @@ export const rateLimiters = {
       errorMessage: 'Too many playback info requests. Please try again shortly.',
     }),
 
+  /** Playback session signing bursts across browse, previews, and watch navigation */
+  playbackSign: (request: NextRequest) =>
+    rateLimit(request, {
+      maxRequests: process.env.NODE_ENV === 'development' ? 120 : 60,
+      windowMs: 60 * 1000,
+      errorMessage: 'Too many playback session requests. Please try again shortly.',
+    }),
+
   /**
    * View increments: namespaced by route so shared `standard` traffic cannot
    * exhaust this bucket (false 429s on legitimate plays).

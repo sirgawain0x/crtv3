@@ -381,4 +381,58 @@ describe("frameworks assets (#406)", () => {
     await expect(getVideoProvider().assets.createViaUrl({url:'https://cdn.example/video.mp4'})).rejects.toThrow(/protected multipart/);
     expect(fetchMock).not.toHaveBeenCalled();
   });
+
+  it("returns null from assets.get and assets.getById when clip GraphQL returns resource not found", async () => {
+    fetchMock.mockResolvedValueOnce({ ok: true, status: 200, json: async () => ({ data: { storageArtifactsConnection: { nodes: [] } } }) });
+    fetchMock.mockResolvedValueOnce({ ok: true, status: 200, json: async () => ({ data: { vodAsset: null } }) });
+    fetchMock.mockResolvedValueOnce({ ok: true, status: 200, json: async () => ({ errors: [{ message: "resource not found" }] }) });
+
+    expect(await getVideoProvider().assets.get("missing-id")).toBeNull();
+
+    fetchMock.mockResolvedValueOnce({ ok: true, status: 200, json: async () => ({ data: { storageArtifactsConnection: { nodes: [] } } }) });
+    fetchMock.mockResolvedValueOnce({ ok: true, status: 200, json: async () => ({ data: { vodAsset: null } }) });
+    fetchMock.mockResolvedValueOnce({ ok: true, status: 200, json: async () => ({ errors: [{ message: "resource not found" }] }) });
+
+    expect(await getVideoProvider().assets.getById("missing-id")).toBeNull();
+  });
+
+  it("falls through to clip when vodAsset GraphQL returns resource not found", async () => {
+    fetchMock.mockResolvedValueOnce({ ok: true, status: 200, json: async () => ({ data: { storageArtifactsConnection: { nodes: [] } } }) });
+    fetchMock.mockResolvedValueOnce({ ok: true, status: 200, json: async () => ({ errors: [{ message: "resource not found" }] }) });
+    fetchMock.mockResolvedValueOnce({
+      ok: true,
+      status: 200,
+      json: async () => ({
+        data: {
+          clip: {
+            id: "clip-node-2",
+            clipHash: "clip-hash-2",
+            playbackId: "clip-play-2",
+            title: "Recovered Clip",
+            status: "done",
+          },
+        },
+      }),
+    });
+
+    const asset = await getVideoProvider().assets.get("clip-hash-2");
+    expect(asset).toMatchObject({
+      id: "clip-hash-2",
+      playbackId: "clip-play-2",
+      name: "Recovered Clip",
+      source: { type: "clip" },
+      status: { phase: "ready" },
+    });
+  });
+
+  it.each([
+    ["HTTP 503 transient", { ok: false, status: 503, json: async () => ({ errors: [{ message: "resource not found" }] }) }, /transient|503/i],
+    ["HTTP 429 rate limit", { ok: false, status: 429, json: async () => ({ errors: [{ message: "resource not found" }] }) }, /transient|429/i],
+    ["auth error", { ok: true, status: 200, json: async () => ({ errors: [{ message: "unauthorized: resource not found" }] }) }, /unauthorized/i],
+  ])("still rejects on %s in vodAsset/clip lookup", async (_label, errorResponse, expectedMessage) => {
+    fetchMock.mockResolvedValueOnce({ ok: true, status: 200, json: async () => ({ data: { storageArtifactsConnection: { nodes: [] } } }) });
+    fetchMock.mockResolvedValueOnce(errorResponse);
+
+    await expect(getVideoProvider().assets.get("err-id")).rejects.toThrow(expectedMessage);
+  });
 });

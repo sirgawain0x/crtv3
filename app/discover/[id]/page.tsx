@@ -83,6 +83,24 @@ const loadVideoPageData = cache(async function loadVideoPageData(id: string): Pr
     return { assetData: null, videoAsset: null };
   }
 
+  const videoProvider = resolveVideoProviderId();
+
+  if (videoProvider === "frameworks") {
+    let videoAsset: VideoAssetRow = null;
+    try {
+      videoAsset = await getVideoAssetByAssetId(id);
+    } catch (error) {
+      logger.error("Error fetching video asset from database:", error);
+    }
+
+    if (!videoAsset) {
+      logger.warn("Video asset not found in database:", id);
+      return { assetData: null, videoAsset: null };
+    }
+
+    return { assetData: assetFromVideoRow(videoAsset, id), videoAsset };
+  }
+
   // Isolate Neon from Livepeer so a Livepeer outage cannot wipe a valid DB row.
   const [dbResult, livepeerResult] = await Promise.allSettled([
     getVideoAssetByAssetId(id),
@@ -291,7 +309,7 @@ export default async function VideoDetailsPage({
             )}
 
           <Suspense fallback={<div className="h-24" />}>
-            <ActivePredictionsStripServer videoAssetId={id} />
+            <ActivePredictionsStripServer videoAssetId={id} videoRowId={videoAsset.id} />
           </Suspense>
         </div>
 

@@ -6,10 +6,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 const mocks = vi.hoisted(() => ({
   renderedProps: [] as Array<Record<string, unknown>>,
   retryFn: vi.fn(),
+  reloadFn: vi.fn(),
   playFn: vi.fn(),
   getErrorFn: vi.fn<() => string | null>(() => null),
   setMutedFn: vi.fn(),
   omitVideo: false,
+  omitReload: false,
   latestOnStateChange: null as ((state: string, ctx?: Record<string, unknown>) => void) | null,
 }));
 
@@ -24,6 +26,7 @@ vi.mock('@livepeer-frameworks/player-react', () => {
 
       React.useImperativeHandle(ref, () => ({
         retry: mocks.retryFn,
+        ...(mocks.omitReload ? {} : { reload: mocks.reloadFn }),
         play: mocks.playFn,
         getError: mocks.getErrorFn,
         setMuted: mocks.setMutedFn,
@@ -50,11 +53,13 @@ beforeEach(() => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
   mocks.renderedProps.length = 0;
   mocks.retryFn.mockReset();
+  mocks.reloadFn.mockReset();
   mocks.playFn.mockReset();
   mocks.getErrorFn.mockReset();
   mocks.getErrorFn.mockReturnValue(null);
   mocks.setMutedFn.mockReset();
   mocks.omitVideo = false;
+  mocks.omitReload = false;
   mocks.latestOnStateChange = null;
   container = document.createElement('div');
   document.body.append(container);
@@ -130,7 +135,7 @@ describe('CreativeFrameworksPlayer POC wrapper', () => {
     expect(onTimeUpdate).toHaveBeenCalledWith(12.5, video);
   });
 
-  it('auto-retries once behind a retrying notice, then shows an actionable alert', async () => {
+  it('auto-retries gateway_error once in-place via reload(), then shows an actionable alert', async () => {
     const onRetry = vi.fn();
 
     await act(async () => {
@@ -143,18 +148,20 @@ describe('CreativeFrameworksPlayer POC wrapper', () => {
       );
     });
 
-    // First failure: silent automatic retry, no fatal alert yet.
+    // First failure: silent in-place controller reload, never parent onRetry.
     await act(async () => {
       mocks.latestOnStateChange?.('gateway_error', { error: 'Gateway unavailable' });
     });
 
-    expect(onRetry).toHaveBeenCalledTimes(1);
+    expect(mocks.reloadFn).toHaveBeenCalledTimes(1);
+    expect(mocks.retryFn).not.toHaveBeenCalled();
+    expect(onRetry).not.toHaveBeenCalled();
     expect(container.querySelector('[role="alert"]')).toBeNull();
     expect(container.querySelector('[role="status"]')?.textContent).toContain(
       'Weak connection — retrying…',
     );
 
-    // Second failure: the fatal alert appears with a manual retry.
+    // Second failure: the fatal alert appears with a manual retry wired to parent onRetry.
     await act(async () => {
       mocks.latestOnStateChange?.('gateway_error', { error: 'Gateway unavailable' });
     });
@@ -168,7 +175,30 @@ describe('CreativeFrameworksPlayer POC wrapper', () => {
     await act(async () => {
       retryBtn.click();
     });
-    expect(onRetry).toHaveBeenCalledTimes(2);
+    expect(onRetry).toHaveBeenCalledTimes(1);
+  });
+
+  it('falls back to controller.retry() on gateway_error when reload() is absent', async () => {
+    mocks.omitReload = true;
+    const onRetry = vi.fn();
+
+    await act(async () => {
+      root.render(
+        <CreativeFrameworksPlayer
+          contentId="soORC6JjEknpRMw1"
+          viewerJwt="es256.viewer.jwt"
+          onRetry={onRetry}
+        />,
+      );
+    });
+
+    await act(async () => {
+      mocks.latestOnStateChange?.('gateway_error', { error: 'Gateway unavailable' });
+    });
+
+    expect(mocks.reloadFn).not.toHaveBeenCalled();
+    expect(mocks.retryFn).toHaveBeenCalledTimes(1);
+    expect(onRetry).not.toHaveBeenCalled();
   });
 
   it('translates a weak-signal startup failure into plain words', async () => {
@@ -241,7 +271,7 @@ describe('CreativeFrameworksPlayer POC wrapper', () => {
     expect(alert?.textContent).toContain('Retry');
   });
 
-  it('shows non-weak-signal controller.getError() text and generic fallback when null', async () => {
+  it('shows non-weak-signal controller.getError() text immediately when non-retryable and generic fallback when null', async () => {
     mocks.getErrorFn.mockReturnValue('Stream not found');
 
     await act(async () => {
@@ -255,8 +285,9 @@ describe('CreativeFrameworksPlayer POC wrapper', () => {
 
     await act(async () => {
       mocks.latestOnStateChange?.('error');
-      mocks.latestOnStateChange?.('error');
     });
+    expect(mocks.retryFn).not.toHaveBeenCalled();
+    expect(mocks.reloadFn).not.toHaveBeenCalled();
     expect(container.querySelector('[role="alert"]')?.textContent).toContain('Stream not found');
 
     mocks.getErrorFn.mockReturnValue(null);
@@ -270,6 +301,9 @@ describe('CreativeFrameworksPlayer POC wrapper', () => {
     });
     await act(async () => {
       mocks.latestOnStateChange?.('error');
+    });
+    expect(mocks.retryFn).toHaveBeenCalledTimes(1);
+    await act(async () => {
       mocks.latestOnStateChange?.('error');
     });
     const alert = container.querySelector('[role="alert"]');
@@ -563,5 +597,109 @@ describe('CreativeFrameworksPlayer POC wrapper', () => {
     expect(video.volume).toBeGreaterThan(0);
     expect(mocks.setMutedFn).toHaveBeenCalledWith(false);
     expect(mocks.playFn).toHaveBeenCalledTimes(1);
+  });
+
+  it('skips auto-retry and immediately displays deterministic gateway errors such as unverified tenant / non-public stream', async () => {
+    const onRetry = vi.fn();
+
+    await act(async () => {
+      root.render(
+        <CreativeFrameworksPlayer
+          contentId="soORC6JjEknpRMw1"
+          viewerJwt="es256.viewer.jwt"
+          onRetry={onRetry}
+        />,
+      );
+    });
+
+    await act(async () => {
+      mocks.latestOnStateChange?.('gateway_error', {
+        error: "This stream isn't public yet",
+      });
+    });
+
+    expect(mocks.reloadFn).not.toHaveBeenCalled();
+    expect(mocks.retryFn).not.toHaveBeenCalled();
+    expect(onRetry).not.toHaveBeenCalled();
+
+    const alert = container.querySelector('[role="alert"]');
+    expect(alert).not.toBeNull();
+    expect(alert?.textContent).toContain('Unable to play this video');
+    expect(alert?.textContent).toContain("This stream isn't public yet");
+
+    const retryBtn = alert?.querySelector('button') as HTMLButtonElement;
+    await act(async () => {
+      retryBtn.click();
+    });
+    expect(onRetry).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not re-arm auto-retry when viewerJwt changes for the same contentId', async () => {
+    await act(async () => {
+      root.render(
+        <CreativeFrameworksPlayer
+          contentId="soORC6JjEknpRMw1"
+          viewerJwt="jwt-1"
+        />,
+      );
+    });
+
+    await act(async () => {
+      mocks.latestOnStateChange?.('error', { error: 'Gateway unavailable' });
+    });
+    expect(mocks.retryFn).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      mocks.latestOnStateChange?.('error', { error: 'Gateway unavailable' });
+    });
+    expect(container.querySelector('[role="alert"]')).not.toBeNull();
+
+    await act(async () => {
+      root.render(
+        <CreativeFrameworksPlayer
+          contentId="soORC6JjEknpRMw1"
+          viewerJwt="jwt-2"
+        />,
+      );
+    });
+
+    await act(async () => {
+      mocks.latestOnStateChange?.('error', { error: 'Gateway unavailable' });
+    });
+    expect(mocks.retryFn).toHaveBeenCalledTimes(1);
+    expect(container.querySelector('[role="alert"]')).not.toBeNull();
+  });
+
+  it('falls back to muted playback when queued play rejects with NotAllowedError after cold boot', async () => {
+    mocks.omitVideo = true;
+    mocks.playFn
+      .mockRejectedValueOnce(new DOMException('Autoplay blocked', 'NotAllowedError'))
+      .mockResolvedValueOnce(undefined);
+
+    await act(async () => {
+      root.render(
+        <CreativeFrameworksPlayer
+          contentId="soORC6JjEknpRMw1"
+          viewerJwt="es256.viewer.jwt"
+        />,
+      );
+    });
+
+    const playBtn = container.querySelector('button[aria-label="Play video"]') as HTMLButtonElement;
+    await act(async () => {
+      playBtn.click();
+    });
+    expect(mocks.playFn).not.toHaveBeenCalled();
+
+    // Now player reaches paused state and runs the queued play attempt asynchronously.
+    mocks.omitVideo = false;
+    await act(async () => {
+      mocks.latestOnStateChange?.('paused');
+    });
+    // Flush the NotAllowedError rejection and muted retry promise.
+    await act(async () => {});
+
+    expect(mocks.setMutedFn).toHaveBeenCalledWith(true);
+    expect(mocks.playFn).toHaveBeenCalledTimes(2);
   });
 });

@@ -223,3 +223,14 @@ export function isWeakSignalError(message: string | null | undefined): boolean {
   if (!message) return false;
   return WEAK_SIGNAL_PATTERNS.test(message);
 }
+
+const NON_RETRYABLE_ERROR_PATTERNS =
+  /isn['’]t public|not public|stream_not_public|tenant_unverified|not found|unauthorized|forbidden|access denied/i;
+
+/** True when the player/gateway error is deterministic and auto-retrying will not help. */
+export function isNonRetryableFrameworksError(
+  message: string | null | undefined,
+): boolean {
+  if (!message) return false;
+  return NON_RETRYABLE_ERROR_PATTERNS.test(message);
+}

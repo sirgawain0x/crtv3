@@ -8,6 +8,7 @@ import {
   buildWeakSignalHlsConfig,
   estimateInitialBandwidthBps,
   installFrameworksHlsConfig,
+  isNonRetryableFrameworksError,
   isWeakSignalError,
 } from "./hls-startup";
 
@@ -144,5 +145,27 @@ describe("weak-signal HLS startup", () => {
     class FakeManager {}
     (FakeManager.prototype as Record<string, unknown>).initializePlayer = vi.fn();
     expect(installFrameworksHlsConfig(FakeManager)).toBe(false);
+  });
+
+  it("identifies deterministic gateway/access errors as non-retryable", () => {
+    expect(isNonRetryableFrameworksError("This stream isn't public yet")).toBe(true);
+    expect(isNonRetryableFrameworksError("This stream isn’t public yet")).toBe(true);
+    expect(isNonRetryableFrameworksError("STREAM_NOT_PUBLIC")).toBe(true);
+    expect(isNonRetryableFrameworksError("tenant_unverified")).toBe(true);
+    expect(isNonRetryableFrameworksError("Stream not found")).toBe(true);
+    expect(isNonRetryableFrameworksError("Unauthorized")).toBe(true);
+    expect(isNonRetryableFrameworksError("Forbidden")).toBe(true);
+    expect(isNonRetryableFrameworksError("Access denied")).toBe(true);
+
+    expect(isNonRetryableFrameworksError(null)).toBe(false);
+    expect(isNonRetryableFrameworksError(undefined)).toBe(false);
+    expect(isNonRetryableFrameworksError("")).toBe(false);
+    expect(isNonRetryableFrameworksError("Gateway unavailable")).toBe(false);
+    expect(
+      isNonRetryableFrameworksError(
+        "HLS fatal startup timed out before media became playable",
+      ),
+    ).toBe(false);
+    expect(isNonRetryableFrameworksError("network error")).toBe(false);
   });
 });

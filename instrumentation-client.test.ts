@@ -58,3 +58,38 @@ it('registers autocomplete search routes once with BotID basic verification', as
     ).toEqual([{ path, method: 'GET', advancedOptions: { checkLevel: 'basic' } }]);
   }
 });
+
+it('registers campaign, story mint-license, and livepeer token-gate routes with BotID deep analysis', async () => {
+  await import('./instrumentation-client');
+  const routes = initBotId.mock.calls[0][0].protect as Array<{
+    path: string;
+    method: string;
+    advancedOptions?: { checkLevel?: string };
+  }>;
+
+  const expectedRoutes = [
+    { path: '/api/campaigns/by-playback/*', method: 'GET' },
+    { path: '/api/campaigns/*', method: 'PATCH' },
+    { path: '/api/campaigns/*/results', method: 'GET' },
+    { path: '/api/campaigns/*/attach-video', method: 'POST' },
+    { path: '/api/story/mint-license', method: 'POST' },
+    { path: '/api/livepeer/token-gate', method: 'POST' },
+  ];
+
+  for (const expected of expectedRoutes) {
+    expect(
+      routes.filter(
+        (route) => route.path === expected.path && route.method === expected.method,
+      ),
+    ).toEqual([{ ...expected, ...BOTID_DEEP_ANALYSIS_OPTIONS }]);
+    // Ensure no Basic-level entry shadows the same path/method.
+    expect(
+      routes.some(
+        (route) =>
+          route.path === expected.path &&
+          route.method === expected.method &&
+          route.advancedOptions?.checkLevel !== 'deepAnalysis',
+      ),
+    ).toBe(false);
+  }
+});
