@@ -487,7 +487,7 @@ export default function VideoDetails({
     };
   }, [useFrameworksPlayer, asset?.playbackId, playbackSources, incrementViewCount]);
 
-  const loadPlaybackSources = useCallback(async (verifyWallet = false) => {
+  const loadPlaybackSources = useCallback(async (verifyWallet = false, bypassCache = false) => {
     playbackRequestRef.current?.abort();
     const controller = new AbortController();
     playbackRequestRef.current = controller;
@@ -520,6 +520,7 @@ export default function VideoDetails({
           signal: controller.signal,
           authHeaders: authHeaders ?? undefined,
           companionAddress: userAddressRef.current,
+          ...(bypassCache ? { bypassCache: true } : {}),
         });
         if (!controller.signal.aborted) {
           setFrameworksSession(session);
@@ -1001,7 +1002,7 @@ export default function VideoDetails({
               </p>
               <p className="text-sm text-gray-300">{sourcesError}</p>
               <div className="flex flex-wrap items-center justify-center gap-2">
-                <Button type="button" variant="outline" onClick={() => void loadPlaybackSources()}>
+                <Button type="button" variant="outline" onClick={() => void loadPlaybackSources(false, true)}>
                   Retry
                 </Button>
                 {authRequired && walletAuthReady ? (
@@ -1024,7 +1025,7 @@ export default function VideoDetails({
                 )
               }
               onTimeUpdate={handleFrameworksTimeUpdate}
-              onRetry={() => void loadPlaybackSources()}
+              onRetry={() => void loadPlaybackSources(false, true)}
               overlayChildren={
                 <>
                   <CreativeBrandOverlay />

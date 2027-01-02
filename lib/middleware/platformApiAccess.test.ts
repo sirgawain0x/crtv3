@@ -34,6 +34,7 @@ vi.mock("@/lib/utils/logger", () => ({
 }));
 
 import { requirePlatformApiAccess } from "@/lib/middleware/platformApiAccess";
+import { rateLimiters } from "@/lib/middleware/rateLimit";
 
 describe("requirePlatformApiAccess", () => {
   const originalEnv = { ...process.env };
@@ -138,6 +139,18 @@ describe("requirePlatformApiAccess", () => {
     if (result.allowed) {
       expect(result.tier).toBe("public");
     }
+  });
+
+  it("uses playbackInfo rate limiter (not generous) for same-origin playback.sign", async () => {
+    const request = new NextRequest("http://localhost/api/internal/sign-jwt", {
+      method: "POST",
+      headers: { "Sec-Fetch-Site": "same-origin" },
+    });
+
+    const result = await requirePlatformApiAccess(request, { resource: "playback.sign" });
+    expect(result.allowed).toBe(true);
+    expect(rateLimiters.playbackInfo).toHaveBeenCalledTimes(1);
+    expect(rateLimiters.generous).not.toHaveBeenCalled();
   });
 
   it("does not grant free browser access for malformed SDK error verdicts", async () => {

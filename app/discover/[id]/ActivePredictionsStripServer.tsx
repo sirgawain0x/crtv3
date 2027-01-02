@@ -4,6 +4,7 @@ import type { PredictionStripItem } from "@/components/Videos/ActivePredictionsS
 
 interface ActivePredictionsStripServerProps {
   videoAssetId: string;
+  videoRowId?: number;
 }
 
 /**
@@ -16,8 +17,9 @@ interface ActivePredictionsStripServerProps {
  */
 export async function ActivePredictionsStripServer({
   videoAssetId,
+  videoRowId,
 }: ActivePredictionsStripServerProps) {
-  const result = await getVideoPredictionLinks(videoAssetId);
+  const result = await getVideoPredictionLinks(videoAssetId, { videoRowId });
 
   const linkedPredictions: PredictionStripItem[] =
     result.ok ? result.predictions : [];

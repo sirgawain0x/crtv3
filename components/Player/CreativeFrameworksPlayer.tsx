@@ -3,7 +3,26 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Player, PlayerManager } from "@livepeer-frameworks/player-react";
 import "@livepeer-frameworks/player-react/player.css";
+import type {
+  ContentEndpoints,
+  PlaybackMode,
+  PlayerController,
+  PlayerOptions,
+  PlayerProps,
+  PlayerState,
+  PlayerStateContext,
+} from "@livepeer-frameworks/player-react";
+import { Loader2, Play, VolumeX } from "lucide-react";
+import { Button } from "@/components/ui/button";
+import { Skeleton } from "@/components/ui/skeleton";
+import { cn } from "@/lib/utils";
 import { installAndroidHlsJsCompat } from "@/lib/video-provider/frameworks/android-player-compat";
+import {
+  installFrameworksHlsConfig,
+  isNonRetryableFrameworksError,
+  isWeakSignalError,
+  WEAK_SIGNAL_MESSAGE,
+} from "@/lib/video-provider/frameworks/hls-startup";
 
 // Runtime fixes for the SDK's blanket Android hls.js rejection and
 // stripped hlsConfig option (see module docs). Installed at module load so they
@@ -18,24 +37,6 @@ try {
 } catch {
   /* never break module load for hls config install */
 }
-import type {
-  ContentEndpoints,
-  PlaybackMode,
-  PlayerController,
-  PlayerOptions,
-  PlayerProps,
-  PlayerState,
-  PlayerStateContext,
-} from "@livepeer-frameworks/player-react";
-import { Loader2, Play, VolumeX } from "lucide-react";
-import { Button } from "@/components/ui/button";
-import { Skeleton } from "@/components/ui/skeleton";
-import { cn } from "@/lib/utils";
-import {
-  installFrameworksHlsConfig,
-  isWeakSignalError,
-  WEAK_SIGNAL_MESSAGE,
-} from "@/lib/video-provider/frameworks/hls-startup";
 
 export { shouldRetryFrameworksHls } from "@/lib/video-provider/frameworks/hls-startup";
 
@@ -155,37 +156,45 @@ export function CreativeFrameworksPlayer({
     [autoplay, muted, playOnMount, controls, resolvedMode, resolvedForcePlayer, gatewayUrl, viewerJwt, authTransport],
   );
 
-  const invokeRetry = useCallback(() => {
-    if (onRetry) {
-      onRetry();
-      return;
-    }
-    void controllerRef.current?.retry?.();
-  }, [onRetry]);
-
   const handleStateChange = useCallback(
     (nextState: PlayerState, context?: PlayerStateContext) => {
       setPlayerState(nextState);
       if (nextState === "playing") {
+        autoRetriedRef.current = false;
         setHasStarted(true);
         setHasEnded(false);
         setPlayRequested(false);
       }
       if (ERROR_STATES.has(nextState)) {
         setPlayRequested(false);
+        const detail =
+          context?.error ??
+          context?.reason ??
+          controllerRef.current?.getError?.() ??
+          null;
+        const isGatewayFailure =
+          nextState === "gateway_error" || nextState === "no_endpoint";
+        const inPlaceRetry =
+          isGatewayFailure && typeof controllerRef.current?.reload === "function"
+            ? () => controllerRef.current?.reload?.()
+            : typeof controllerRef.current?.retry === "function"
+              ? () => controllerRef.current?.retry?.()
+              : null;
         // Slow links often fail once while the session warms up: retry a
-        // single time behind a "retrying" notice before showing the fatal UI.
-        if (autoRetry && !autoRetriedRef.current) {
+        // single time in-place behind a "retrying" notice before showing the fatal UI.
+        // Never invoke parent onRetry() here (parents unmount/re-fetch JWT and would loop).
+        if (
+          autoRetry &&
+          !autoRetriedRef.current &&
+          !isNonRetryableFrameworksError(detail) &&
+          inPlaceRetry
+        ) {
           autoRetriedRef.current = true;
           setAutoRetrying(true);
-          invokeRetry();
+          void inPlaceRetry();
         } else {
+          autoRetriedRef.current = true;
           setAutoRetrying(false);
-          const detail =
-            context?.error ??
-            context?.reason ??
-            controllerRef.current?.getError?.() ??
-            null;
           setErrorDetail(detail);
         }
       } else {
@@ -194,35 +203,67 @@ export function CreativeFrameworksPlayer({
       }
       onStateChange?.(nextState, context);
     },
-    [onStateChange, invokeRetry, autoRetry],
+    [onStateChange, autoRetry],
   );
 
-  const attemptPlay = useCallback(() => {
-    let playPromise: unknown;
-    try {
-      const controller = controllerRef.current;
-      if (controller?.play) {
-        playPromise = controller.play();
-      } else {
-        const video = videoElementRef.current;
-        if (!video?.play) return false;
-        playPromise = video.play();
+  const attemptPlay = useCallback(
+    (allowMutedFallback = false) => {
+      let playPromise: unknown;
+      try {
+        const controller = controllerRef.current;
+        if (controller?.play) {
+          playPromise = controller.play();
+        } else {
+          const video = videoElementRef.current;
+          if (!video?.play) return false;
+          playPromise = video.play();
+        }
+      } catch {
+        return false;
       }
-    } catch {
-      return false;
-    }
-    // A rejected play() (autoplay policy, player not ready yet) must not latch
-    // the dispatched flag or leave the spinner on: release both so the queued
-    // effect can retry on the next state change and the user can click again.
-    void Promise.resolve(playPromise).then(
-      () => {},
-      () => {
-        playDispatchedForAttemptRef.current = false;
-        setPlayRequested(false);
-      },
-    );
-    return true;
-  }, []);
+      // A rejected play() (autoplay policy, player not ready yet) must not latch
+      // the dispatched flag or leave the spinner on: release both so the queued
+      // effect can retry on the next state change and the user can click again.
+      void Promise.resolve(playPromise).then(
+        () => {},
+        (err: unknown) => {
+          const isAutoplayBlocked =
+            typeof DOMException !== "undefined" &&
+            err instanceof DOMException &&
+            err.name === "NotAllowedError";
+          if (allowMutedFallback && !muted && isAutoplayBlocked) {
+            const video = videoElementRef.current;
+            if (video) {
+              video.muted = true;
+            }
+            controllerRef.current?.setMuted?.(true);
+            setIsMuted(true);
+            try {
+              const fallbackPromise = controllerRef.current?.play
+                ? controllerRef.current.play()
+                : videoElementRef.current?.play?.();
+              if (fallbackPromise !== undefined) {
+                void Promise.resolve(fallbackPromise).then(
+                  () => {},
+                  () => {
+                    playDispatchedForAttemptRef.current = false;
+                    setPlayRequested(false);
+                  },
+                );
+                return;
+              }
+            } catch {
+              // Fall through to clear state below.
+            }
+          }
+          playDispatchedForAttemptRef.current = false;
+          setPlayRequested(false);
+        },
+      );
+      return true;
+    },
+    [muted],
+  );
 
   const handleCenterPlayClick = useCallback(() => {
     if (!muted && !playOnMount) {
@@ -241,15 +282,18 @@ export function CreativeFrameworksPlayer({
     // play event clears it). Clearing it here would unmount the Replay button
     // and make the queued-play effect exit early before playback resumes.
     if (videoReady || playerState === "paused" || playerState === "ended") {
-      playDispatchedForAttemptRef.current = attemptPlay();
+      playDispatchedForAttemptRef.current = attemptPlay(false);
     } else {
       playDispatchedForAttemptRef.current = false;
     }
   }, [attemptPlay, muted, playOnMount, playerState, videoReady]);
 
   useEffect(() => {
-    playDispatchedForAttemptRef.current = false;
     autoRetriedRef.current = false;
+  }, [contentId]);
+
+  useEffect(() => {
+    playDispatchedForAttemptRef.current = false;
     if (bufferingTimerRef.current) {
       clearTimeout(bufferingTimerRef.current);
       bufferingTimerRef.current = null;
@@ -271,7 +315,7 @@ export function CreativeFrameworksPlayer({
       !playDispatchedForAttemptRef.current &&
       (videoReady || playerState === "paused" || playerState === "ended")
     ) {
-      playDispatchedForAttemptRef.current = attemptPlay();
+      playDispatchedForAttemptRef.current = attemptPlay(true);
     }
   }, [playRequested, hasStarted, hasEnded, playerState, videoReady, attemptPlay]);
 
@@ -281,8 +325,19 @@ export function CreativeFrameworksPlayer({
     setHasStarted(false);
     setHasEnded(false);
     setAutoRetrying(false);
-    invokeRetry();
-  }, [invokeRetry]);
+    if (onRetry) {
+      onRetry();
+      return;
+    }
+    if (
+      (playerState === "gateway_error" || playerState === "no_endpoint") &&
+      typeof controllerRef.current?.reload === "function"
+    ) {
+      void controllerRef.current.reload();
+      return;
+    }
+    void controllerRef.current?.retry?.();
+  }, [onRetry, playerState]);
 
   const handleUnmuteClick = useCallback((e: React.MouseEvent<HTMLButtonElement>) => {
     e.preventDefault();

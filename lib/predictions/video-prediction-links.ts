@@ -37,6 +37,7 @@ const LINKS_LIMIT = 50;
  */
 export async function getVideoPredictionLinks(
   rawVideoAssetId: string,
+  options?: { videoRowId?: number },
 ): Promise<VideoPredictionLinksResult> {
   const raw = rawVideoAssetId.trim();
   // Accept canonical provider IDs and old discover links.
@@ -54,24 +55,35 @@ export async function getVideoPredictionLinks(
     return { ok: true, predictions: [] };
   }
 
-  // Resolve the active or legacy provider identity to the stable video row.
-  const { data: videoRow, error: videoLookupError } = await filterVideoIdentity(supabaseService
-    .from("video_assets")
-    .select("id"), "asset_id", videoAssetId)
-    .maybeSingle();
+  let resolvedVideoRowId: number;
+  if (
+    typeof options?.videoRowId === "number" &&
+    Number.isInteger(options.videoRowId) &&
+    options.videoRowId > 0
+  ) {
+    resolvedVideoRowId = options.videoRowId;
+  } else {
+    // Resolve the active or legacy provider identity to the stable video row.
+    const { data: videoRow, error: videoLookupError } = await filterVideoIdentity(supabaseService
+      .from("video_assets")
+      .select("id"), "asset_id", videoAssetId)
+      .maybeSingle();
 
-  if (videoLookupError) {
-    return { ok: false, status: 500, error: videoLookupError.message };
-  }
+    if (videoLookupError) {
+      return { ok: false, status: 500, error: videoLookupError.message };
+    }
 
-  if (!videoRow) {
-    return { ok: true, predictions: [] };
+    if (!videoRow) {
+      return { ok: true, predictions: [] };
+    }
+
+    resolvedVideoRowId = videoRow.id;
   }
 
   const { data: links, error: linksError } = await supabaseService
     .from("prediction_video_links")
     .select("question_id, created_at")
-    .eq("video_asset_id", videoRow.id)
+    .eq("video_asset_id", resolvedVideoRowId)
     .order("created_at", { ascending: false })
     .limit(LINKS_LIMIT);
 

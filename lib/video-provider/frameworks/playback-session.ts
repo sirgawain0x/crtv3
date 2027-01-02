@@ -1,4 +1,5 @@
 import { PlaybackAuthorizationError } from '@/lib/hooks/livepeer/useDetailPlaybackSources';
+import { PLAYBACK_SOURCE_FRESH_MS } from '@/lib/utils/playback-prefetch';
 
 export type FrameworksPlaybackSession = {
   contentId: string;
@@ -9,7 +10,24 @@ export type FetchFrameworksPlaybackSessionOptions = {
   signal?: AbortSignal;
   authHeaders?: Record<string, string>;
   companionAddress?: string;
+  bypassCache?: boolean;
 };
+
+type CachedSessionEntry = {
+  session: FrameworksPlaybackSession;
+  expiresAtMs: number;
+};
+
+const MAX_CACHED_SESSIONS = 50;
+const publicSessionCache = new Map<string, CachedSessionEntry>();
+
+export function evictFrameworksPlaybackSession(playbackId?: string): void {
+  if (playbackId === undefined) {
+    publicSessionCache.clear();
+    return;
+  }
+  publicSessionCache.delete(playbackId);
+}
 
 export function isFrameworksPlaybackUrl(url?: string | null): boolean {
   if (!url || !url.trim()) return false;
@@ -40,11 +58,7 @@ function decodeBase64UrlSegment(segment: string): string | null {
   }
 }
 
-/**
- * Extract the canonical FrameWorks playback ID (`aud` claim) from a signed viewer JWT without
- * verifying its signature in the browser (the Gateway/Edge validates the ES256 signature).
- */
-export function decodeFrameworksJwtAudience(token: string): string | null {
+function decodeJwtPayload(token: string): Record<string, unknown> | null {
   const parts = token.split('.');
   if (parts.length !== 3 || !parts[1]) {
     return null;
@@ -56,14 +70,55 @@ export function decodeFrameworksJwtAudience(token: string): string | null {
   }
 
   try {
-    const payload = JSON.parse(json) as { aud?: unknown };
-    if (typeof payload.aud === 'string' && payload.aud.trim()) {
-      return payload.aud.trim();
-    }
-    return null;
+    const parsed = JSON.parse(json) as unknown;
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed)
+      ? (parsed as Record<string, unknown>)
+      : null;
   } catch {
     return null;
   }
+}
+
+/**
+ * Extract the canonical FrameWorks playback ID (`aud` claim) from a signed viewer JWT without
+ * verifying its signature in the browser (the Gateway/Edge validates the ES256 signature).
+ */
+export function decodeFrameworksJwtAudience(token: string): string | null {
+  const payload = decodeJwtPayload(token);
+  if (typeof payload?.aud === 'string' && payload.aud.trim()) {
+    return payload.aud.trim();
+  }
+  return null;
+}
+
+function decodeFrameworksJwtExpiryMs(token: string): number | null {
+  const payload = decodeJwtPayload(token);
+  if (typeof payload?.exp === 'number' && Number.isFinite(payload.exp)) {
+    return payload.exp * 1000;
+  }
+  return null;
+}
+
+function setCachedPublicSession(
+  playbackId: string,
+  session: FrameworksPlaybackSession,
+  nowMs: number,
+): void {
+  const jwtExpMs = decodeFrameworksJwtExpiryMs(session.viewerJwt);
+  const freshUntil = nowMs + PLAYBACK_SOURCE_FRESH_MS;
+  const expiresAtMs =
+    jwtExpMs != null ? Math.min(freshUntil, jwtExpMs - 60_000) : freshUntil;
+  if (expiresAtMs <= nowMs) return;
+
+  if (publicSessionCache.has(playbackId)) {
+    publicSessionCache.delete(playbackId);
+  } else if (publicSessionCache.size >= MAX_CACHED_SESSIONS) {
+    const oldestKey = publicSessionCache.keys().next().value;
+    if (oldestKey !== undefined) {
+      publicSessionCache.delete(oldestKey);
+    }
+  }
+  publicSessionCache.set(playbackId, { session, expiresAtMs });
 }
 
 async function requestSignJwtEndpoint(
@@ -93,6 +148,20 @@ export async function fetchFrameworksPlaybackSession(
   playbackId: string,
   opts?: FetchFrameworksPlaybackSessionOptions,
 ): Promise<FrameworksPlaybackSession> {
+  const canUsePublicCache = typeof window !== 'undefined' && !opts?.authHeaders;
+
+  if (opts?.bypassCache) {
+    evictFrameworksPlaybackSession(playbackId);
+  } else if (canUsePublicCache) {
+    const cached = publicSessionCache.get(playbackId);
+    if (cached && Date.now() < cached.expiresAtMs) {
+      return cached.session;
+    }
+    if (cached) {
+      publicSessionCache.delete(playbackId);
+    }
+  }
+
   let response = await requestSignJwtEndpoint('/api/internal/sign-jwt', playbackId, opts);
 
   if (response.status === 404) {
@@ -113,8 +182,14 @@ export async function fetchFrameworksPlaybackSession(
   }
 
   const viewerJwt = data.token;
-  return {
+  const session: FrameworksPlaybackSession = {
     contentId: decodeFrameworksJwtAudience(viewerJwt) ?? playbackId,
     viewerJwt,
   };
+
+  if (canUsePublicCache) {
+    setCachedPublicSession(playbackId, session, Date.now());
+  }
+
+  return session;
 }

@@ -14,7 +14,7 @@ export async function POST(req: NextRequest) {
   const access = await requirePlatformApiAccess(req, { resource: "playback.sign" });
   if (!access.allowed) return access.response;
 
-  const rl = await rateLimiters.standard(req);
+  const rl = await rateLimiters.playbackSign(req);
   if (rl) return withPlatformApiPaymentHeaders(rl, access);
 
   return withPlatformApiPaymentHeaders(handleSignJwt(req), access);

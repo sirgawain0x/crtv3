@@ -343,13 +343,11 @@ const VideoThumbnail: React.FC<VideoThumbnailProps> = ({
   );
 
   const handleThumbnailClick = (e: React.MouseEvent) => {
-    onRequestPlayback?.();
     if (enablePreview) {
-      // If preview is enabled, we don't want to expand the player inline.
-      // The parent Link component will handle navigation.
-      // We might want to stop propagation if there was logic here, but for now we just let it bubble.
+      // Clicking navigates via the parent Link; never expands an inline player.
       return;
     }
+    onRequestPlayback?.();
     setShowPlayer(true);
     onPlay?.();
   };
@@ -367,8 +365,9 @@ const VideoThumbnail: React.FC<VideoThumbnailProps> = ({
   };
 
   const handleTouchStart = () => {
-    // Finger down lands before the tap: give the stream-link fetch a head start.
-    if (!showPlayer) {
+    // Warm inline click-to-play cards on finger-down, but skip link-navigating
+    // preview cards where scrolling over thumbnails would burn sign-jwt quota.
+    if (!showPlayer && !enablePreview) {
       onRequestPlayback?.();
     }
   };

@@ -116,7 +116,7 @@ async function tryAllowSameOriginAppRequest(
   }
 
   const rl =
-    resource === 'playback.info'
+    resource === 'playback.info' || resource === 'playback.sign'
       ? await rateLimiters.playbackInfo(request)
       : await rateLimiters.generous(request);
   if (rl) {
