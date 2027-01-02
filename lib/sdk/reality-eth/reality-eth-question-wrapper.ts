@@ -239,6 +239,12 @@ export async function getQuestion(
   }
 }
 
+export function canQuestionBeFinalized(
+  question: Pick<RealityEthQuestion, "finalize_ts" | "is_pending_arbitration">
+): boolean {
+  return !question.is_pending_arbitration && Number(question.finalize_ts ?? 0) > 0;
+}
+
 /**
  * Get the final answer for a question
  * 
@@ -254,7 +260,12 @@ export async function getFinalAnswer(
   const contract = getRealityEthContract(publicClient, marketAddress(token));
 
   try {
-    const answer = await contract.read.getFinalAnswer([questionId as `0x${string}`]);
+    const finalized = await isQuestionFinalized(publicClient, questionId, token);
+    if (!finalized) {
+      return null;
+    }
+
+    const answer = await contract.read.resultFor([questionId as `0x${string}`]);
     return answer as unknown as string;
   } catch (error: any) {
     // Check if the error is due to the question not being finalized

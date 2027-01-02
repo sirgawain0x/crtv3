@@ -12,6 +12,7 @@ import { formatMarketAmount, type MarketToken } from "@/lib/sdk/reality-eth/mark
 import { createPublicClient, http, fallback } from "viem";
 import { request } from "graphql-request";
 import {
+  canQuestionBeFinalized,
   getQuestion,
   getFinalAnswer,
   type RealityEthQuestion,
@@ -232,14 +233,17 @@ export function PredictionDetails({ questionId }: PredictionDetailsProps) {
         setAnswerTimeline(timeline);
         setStakeStats(computedStake);
 
-        try {
-          const answer = await getFinalAnswer(publicClient, questionId, questionDataRaw.token);
-          // Zero is the valid finalized boolean answer "No".
-          if (answer !== null) {
+        if (canQuestionBeFinalized(questionDataRaw)) {
+          try {
+            const answer = await getFinalAnswer(publicClient, questionId, questionDataRaw.token);
+            // Zero is the valid finalized boolean answer "No".
             setFinalAnswer(answer);
+          } catch {
+            setFinalAnswer(null);
+            logger.debug("Question not yet resolved or error fetching answer");
           }
-        } catch {
-          logger.debug("Question not yet resolved or error fetching answer");
+        } else {
+          setFinalAnswer(null);
         }
       } catch (err: unknown) {
         logger.error("Error fetching question:", err);

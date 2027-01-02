@@ -6,6 +6,7 @@ import { isAddress, createPublicClient, http, fallback } from "viem";
 import { base } from "@account-kit/infra";
 import { rateLimiters } from "@/lib/middleware/rateLimit";
 import {
+  canQuestionBeFinalized,
   getFinalAnswer,
   getQuestion,
 } from "@/lib/sdk/reality-eth/reality-eth-question-wrapper";
@@ -54,7 +55,9 @@ export async function GET(request: NextRequest) {
 
   try {
     const questionData = await getQuestion(publicClient, questionId);
-    const finalAnswer = await getFinalAnswer(publicClient, questionId, questionData.token).catch(() => null);
+    const finalAnswer = canQuestionBeFinalized(questionData)
+      ? await getFinalAnswer(publicClient, questionId, questionData.token).catch(() => null)
+      : null;
 
     const { parsed } = enrichPredictionDisplaySync(
       questionData.question ?? "",
