@@ -1,15 +1,21 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { encodePacked, keccak256, type Address, type Hex, type PublicClient } from 'viem';
-const mocks = vi.hoisted(() => ({ question: vi.fn(), indexed: vi.fn() }));
+const mocks = vi.hoisted(() => ({ question: vi.fn(), indexed: vi.fn(), isFinalized: vi.fn(), resultFor: vi.fn() }));
 vi.mock('./reality-eth-client', () => ({
-  getRealityEthContract: () => ({ read: { questions: mocks.question } }),
+  getRealityEthContract: () => ({
+    read: {
+      questions: mocks.question,
+      isFinalized: mocks.isFinalized,
+      resultFor: mocks.resultFor,
+    },
+  }),
   getRealityEthContractAddress: () => '0x0000000000000000000000000000000000000001',
   getRealityEthABI: () => [],
 }));
 vi.mock('./reality-eth-utils', () => { throw new Error('Write-only DOM formatter must not load during question reads'); });
 vi.mock('@/lib/subgraph/query-reality-eth-subgraph', () => ({ queryRealityEthSubgraph: mocks.indexed }));
 vi.mock('@/lib/utils/logger', () => ({ serverLogger: { warn: vi.fn(), error: vi.fn(), info: vi.fn() } }));
-import { getAnswerHistory, getQuestion, type AnswerHistoryEntry } from './reality-eth-question-wrapper';
+import { canQuestionBeFinalized, getAnswerHistory, getFinalAnswer, getQuestion, type AnswerHistoryEntry } from './reality-eth-question-wrapper';
 const id = '0x' + 'a'.repeat(64);
 const zero = '0x' + '0'.repeat(64);
 const text = 'Will it ship?\u241fgeneral\u241fen_US';
@@ -157,5 +163,30 @@ describe('answer history recovery without unbounded scans', () => {
     expect(await getAnswerHistory(client, id)).toEqual([]);
     expect(mocks.indexed).not.toHaveBeenCalled();
     expect(getLogs).not.toHaveBeenCalled();
+  });
+});
+
+describe('final answer guards', () => {
+  it('checks whether question state allows finalization', () => {
+    expect(canQuestionBeFinalized({ finalize_ts: 0n, is_pending_arbitration: false })).toBe(false);
+    expect(canQuestionBeFinalized({ finalize_ts: 0 as unknown as bigint, is_pending_arbitration: false })).toBe(false);
+    expect(canQuestionBeFinalized({ finalize_ts: 123n, is_pending_arbitration: true })).toBe(false);
+    expect(canQuestionBeFinalized({ finalize_ts: 123n, is_pending_arbitration: false })).toBe(true);
+    expect(canQuestionBeFinalized({ finalize_ts: 123 as unknown as bigint, is_pending_arbitration: false })).toBe(true);
+  });
+
+  it('returns null without calling resultFor when isFinalized is false', async () => {
+    mocks.isFinalized.mockResolvedValue(false);
+    expect(await getFinalAnswer(client, id, 'USDC')).toBeNull();
+    expect(mocks.isFinalized).toHaveBeenCalledWith([id]);
+    expect(mocks.resultFor).not.toHaveBeenCalled();
+  });
+
+  it('calls resultFor and returns the bytes32 answer including zero hash when finalized', async () => {
+    mocks.isFinalized.mockResolvedValue(true);
+    mocks.resultFor.mockResolvedValue(zero);
+    expect(await getFinalAnswer(client, id, 'USDC')).toBe(zero);
+    expect(mocks.isFinalized).toHaveBeenCalledWith([id]);
+    expect(mocks.resultFor).toHaveBeenCalledWith([id]);
   });
 });

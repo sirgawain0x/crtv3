@@ -13,7 +13,10 @@ const state = vi.hoisted(() => ({
   bond: 0n,
   answer: ('0x' + '0'.repeat(64)) as string | null,
 }));
+const mockGetFinalAnswer = vi.hoisted(() => vi.fn(async () => state.answer));
 vi.mock('@/lib/sdk/reality-eth/reality-eth-question-wrapper', () => ({
+  canQuestionBeFinalized: (q: { finalize_ts?: bigint | number; is_pending_arbitration?: boolean }) =>
+    !q.is_pending_arbitration && Number(q.finalize_ts ?? 0) > 0,
   getQuestion: async () => ({
     question: state.text,
     token: state.token,
@@ -28,7 +31,7 @@ vi.mock('@/lib/sdk/reality-eth/reality-eth-question-wrapper', () => ({
     best_answer: '0x' + '0'.repeat(64),
     history_hash: '0x' + '0'.repeat(64),
   }),
-  getFinalAnswer: async () => state.answer,
+  getFinalAnswer: mockGetFinalAnswer,
 }));
 vi.mock('graphql-request', () => ({ gql: (parts: TemplateStringsArray) => parts.join(''), request: async () => ({ question: { answers: [] } }) }));
 vi.mock('./BetForm', () => ({ BetForm: () => <div>MOCK_BET_FORM</div> }));
@@ -45,6 +48,7 @@ beforeEach(() => {
   state.arbitrating = false;
   state.bond = 0n;
   state.answer = zero;
+  mockGetFinalAnswer.mockClear();
 });
 afterEach(() => vi.unstubAllGlobals());
 async function withDetails(assertions: (container: HTMLDivElement) => void) {
@@ -62,6 +66,7 @@ async function withDetails(assertions: (container: HTMLDivElement) => void) {
 }
 it('renders a finalized zero-valued boolean answer as resolved No', async () => {
   await withDetails(container => {
+    expect(mockGetFinalAnswer).toHaveBeenCalledOnce();
     expect(container.textContent).toContain('Will it ship?');
     expect(container.textContent).toContain('Resolved');
     expect(container.textContent).toContain('Final Answer');
@@ -72,6 +77,7 @@ it('renders a finalized zero-valued boolean answer as resolved No', async () => 
 it('does not present the unanswered zero default as a submitted leading answer', async () => {
   state.finalized = 0n; state.answer = null;
   await withDetails(container => {
+    expect(mockGetFinalAnswer).not.toHaveBeenCalled();
     expect(container.textContent).not.toContain('· leading');
     expect(container.textContent).not.toContain('Final Answer');
   });
