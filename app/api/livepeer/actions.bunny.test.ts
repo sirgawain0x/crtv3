@@ -9,6 +9,10 @@ const mocks = vi.hoisted(() => ({
   bunnyGetById: vi.fn(),
   bunnyCreate: vi.fn(),
   bunnyDelete: vi.fn(),
+  fwGetById: vi.fn(),
+  fwDelete: vi.fn(),
+  livepeerGetById: vi.fn(),
+  livepeerDelete: vi.fn(),
   providerGetById: vi.fn(),
   providerDelete: vi.fn(),
 }));
@@ -47,6 +51,12 @@ vi.mock("@/lib/video-provider", async () => {
   );
   return {
     ...actual,
+    requireProviderAssetsForId: (id: string) => ({
+      getById: (...args: unknown[]) =>
+        id === "frameworks" ? mocks.fwGetById(...args) : mocks.livepeerGetById(...args),
+      delete: (...args: unknown[]) =>
+        id === "frameworks" ? mocks.fwDelete(...args) : mocks.livepeerDelete(...args),
+    }),
     requireVideoProviderForUploadsAndAssets: () => ({
       assets: {
         getById: (...args: unknown[]) => mocks.providerGetById(...args),
@@ -110,8 +120,12 @@ describe("Bunny provider rollback & ownership in asset actions", () => {
     mocks.verifyWalletAuthArgs.mockResolvedValue({ address: CREATOR });
     mocks.bunnySessionInsert.mockResolvedValue({ error: null });
     mocks.bunnyGetById.mockResolvedValue({ asset: { id: "bunny-guid-1" } });
+    mocks.fwGetById.mockResolvedValue({ asset: { id: "fw-asset-1" } });
+    mocks.livepeerGetById.mockResolvedValue({ asset: { id: "lp-asset-1" } });
     mocks.providerGetById.mockResolvedValue({ asset: { id: "fw-asset-1" } });
     mocks.bunnyDelete.mockResolvedValue(undefined);
+    mocks.fwDelete.mockResolvedValue(undefined);
+    mocks.livepeerDelete.mockResolvedValue(undefined);
     mocks.providerDelete.mockResolvedValue(undefined);
   });
 
@@ -130,13 +144,52 @@ describe("Bunny provider rollback & ownership in asset actions", () => {
 
     const fetched = await fetchAssetId("fw-asset-1");
     expect(fetched).toEqual({ asset: { id: "fw-asset-1" } });
-    expect(mocks.providerGetById).toHaveBeenCalledWith("fw-asset-1");
+    expect(mocks.fwGetById).toHaveBeenCalledWith("fw-asset-1");
     expect(mocks.bunnyGetById).not.toHaveBeenCalled();
 
     const fetchedUpload = await getLivepeerAsset("fw-asset-1");
     expect(fetchedUpload).toEqual({ id: "fw-asset-1" });
-    expect(mocks.providerGetById).toHaveBeenCalledTimes(2);
+    expect(mocks.fwGetById).toHaveBeenCalledTimes(2);
     expect(mocks.bunnyGetById).not.toHaveBeenCalled();
+  });
+
+  it("routes legacy provider='livepeer' rows to actual Livepeer for fetchAssetId, getLivepeerAsset, and deleteAsset", async () => {
+    mocks.videoMaybeSingle.mockResolvedValue({
+      data: {
+        id: 180,
+        asset_id: "084004dd-e1dd-459a-a4a3-a72ad073f8cd",
+        creator_id: CREATOR,
+        provider: "livepeer",
+        bunny_video_id: "retained-bunny-guid",
+      },
+      error: null,
+    });
+
+    await expect(
+      fetchAssetId("084004dd-e1dd-459a-a4a3-a72ad073f8cd"),
+    ).resolves.toEqual({ asset: { id: "lp-asset-1" } });
+    expect(mocks.livepeerGetById).toHaveBeenCalledWith(
+      "084004dd-e1dd-459a-a4a3-a72ad073f8cd",
+    );
+    expect(mocks.fwGetById).not.toHaveBeenCalled();
+    expect(mocks.bunnyGetById).not.toHaveBeenCalled();
+
+    await expect(
+      getLivepeerAsset("084004dd-e1dd-459a-a4a3-a72ad073f8cd"),
+    ).resolves.toEqual({ id: "lp-asset-1" });
+    expect(mocks.livepeerGetById).toHaveBeenCalledTimes(2);
+
+    await expect(
+      deleteAsset("084004dd-e1dd-459a-a4a3-a72ad073f8cd", AUTH),
+    ).resolves.toEqual({
+      assetId: "084004dd-e1dd-459a-a4a3-a72ad073f8cd",
+      deleted: true,
+    });
+    expect(mocks.livepeerDelete).toHaveBeenCalledWith(
+      "084004dd-e1dd-459a-a4a3-a72ad073f8cd",
+    );
+    expect(mocks.fwDelete).not.toHaveBeenCalled();
+    expect(mocks.bunnyDelete).not.toHaveBeenCalled();
   });
 
   it("routes fetchAssetId and getLivepeerAsset to Bunny with bunny_video_id when provider='bunny'", async () => {
@@ -205,7 +258,8 @@ describe("Bunny provider rollback & ownership in asset actions", () => {
       assetId: "asset-10",
       deleted: true,
     });
-    expect(mocks.providerDelete).toHaveBeenCalledWith("asset-10");
+    expect(mocks.fwDelete).toHaveBeenCalledWith("asset-10");
+    expect(mocks.livepeerDelete).not.toHaveBeenCalled();
     expect(mocks.bunnyDelete).not.toHaveBeenCalled();
   });
 });

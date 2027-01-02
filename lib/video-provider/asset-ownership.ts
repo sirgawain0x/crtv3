@@ -4,6 +4,7 @@ import { isVideoAssetId } from "./asset-id";
 import { bunnyAssets } from "./bunny/assets";
 import {
   isBunnyStreamConfigured,
+  requireProviderAssetsForId,
   requireVideoProviderForUploadsAndAssets,
   requireVodAssetsAdapter,
   VideoProviderNotConfiguredError,
@@ -34,13 +35,24 @@ function resolveAdapterFromProvider(
       targetId: bunnyVideoId || assetId,
     };
   }
-  if (provider === "frameworks" || provider === "livepeer") {
+  if (provider === "frameworks") {
     return {
-      adapter: requireVideoProviderForUploadsAndAssets(operation).assets,
+      adapter: requireProviderAssetsForId("frameworks", operation),
       targetId: assetId,
     };
   }
-  return { adapter: requireVodAssetsAdapter(operation), targetId: assetId };
+  if (provider === "livepeer") {
+    return {
+      adapter: requireProviderAssetsForId("livepeer", operation),
+      targetId: assetId,
+    };
+  }
+  // Existing catalog rows with provider = NULL follow the active VIDEO_PROVIDER
+  // rather than VOD_PROVIDER so enabling Bunny does not misroute unmigrated rows.
+  return {
+    adapter: requireVideoProviderForUploadsAndAssets(operation).assets,
+    targetId: assetId,
+  };
 }
 
 /**

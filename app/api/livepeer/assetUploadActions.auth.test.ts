@@ -13,6 +13,12 @@ const mockCompleteUpload = vi.fn();
 const mockAbortUpload = vi.fn();
 
 vi.mock("@/lib/video-provider", () => ({
+  resolveVodProviderId: () => "frameworks",
+  requireVodAssetsAdapter: () => ({
+    create: mockCreate,
+    completeUpload: mockCompleteUpload,
+    abortUpload: mockAbortUpload,
+  }),
   requireVideoProviderForUploadsAndAssets: () => ({
     assets: {
       create: mockCreate,

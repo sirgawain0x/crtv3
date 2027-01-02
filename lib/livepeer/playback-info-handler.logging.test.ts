@@ -5,6 +5,7 @@ vi.mock('@/lib/utils/logger', () => ({ serverLogger: { error: errorLog, warn: vi
 
 const getPlayback = vi.fn();
 vi.mock('@/lib/video-provider', () => ({
+  isBunnyStreamConfigured: () => false,
   getVideoProvider: () => ({ id: 'frameworks', isConfigured: () => true, playback: { get: getPlayback } }),
 }));
 

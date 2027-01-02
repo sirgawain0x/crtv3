@@ -7,7 +7,7 @@ import { NextResponse } from 'next/server';
 vi.mock('./sign-jwt-handler', () => ({ handleSignJwt: vi.fn() }));
 vi.mock('@/lib/video-provider/frameworks/playback-alias', () => ({ resolveFrameworksPlaybackAlias: vi.fn(async id => id) }));
 import { resolveFrameworksPlaybackAlias } from '@/lib/video-provider/frameworks/playback-alias';
-vi.mock('@/lib/video-provider', () => ({ getVideoProvider: vi.fn() }));
+vi.mock('@/lib/video-provider', () => ({ getVideoProvider: vi.fn(), isBunnyStreamConfigured: () => false }));
 vi.mock('@/lib/video-provider/frameworks/resolve-playback',()=>({resolveAuthorizedFrameworksHlsUrl:vi.fn(async()=> 'https://edge.frameworks.network/hls/video/index.m3u8?fwjwt=viewer-token')}));
 import {resolveAuthorizedFrameworksHlsUrl} from '@/lib/video-provider/frameworks/resolve-playback';
 const playback = vi.fn();

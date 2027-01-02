@@ -5,6 +5,8 @@ const mocks = vi.hoisted(() => ({
   verifyWalletAuthArgs: vi.fn(),
   bunnyGet: vi.fn(),
   bunnyDelete: vi.fn(),
+  fwDelete: vi.fn(),
+  livepeerDelete: vi.fn(),
   providerDelete: vi.fn(),
   sessionMaybeSingle: vi.fn(),
   videoMaybeSingle: vi.fn(),
@@ -35,6 +37,10 @@ vi.mock("@/lib/video-provider", async () => {
   );
   return {
     ...actual,
+    requireProviderAssetsForId: (id: string) => ({
+      delete: (...args: unknown[]) =>
+        id === "frameworks" ? mocks.fwDelete(...args) : mocks.livepeerDelete(...args),
+    }),
     requireVideoProviderForUploadsAndAssets: () => ({
       assets: {
         delete: (...args: unknown[]) => mocks.providerDelete(...args),
@@ -155,6 +161,8 @@ describe("Bunny & video-assets ownership enforcement", () => {
     mocks.verifyWalletAuthArgs.mockResolvedValue({ address: CREATOR });
     mocks.bunnyGet.mockResolvedValue({ id: "bunny-guid-100" });
     mocks.bunnyDelete.mockResolvedValue(undefined);
+    mocks.fwDelete.mockResolvedValue(undefined);
+    mocks.livepeerDelete.mockResolvedValue(undefined);
     mocks.providerDelete.mockResolvedValue(undefined);
     mocks.deleteEq.mockResolvedValue({ error: null });
     mocks.videoMaybeSingle.mockResolvedValue({ data: null, error: null });
@@ -347,8 +355,80 @@ describe("Bunny & video-assets ownership enforcement", () => {
     await expect(deleteVideoAsset("fw-asset-1", AUTH)).resolves.toEqual({
       success: true,
     });
-    expect(mocks.providerDelete).toHaveBeenCalledWith("fw-asset-1");
+    expect(mocks.fwDelete).toHaveBeenCalledWith("fw-asset-1");
+    expect(mocks.livepeerDelete).not.toHaveBeenCalled();
     expect(mocks.bunnyDelete).not.toHaveBeenCalled();
     expect(mocks.deleteEq).toHaveBeenCalledWith("id", 88);
+  });
+
+  it("preserves the catalog record when Bunny delete fails with a temporary error", async () => {
+    mocks.videoMaybeSingle.mockResolvedValueOnce({
+      data: {
+        id: 79,
+        asset_id: "legacy-fw-asset",
+        creator_id: CREATOR,
+        provider: "bunny",
+        bunny_video_id: "bunny-guid-temp-fail",
+      },
+      error: null,
+    });
+    mocks.bunnyDelete.mockRejectedValueOnce(
+      new Error("Bunny Stream delete video failed (HTTP 503)"),
+    );
+
+    await expect(deleteVideoAsset("legacy-fw-asset", AUTH)).rejects.toThrow(
+      "Bunny Stream delete video failed (HTTP 503)",
+    );
+    expect(mocks.bunnyDelete).toHaveBeenCalledWith("bunny-guid-temp-fail");
+    expect(mocks.deleteEq).not.toHaveBeenCalled();
+  });
+
+  it("routes legacy provider='livepeer' rows to actual Livepeer even when global VIDEO_PROVIDER=frameworks and VOD_PROVIDER=bunny", async () => {
+    vi.stubEnv("VIDEO_PROVIDER", "frameworks");
+    vi.stubEnv("VOD_PROVIDER", "bunny");
+    mocks.videoMaybeSingle.mockResolvedValueOnce({
+      data: {
+        id: 180,
+        asset_id: "084004dd-e1dd-459a-a4a3-a72ad073f8cd",
+        creator_id: CREATOR,
+        provider: "livepeer",
+        bunny_video_id: "retained-bunny-guid",
+      },
+      error: null,
+    });
+
+    await expect(
+      deleteVideoAsset("084004dd-e1dd-459a-a4a3-a72ad073f8cd", AUTH),
+    ).resolves.toEqual({ success: true });
+    expect(mocks.livepeerDelete).toHaveBeenCalledWith(
+      "084004dd-e1dd-459a-a4a3-a72ad073f8cd",
+    );
+    expect(mocks.fwDelete).not.toHaveBeenCalled();
+    expect(mocks.bunnyDelete).not.toHaveBeenCalled();
+    expect(mocks.deleteEq).toHaveBeenCalledWith("id", 180);
+  });
+
+  it("routes existing provider=null catalog rows to active VIDEO_PROVIDER (not Bunny VOD_PROVIDER)", async () => {
+    vi.stubEnv("VIDEO_PROVIDER", "frameworks");
+    vi.stubEnv("VOD_PROVIDER", "bunny");
+    mocks.videoMaybeSingle.mockResolvedValueOnce({
+      data: {
+        id: 187,
+        asset_id: "2026121501132707749485b2316c1c",
+        creator_id: CREATOR,
+        provider: null,
+        bunny_video_id: null,
+      },
+      error: null,
+    });
+
+    await expect(
+      deleteVideoAsset("2026121501132707749485b2316c1c", AUTH),
+    ).resolves.toEqual({ success: true });
+    expect(mocks.providerDelete).toHaveBeenCalledWith(
+      "2026121501132707749485b2316c1c",
+    );
+    expect(mocks.bunnyDelete).not.toHaveBeenCalled();
+    expect(mocks.deleteEq).toHaveBeenCalledWith("id", 187);
   });
 });

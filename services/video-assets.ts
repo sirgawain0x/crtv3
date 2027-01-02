@@ -5,6 +5,7 @@ import { createClient } from "@/lib/sdk/supabase/server";
 import { createServiceClient } from "@/lib/sdk/supabase/service";
 import type { VideoAsset } from "@/lib/types/video-asset";
 import {
+  FrameworksGraphqlUnionError,
   FrameWorksUploadsAssetsUnavailableError,
   getVideoProvider,
   requireVideoProviderForUploadsAndAssets,
@@ -1006,9 +1007,23 @@ export async function deleteMultistreamTarget({
 }
 
 
+function isUpstreamAlreadyDeletedError(error: unknown): boolean {
+  if (error instanceof FrameworksGraphqlUnionError && error.graphqlTypename === "NotFoundError") {
+    return true;
+  }
+  if (typeof error === "object" && error !== null) {
+    const status = (error as { status?: unknown; statusCode?: unknown }).status;
+    const statusCode = (error as { status?: unknown; statusCode?: unknown }).statusCode;
+    return status === 404 || statusCode === 404;
+  }
+  return false;
+}
+
 /**
  * Delete a video asset from its active provider and the database after
  * verifying creator-wallet ownership via the shared deletion guard.
+ * Preserves the catalog record if the upstream delete fails for any reason
+ * other than an explicit "not found" (already deleted) response.
  */
 export async function deleteVideoAsset(assetId: string, auth: WalletAuthArgs) {
   const { videoRow, adapter, targetId } = await authorizeOwnedAssetDeletion(
@@ -1022,14 +1037,9 @@ export async function deleteVideoAsset(assetId: string, auth: WalletAuthArgs) {
   try {
     await adapter.delete(targetId);
   } catch (error: unknown) {
-    if (
-      error instanceof FrameWorksUploadsAssetsUnavailableError ||
-      error instanceof VideoProviderNotConfiguredError
-    ) {
+    if (!isUpstreamAlreadyDeletedError(error)) {
       throw error;
     }
-    console.error("Error deleting from video provider:", error);
-    // Proceed to delete from DB even if upstream fails (e.g. already deleted)
   }
 
   // 2. Delete the verified row from DB

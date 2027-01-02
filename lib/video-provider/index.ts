@@ -98,6 +98,26 @@ export function requireVideoProviderForStreamCreate(
   return getVideoProvider();
 }
 
+/** Returns the video provider implementation for an explicit provider ID. */
+export function getVideoProviderById(id: VideoProviderId): VideoProvider {
+  return id === "frameworks" ? frameworksVideoProvider : livepeerVideoProvider;
+}
+
+/**
+ * Resolve the assets adapter for a row's explicit provider ID without falling
+ * back to the globally configured VIDEO_PROVIDER.
+ */
+export function requireProviderAssetsForId(
+  id: VideoProviderId,
+  operation: string,
+): VideoProvider["assets"] {
+  if (id === "frameworks") {
+    assertUploadsAndAssetsAvailable(operation);
+    return frameworksVideoProvider.assets;
+  }
+  return livepeerVideoProvider.assets;
+}
+
 /** Returns the active server-side video provider (default Livepeer). */
 export function getVideoProvider(): VideoProvider {
   const id = resolveVideoProviderId();
