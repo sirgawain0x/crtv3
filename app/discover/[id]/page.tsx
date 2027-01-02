@@ -148,7 +148,10 @@ export default async function VideoDetailsPage({
     ? convertFailingGateway(videoAsset.thumbnail_url)
     : null;
   const initialThumbnailUrl = rawThumbnailUrl
-    ? signBunnyAssetThumbnailIfNeeded(rawThumbnailUrl) ?? rawThumbnailUrl
+    ? signBunnyAssetThumbnailIfNeeded(rawThumbnailUrl, {
+        expectedVideoId:
+          videoAsset.provider === "bunny" ? videoAsset.bunny_video_id : null,
+      })
     : null;
   const initialDbStatus = parseDbStatus(videoAsset.status);
 

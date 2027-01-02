@@ -4,6 +4,7 @@ import {
   buildBunnyPlaylistUrl,
   buildBunnyThumbnailUrl,
   isBunnyPlaybackUrl,
+  isSafeBunnyThumbnailUrlForVideo,
   signBunnyAssetThumbnailIfNeeded,
   signBunnyCdnUrl,
   signBunnyThumbnailUrl,
@@ -104,27 +105,58 @@ describe("Bunny Stream signing and URL helpers", () => {
     ).toThrow("BUNNY_TOKEN_KEY_MISSING");
   });
 
-  it("signs Bunny thumbnails with file-scoped tokens and leaves IPFS/Grove URLs untouched", () => {
+  it("signs verified Bunny thumbnails belonging to the expected video and rejects unsafe media paths", () => {
     vi.stubEnv("BUNNY_STREAM_CDN_HOSTNAME", "media.creativeplatform.xyz");
     vi.stubEnv("BUNNY_STREAM_TOKEN_KEY", "thumb-token-key");
 
-    const signedThumb = signBunnyThumbnailUrl(
-      "https://vz-demo.b-cdn.net/guid-1/thumbnail.jpg",
-      { expiresAt: 1800003600 },
+    const validThumb = "https://media.creativeplatform.xyz/guid-1/thumbnail.jpg";
+    expect(isSafeBunnyThumbnailUrlForVideo(validThumb, "guid-1")).toBe(true);
+
+    const signedThumb = signBunnyThumbnailUrl(validThumb, "guid-1", {
+      expiresAt: 1800003600,
+    });
+    expect(signedThumb).toBe(
+      signBunnyAssetThumbnailIfNeeded(validThumb, {
+        expectedVideoId: "guid-1",
+        expiresAt: 1800003600,
+      }),
     );
     expect(signedThumb).toContain(
-      "https://vz-demo.b-cdn.net/guid-1/thumbnail.jpg?token=HS256-",
+      "https://media.creativeplatform.xyz/guid-1/thumbnail.jpg?token=HS256-",
     );
     expect(signedThumb).toContain("&expires=1800003600");
     expect(signedThumb).not.toContain("token_path");
     expect(signedThumb).not.toContain("/bcdn_token=");
 
+    // Reject playlists, segments, MP4s, wrong videoId, nested subdirs, traversal, and non-Bunny rows.
+    const unsafeUrls = [
+      "https://media.creativeplatform.xyz/guid-1/playlist.m3u8",
+      "https://media.creativeplatform.xyz/guid-1/segment_001.ts",
+      "https://media.creativeplatform.xyz/guid-1/play_720p.mp4",
+      "https://media.creativeplatform.xyz/other-guid/thumbnail.jpg",
+      "https://media.creativeplatform.xyz/guid-1/720p/thumbnail.jpg",
+      "https://media.creativeplatform.xyz/guid-1/../other-guid/thumbnail.jpg",
+      "https://media.creativeplatform.xyz/guid-1%2f..%2fother/thumbnail.jpg",
+      "https://vz-other.b-cdn.net/guid-1/thumbnail.jpg",
+      "http://media.creativeplatform.xyz/guid-1/thumbnail.jpg",
+    ];
+    for (const url of unsafeUrls) {
+      expect(isSafeBunnyThumbnailUrlForVideo(url, "guid-1")).toBe(false);
+      expect(() => signBunnyThumbnailUrl(url, "guid-1")).toThrow(
+        "Unsafe Bunny thumbnail URL",
+      );
+      expect(
+        signBunnyAssetThumbnailIfNeeded(url, { expectedVideoId: "guid-1" }),
+      ).toBeNull();
+    }
+
+    // Non-Bunny row pointing at a Bunny CDN URL must NOT be signed.
+    expect(
+      signBunnyAssetThumbnailIfNeeded(validThumb, { expectedVideoId: null }),
+    ).toBeNull();
+
+    // Non-Bunny URLs (IPFS, Grove) stay untouched.
     const groveUrl = "https://api.grove.storage/ipfs/abc123";
     expect(signBunnyAssetThumbnailIfNeeded(groveUrl)).toBe(groveUrl);
-
-    const customHostThumb = "https://media.creativeplatform.xyz/guid-1/thumb.jpg";
-    expect(
-      signBunnyAssetThumbnailIfNeeded(customHostThumb, { expiresAt: 1800003600 }),
-    ).toContain("?token=HS256-");
   });
 });

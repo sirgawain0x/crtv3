@@ -359,11 +359,15 @@ const HookMultiStepForm = ({ uploadPath, draftId }: { uploadPath: string; draftI
                   logger.debug("Using existing NFT for Story Protocol registration:", data.nftMintResult);
 
                   // First, update the video asset with the NFT info
-                  await updateVideoAsset(videoAsset.id, {
-                    contract_address: data.nftMintResult.contractAddress,
-                    token_id: data.nftMintResult.tokenId,
-                    metadata_uri: metadataURI,
-                  });
+                  await updateVideoAsset(
+                    videoAsset.id,
+                    {
+                      contract_address: data.nftMintResult.contractAddress,
+                      token_id: data.nftMintResult.tokenId,
+                      metadata_uri: metadataURI,
+                    },
+                    publishAuth,
+                  );
 
                   // Then register the existing NFT as an IP Asset
                   toast.info("Registering existing NFT as IP Asset on Story Protocol...");

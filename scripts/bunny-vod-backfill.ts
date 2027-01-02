@@ -18,6 +18,7 @@ import crypto from "node:crypto";
 import { createReadStream, existsSync } from "node:fs";
 import { readdir, readFile, rename, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
+import { pathToFileURL } from "node:url";
 import { createClient, type SupabaseClient } from "@supabase/supabase-js";
 import { archivedSourcesFromManifests, type ArchivedSource } from "../lib/video-provider/migration/archive";
 import {
@@ -189,6 +190,13 @@ async function uploadFileToBunny(
   if (!res.ok) {
     throw new Error(`Bunny Stream upload PUT failed for ${videoGuid} (HTTP ${res.status})`);
   }
+}
+
+export function canSwitchCatalogRowToBunny(
+  entry: { ready: boolean; dbUpdated: boolean },
+  opts: { uploadOnly: boolean },
+): boolean {
+  return !opts.uploadOnly && !entry.dbUpdated && entry.ready === true;
 }
 
 async function pollUntilReady(
@@ -407,6 +415,8 @@ async function main() {
       throw new Error("BUNNY_STREAM_LIBRARY_ID and BUNNY_STREAM_API_KEY are required for --apply");
     }
 
+    let incompleteCount = 0;
+
     for (const item of filteredPlan) {
       const ledgerKey = String(item.row.id);
       const { sha256, sizeBytes } = await computeSha256(item.filePath);
@@ -446,14 +456,29 @@ async function main() {
       }
 
       let duration: number | undefined;
-      if (!entry.ready && opts.poll) {
-        const pollResult = await pollUntilReady(entry.bunnyVideoId);
-        entry.ready = pollResult.ready;
-        duration = pollResult.duration;
+      if (!entry.ready) {
+        if (opts.poll) {
+          const pollResult = await pollUntilReady(entry.bunnyVideoId);
+          entry.ready = pollResult.ready;
+          duration = pollResult.duration;
+        } else {
+          const video = await getBunnyVideo(entry.bunnyVideoId);
+          entry.ready = video?.status === BUNNY_REST_VIDEO_STATUS.FINISHED;
+          if (entry.ready && typeof video?.length === "number" && video.length > 0) {
+            duration = Math.round(video.length);
+          }
+        }
         await saveLedger(opts.ledgerPath, ledger);
       }
 
       if (!opts.uploadOnly && !entry.dbUpdated) {
+        if (!canSwitchCatalogRowToBunny(entry, opts)) {
+          incompleteCount += 1;
+          console.warn(
+            `[skip-db] row ${item.row.id} (${entry.bunnyVideoId}) transcoding not confirmed complete; leaving existing playback/provider intact`,
+          );
+          continue;
+        }
         // Preserve existing playback_id / asset_id for rollback and legacy references.
         const updatePayload: Record<string, unknown> = {
           provider: "bunny",
@@ -474,6 +499,12 @@ async function main() {
         await saveLedger(opts.ledgerPath, ledger);
         console.log(`[db] updated row ${item.row.id} -> bunny_video_id=${entry.bunnyVideoId}`);
       }
+    }
+    if (incompleteCount > 0 && !opts.uploadOnly) {
+      console.error(
+        `[incomplete] ${incompleteCount} video(s) did not finish transcoding; existing catalog playback was left unchanged.`,
+      );
+      process.exitCode = 1;
     }
     return;
   }
@@ -499,7 +530,13 @@ async function main() {
   }
 }
 
-main().catch((err) => {
-  console.error(err instanceof Error ? err.message : String(err));
-  process.exitCode = 1;
-});
+const isMainEntry =
+  Boolean(process.argv[1]) &&
+  import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href;
+
+if (isMainEntry) {
+  main().catch((err) => {
+    console.error(err instanceof Error ? err.message : String(err));
+    process.exitCode = 1;
+  });
+}

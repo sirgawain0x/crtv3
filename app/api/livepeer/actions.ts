@@ -4,10 +4,12 @@ import {
   requireVideoProviderForUploadsAndAssets,
   requireVodAssetsAdapter,
   isBunnyStreamConfigured,
+  VideoProviderNotConfiguredError,
 } from "@/lib/video-provider";
 import { bunnyAssets } from "@/lib/video-provider/bunny/assets";
 import { isVideoAssetId } from "@/lib/video-provider/asset-id";
 import { createServiceClient } from "@/lib/sdk/supabase/service";
+import { verifyWalletAuthArgs, type WalletAuthArgs } from "@/lib/auth/require-wallet";
 import {
   Asset,
   NewAssetFromUrlPayload,
@@ -20,27 +22,27 @@ async function resolveAssetsAdapterForId(
   operation: string,
 ): Promise<{ adapter: ReturnType<typeof requireVodAssetsAdapter>; targetId: string }> {
   if (isVideoAssetId(assetId)) {
-    try {
-      const { data } = await createServiceClient()
-        .from("video_assets")
-        .select("provider, bunny_video_id")
-        .eq("asset_id", assetId)
-        .maybeSingle();
-      if (data?.provider === "bunny" || data?.bunny_video_id) {
-        if (isBunnyStreamConfigured()) {
-          return {
-            adapter: bunnyAssets,
-            targetId: data.bunny_video_id || assetId,
-          };
+    const { data, error } = await createServiceClient()
+      .from("video_assets")
+      .select("provider, bunny_video_id")
+      .eq("asset_id", assetId)
+      .maybeSingle();
+    if (!error && data) {
+      if (data.provider === "bunny") {
+        if (!isBunnyStreamConfigured()) {
+          throw new VideoProviderNotConfiguredError("bunny");
         }
-      } else if (data?.provider === "frameworks" || data?.provider === "livepeer") {
+        return {
+          adapter: bunnyAssets,
+          targetId: data.bunny_video_id || assetId,
+        };
+      }
+      if (data.provider === "frameworks" || data.provider === "livepeer") {
         return {
           adapter: requireVideoProviderForUploadsAndAssets(operation).assets,
           targetId: assetId,
         };
       }
-    } catch {
-      // Fall back to configured VOD adapter when DB lookup is unavailable.
     }
   }
   return { adapter: requireVodAssetsAdapter(operation), targetId: assetId };
@@ -180,9 +182,12 @@ export const createViaUrl = async (data: NewAssetFromUrlPayload) => {
 
 // DELETE ASSET BY ID
 export const deleteAsset = async (
-  id: string | { queryKey: [unknown, { assetId: string }] }
+  id: string | { queryKey: [unknown, { assetId: string }] },
+  auth: WalletAuthArgs,
 ) => {
   try {
+    const { address } = await verifyWalletAuthArgs(auth);
+
     let assetId: string;
 
     if (typeof id === "object") {
@@ -194,8 +199,50 @@ export const deleteAsset = async (
       assetId = id;
     }
 
+    if (!assetId || !isVideoAssetId(assetId)) {
+      throw new Error("Invalid asset ID");
+    }
+
+    const db = createServiceClient();
+    const { data: videoRow, error: videoLookupError } = await db
+      .from("video_assets")
+      .select("id, asset_id, creator_id, provider, bunny_video_id")
+      .or(`asset_id.eq.${assetId},bunny_video_id.eq.${assetId}`)
+      .maybeSingle();
+
+    if (videoLookupError) {
+      throw new Error("Asset ownership verification unavailable");
+    }
+
+    let lookupAssetId = assetId;
+    if (videoRow) {
+      if (videoRow.creator_id?.toLowerCase() !== address.toLowerCase()) {
+        throw new Error("Asset ownership authorization failed");
+      }
+      lookupAssetId = videoRow.asset_id || assetId;
+    } else {
+      const [{ data: bunnySession }, { data: fwSession }] = await Promise.all([
+        db
+          .from("bunny_upload_sessions")
+          .select("creator_id")
+          .eq("bunny_video_id", assetId)
+          .maybeSingle(),
+        db
+          .from("frameworks_vod_access")
+          .select("creator_id")
+          .eq("asset_id", assetId)
+          .maybeSingle(),
+      ]);
+      const sessionOwner =
+        bunnySession?.creator_id?.toLowerCase() ??
+        fwSession?.creator_id?.toLowerCase();
+      if (!sessionOwner || sessionOwner !== address.toLowerCase()) {
+        throw new Error("Asset ownership authorization failed");
+      }
+    }
+
     const { adapter, targetId } = await resolveAssetsAdapterForId(
-      assetId,
+      lookupAssetId,
       "actions.deleteAsset",
     );
     await adapter.delete(targetId);

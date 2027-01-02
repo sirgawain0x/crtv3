@@ -185,14 +185,18 @@ export async function registerVideoAsIPAsset(
 
     // Step 4: Update video asset in database with Story Protocol data
     try {
-      await updateVideoAssetStoryIPStatus(videoAsset.id, {
-        story_ip_registered: true,
-        story_ip_id: ipId,
-        story_ip_registration_tx: registrationTx,
-        story_license_terms_id: licenseTermsId || null,
-        story_license_template_id: options.licenseTerms?.templateId || null,
-        metadata_uri: ipMetadataURI,
-      });
+      await updateVideoAssetStoryIPStatus(
+        videoAsset.id,
+        {
+          story_ip_registered: true,
+          story_ip_id: ipId,
+          story_ip_registration_tx: registrationTx,
+          story_license_terms_id: licenseTermsId || null,
+          story_license_template_id: options.licenseTerms?.templateId || null,
+          metadata_uri: ipMetadataURI,
+        },
+        auth,
+      );
     } catch (dbError) {
       console.error("Failed to update video asset with Story Protocol data:", dbError);
       // IP Asset is registered on-chain, but DB update failed
@@ -437,16 +441,20 @@ export async function mintAndRegisterVideoIP(
 
     // Step 4: Update video asset in database
     try {
-      await updateVideoAssetStoryIPStatus(videoAsset.id, {
-        story_ip_registered: true,
-        story_ip_id: result.ipId,
-        story_ip_registration_tx: result.txHash,
-        story_license_terms_id: result.licenseTermsIds?.[0] || null,
-        story_license_template_id: licenseTerms?.templateId || null,
-        metadata_uri: metadataURIToUse,
-        // Note: We should also update contract_address and token_id
-        // This requires updating the updateVideoAssetStoryIPStatus function
-      });
+      await updateVideoAssetStoryIPStatus(
+        videoAsset.id,
+        {
+          story_ip_registered: true,
+          story_ip_id: result.ipId,
+          story_ip_registration_tx: result.txHash,
+          story_license_terms_id: result.licenseTermsIds?.[0] || null,
+          story_license_template_id: licenseTerms?.templateId || null,
+          metadata_uri: metadataURIToUse,
+          // Note: We should also update contract_address and token_id
+          // This requires updating the updateVideoAssetStoryIPStatus function
+        },
+        auth,
+      );
 
       // Also update the collection address and NFT contract/token info
       // Note: story_collection_address column is added by migration 20250118_add_creator_collections.sql

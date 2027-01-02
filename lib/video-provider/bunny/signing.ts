@@ -248,18 +248,84 @@ export function buildBunnyPlaylistUrl(
   });
 }
 
+const SAFE_THUMBNAIL_FILENAME_REGEX = /^[A-Za-z0-9._-]+\.(?:jpe?g|png|webp|avif)$/i;
+
 /**
- * Sign a Bunny CDN thumbnail URL with a file-scoped token (no `token_path`
- * directory scope) so a thumbnail token cannot unlock HLS playlists/segments.
+ * Verify that a Bunny CDN thumbnail URL is an HTTPS image directly under the
+ * expected video's directory (`/<expectedVideoId>/<image>.{jpg|jpeg|png|webp|avif}`)
+ * on the configured Pull Zone host. Rejects playlists, segments, MP4s, nested
+ * directories, encoded slashes, path traversal, and mismatched video IDs.
+ */
+export function isSafeBunnyThumbnailUrlForVideo(
+  rawUrl: string,
+  expectedVideoId: string,
+  cdnHostname?: string,
+): boolean {
+  const expectedId = expectedVideoId?.trim();
+  if (!expectedId || !isVideoAssetId(expectedId)) return false;
+
+  let parsed: URL;
+  try {
+    parsed = new URL(rawUrl);
+  } catch {
+    return false;
+  }
+
+  if (parsed.protocol !== "https:") return false;
+
+  const host = parsed.hostname.toLowerCase();
+  const configuredHost = normalizeBunnyHostname(
+    cdnHostname ?? bunnyStreamCdnHostname(),
+  );
+  if (configuredHost) {
+    if (host !== configuredHost) return false;
+  } else if (!host.endsWith(".b-cdn.net")) {
+    return false;
+  }
+
+  const rawPath = parsed.pathname;
+  if (/%2f|%5c|\\|\.\./i.test(rawPath)) {
+    return false;
+  }
+
+  const match = /^\/([^/]+)\/([^/]+)$/.exec(rawPath);
+  if (!match) return false;
+
+  let segment1: string;
+  let segment2: string;
+  try {
+    segment1 = decodeURIComponent(match[1]);
+    segment2 = decodeURIComponent(match[2]);
+  } catch {
+    return false;
+  }
+
+  if (segment1 !== expectedId) return false;
+  if (segment2.includes("..") || !SAFE_THUMBNAIL_FILENAME_REGEX.test(segment2)) {
+    return false;
+  }
+
+  return true;
+}
+
+/**
+ * Sign a verified Bunny CDN thumbnail URL belonging to `expectedVideoId` with
+ * a file-scoped token (no `token_path` directory scope) so a thumbnail token
+ * cannot unlock HLS playlists or segments.
  */
 export function signBunnyThumbnailUrl(
   rawUrl: string,
+  expectedVideoId: string,
   opts?: {
     expiresInSeconds?: number;
     expiresAt?: number | null;
+    cdnHostname?: string;
     tokenKey?: string;
   },
 ): string {
+  if (!isSafeBunnyThumbnailUrlForVideo(rawUrl, expectedVideoId, opts?.cdnHostname)) {
+    throw new Error("Unsafe Bunny thumbnail URL");
+  }
   const tokenKey = opts?.tokenKey ?? bunnyStreamTokenKey();
   if (!tokenKey) {
     return rawUrl;
@@ -272,13 +338,15 @@ export function signBunnyThumbnailUrl(
 }
 
 /**
- * Sign a thumbnail URL only if it points to a Bunny CDN Pull Zone hostname
- * (either `*.b-cdn.net` or the configured `BUNNY_STREAM_CDN_HOSTNAME`).
- * Non-Bunny URLs (IPFS, Grove, Pinata, etc.) are returned unchanged.
+ * Sign a thumbnail URL only if it points to a verified Bunny CDN image path
+ * belonging to `opts.expectedVideoId`. Non-Bunny URLs (IPFS, Grove, Pinata)
+ * are returned unchanged; unverified/mismatched Bunny CDN URLs return `null`
+ * so arbitrary Bunny media paths are never signed.
  */
 export function signBunnyAssetThumbnailIfNeeded(
   thumbnailUrl: string | null | undefined,
   opts?: {
+    expectedVideoId?: string | null;
     expiresInSeconds?: number;
     expiresAt?: number | null;
     cdnHostname?: string;
@@ -291,13 +359,18 @@ export function signBunnyAssetThumbnailIfNeeded(
   if (!isBunnyPlaybackUrl(trimmed, host)) {
     return trimmed;
   }
+  const expectedVideoId = opts?.expectedVideoId?.trim();
+  if (!expectedVideoId || !isSafeBunnyThumbnailUrlForVideo(trimmed, expectedVideoId, host)) {
+    return null;
+  }
   const tokenKey = opts?.tokenKey ?? bunnyStreamTokenKey();
   if (!tokenKey) {
     return trimmed;
   }
-  return signBunnyThumbnailUrl(trimmed, {
+  return signBunnyThumbnailUrl(trimmed, expectedVideoId, {
     expiresInSeconds: opts?.expiresInSeconds,
     expiresAt: opts?.expiresAt,
+    cdnHostname: host,
     tokenKey,
   });
 }

@@ -24,3 +24,14 @@ ALTER TABLE public.bunny_webhook_receipts ENABLE ROW LEVEL SECURITY;
 
 REVOKE ALL ON public.bunny_webhook_receipts FROM PUBLIC, anon, authenticated, service_role;
 GRANT SELECT, INSERT ON public.bunny_webhook_receipts TO service_role;
+
+CREATE TABLE IF NOT EXISTS public.bunny_upload_sessions (
+  bunny_video_id text PRIMARY KEY,
+  creator_id text NOT NULL,
+  created_at timestamptz NOT NULL DEFAULT now()
+);
+
+ALTER TABLE public.bunny_upload_sessions ENABLE ROW LEVEL SECURITY;
+
+REVOKE ALL ON public.bunny_upload_sessions FROM PUBLIC, anon, authenticated, service_role;
+GRANT SELECT, INSERT ON public.bunny_upload_sessions TO service_role;

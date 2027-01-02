@@ -11,6 +11,7 @@ import {
   requireVodAssetsAdapter,
   resolveVodProviderId,
   isBunnyStreamConfigured,
+  VideoProviderNotConfiguredError,
   type VodProviderId,
 } from "@/lib/video-provider";
 import { bunnyAssets } from "@/lib/video-provider/bunny/assets";
@@ -142,6 +143,21 @@ export const getLivepeerUploadUrl = async (
     if (vodProvider === "frameworks") {
       if (!session.asset?.id || !session.asset.playbackId) throw new Error('Missing protected upload identity');
       await registerProtectedVod(createServiceClient(), {assetId:session.asset.id,playbackId:session.asset.playbackId,creator:creatorAddress});
+    } else if (vodProvider === "bunny") {
+      const bunnyVideoId = session.asset?.id?.trim();
+      if (!bunnyVideoId || !isVideoAssetId(bunnyVideoId)) {
+        throw new Error("Missing Bunny upload session identity");
+      }
+      // Insert only (never upsert) so retries cannot reassign upload ownership.
+      const { error: bindError } = await createServiceClient()
+        .from("bunny_upload_sessions")
+        .insert({
+          bunny_video_id: bunnyVideoId,
+          creator_id: creatorAddress.toLowerCase(),
+        });
+      if (bindError) {
+        throw new Error("Could not register Bunny upload session ownership");
+      }
     }
     const uploadId = session.uploadId?.trim();
     const uploadTicket = uploadId
@@ -205,24 +221,35 @@ export const completeFrameworksVodUpload = async (
   return assets.completeUpload({ uploadId, parts });
 };
 
-async function resolveAssetsAdapterForId(assetId: string, operation: string) {
+async function resolveAssetsAdapterForId(
+  assetId: string,
+  operation: string,
+): Promise<{ adapter: ReturnType<typeof requireVodAssetsAdapter>; targetId: string }> {
   if (isVideoAssetId(assetId)) {
-    try {
-      const { data } = await createServiceClient()
-        .from("video_assets")
-        .select("provider, bunny_video_id")
-        .eq("asset_id", assetId)
-        .maybeSingle();
-      if (data?.provider === "bunny" || data?.bunny_video_id) {
-        if (isBunnyStreamConfigured()) return bunnyAssets;
-      } else if (data?.provider === "frameworks" || data?.provider === "livepeer") {
-        return requireVideoProviderForUploadsAndAssets(operation).assets;
+    const { data, error } = await createServiceClient()
+      .from("video_assets")
+      .select("provider, bunny_video_id")
+      .eq("asset_id", assetId)
+      .maybeSingle();
+    if (!error && data) {
+      if (data.provider === "bunny") {
+        if (!isBunnyStreamConfigured()) {
+          throw new VideoProviderNotConfiguredError("bunny");
+        }
+        return {
+          adapter: bunnyAssets,
+          targetId: data.bunny_video_id || assetId,
+        };
       }
-    } catch {
-      // Fall back to configured VOD adapter when DB lookup is unavailable (e.g. brand-new upload).
+      if (data.provider === "frameworks" || data.provider === "livepeer") {
+        return {
+          adapter: requireVideoProviderForUploadsAndAssets(operation).assets,
+          targetId: assetId,
+        };
+      }
     }
   }
-  return requireVodAssetsAdapter(operation);
+  return { adapter: requireVodAssetsAdapter(operation), targetId: assetId };
 }
 
 export const getLivepeerAsset = async (
@@ -233,11 +260,11 @@ export const getLivepeerAsset = async (
       throw new Error("Asset ID is required");
     }
 
-    const adapter = await resolveAssetsAdapterForId(
+    const { adapter, targetId } = await resolveAssetsAdapterForId(
       livePeerAssetId,
       "assetUploadActions.getLivepeerAsset",
     );
-    const result = (await adapter.getById(livePeerAssetId)) as {
+    const result = (await adapter.getById(targetId)) as {
       asset?: unknown;
     } | null;
 

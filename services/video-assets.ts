@@ -40,6 +40,20 @@ export async function createVideoAsset(
       throw new Error("Upload draft ownership authorization failed");
     }
   } else if (vodProvider === "bunny") {
+    if (!data.playback_id || data.playback_id !== data.asset_id) {
+      throw new Error("Upload draft ownership authorization failed");
+    }
+    const { data: sessionOwner, error: sessionError } = await supabase
+      .from("bunny_upload_sessions")
+      .select("creator_id")
+      .eq("bunny_video_id", data.asset_id)
+      .maybeSingle();
+    if (
+      sessionError ||
+      sessionOwner?.creator_id?.toLowerCase() !== address.toLowerCase()
+    ) {
+      throw new Error("Upload draft ownership authorization failed");
+    }
     const bunnyAsset = await bunnyAssets.get(data.asset_id);
     if (!bunnyAsset?.id) {
       throw new Error("Upload draft verification failed: Bunny video not found");
@@ -335,6 +349,8 @@ export interface VideoAssetPlaybackData {
   title: string;
   story_ip_registered?: boolean;
   story_ip_id?: string | null;
+  provider?: string | null;
+  bunny_video_id?: string | null;
 }
 
 export async function getVideoAssetByPlaybackId(playbackId: string): Promise<VideoAssetPlaybackData | null> {
@@ -345,7 +361,7 @@ export async function getVideoAssetByPlaybackId(playbackId: string): Promise<Vid
     async () => {
       return await filterVideoIdentity((supabase as any)
         .from('video_assets')
-        .select('id, status, thumbnail_url, creator_metoken_id, attributes, title, story_ip_registered, story_ip_id'),
+        .select('id, status, thumbnail_url, creator_metoken_id, attributes, title, story_ip_registered, story_ip_id, provider, bunny_video_id'),
         'playback_id', playbackId).maybeSingle();
     },
     10000, // 10 second timeout
@@ -355,7 +371,9 @@ export async function getVideoAssetByPlaybackId(playbackId: string): Promise<Vid
   if (!result) return null;
   return {
     ...result,
-    thumbnail_url: signBunnyAssetThumbnailIfNeeded(result.thumbnail_url),
+    thumbnail_url: signBunnyAssetThumbnailIfNeeded(result.thumbnail_url, {
+      expectedVideoId: result.provider === "bunny" ? result.bunny_video_id : null,
+    }),
   };
 }
 
@@ -378,16 +396,38 @@ export async function getVideoAssetByAssetId(assetId: string) {
   return result; // This will be null if no record found
 }
 
+async function requireVideoAssetOwner(
+  supabase: ReturnType<typeof createServiceClient>,
+  id: number,
+  auth?: WalletAuthArgs,
+): Promise<string> {
+  if (!auth) {
+    throw new Error("Wallet authorization is required to update this video");
+  }
+  const { address } = await verifyWalletAuthArgs(auth);
+  const { data: row, error } = await supabase
+    .from("video_assets")
+    .select("id, creator_id")
+    .eq("id", id)
+    .maybeSingle();
+  if (error || !row || row.creator_id?.toLowerCase() !== address.toLowerCase()) {
+    throw new Error("Video ownership authorization failed");
+  }
+  return address;
+}
+
 export async function updateVideoAssetMintingStatus(
   id: number,
   mintingData: {
     token_id: string;
     contract_address: string;
     mint_transaction_hash: string;
-  }
+  },
+  auth?: WalletAuthArgs,
 ) {
   // Use service client to bypass RLS
   const supabase = createServiceClient();
+  await requireVideoAssetOwner(supabase, id, auth);
 
   const { data: result, error } = await supabase
     .from('video_assets')
@@ -423,10 +463,12 @@ export async function updateVideoAssetStoryIPStatus(
     story_license_terms_id?: string | null;
     story_license_template_id?: string | null;
     metadata_uri?: string;
-  }
+  },
+  auth?: WalletAuthArgs,
 ) {
   // Use service client to bypass RLS
   const supabase = createServiceClient();
+  await requireVideoAssetOwner(supabase, id, auth);
 
   const { data: result, error } = await supabase
     .from('video_assets')
@@ -484,29 +526,64 @@ export async function updateVideoAsset(
   // Use service client to bypass RLS
   const supabase = createServiceClient();
 
-  const { data: existingRow } = await supabase
+  const { data: existingRow, error: existingRowError } = await supabase
     .from('video_assets')
     .select('id, creator_id, provider, status, bunny_video_id')
     .eq('id', id)
     .maybeSingle();
 
-  const isBunnyRow = existingRow?.provider === 'bunny';
+  if (existingRowError || !existingRow) {
+    throw new Error('Video asset not found');
+  }
+
+  const mutatingMintOrStoryFields =
+    data.token_id !== undefined ||
+    data.contract_address !== undefined ||
+    data.story_ip_registered !== undefined ||
+    data.story_ip_id !== undefined ||
+    data.story_ip_registration_tx !== undefined;
+
+  const mutatingProtectedFields =
+    data.status !== undefined ||
+    data.requires_metoken !== undefined ||
+    data.metoken_price !== undefined ||
+    mutatingMintOrStoryFields;
+
+  const isBunnyRow = existingRow.provider === 'bunny';
   const protectedVod = !isBunnyRow && resolveVideoProviderId() === 'frameworks';
   if (protectedVod) {
-    await updateFrameworksVodAccess(supabase, id, data, auth);
-  } else if (isBunnyRow) {
-    const mutatingAccess =
-      data.status !== undefined ||
-      data.requires_metoken !== undefined ||
-      data.metoken_price !== undefined;
-    if (auth || mutatingAccess) {
+    if (mutatingMintOrStoryFields || auth) {
       if (!auth) {
         throw new Error('Wallet authorization is required to update this video');
       }
       const { address } = await verifyWalletAuthArgs(auth);
-      if (existingRow?.creator_id?.toLowerCase() !== address) {
+      if (existingRow.creator_id?.toLowerCase() !== address.toLowerCase()) {
         throw new Error('Video ownership authorization failed');
       }
+    }
+    await updateFrameworksVodAccess(supabase, id, data, auth);
+  } else {
+    if (auth || mutatingProtectedFields) {
+      if (!auth) {
+        throw new Error('Wallet authorization is required to update this video');
+      }
+      const { address } = await verifyWalletAuthArgs(auth);
+      if (existingRow.creator_id?.toLowerCase() !== address.toLowerCase()) {
+        throw new Error('Video ownership authorization failed');
+      }
+    }
+    if (
+      data.status !== undefined &&
+      !['draft', 'published', 'minted', 'archived'].includes(data.status)
+    ) {
+      throw new Error('Invalid VOD status');
+    }
+    if (
+      data.metoken_price !== undefined &&
+      data.metoken_price !== null &&
+      (!Number.isFinite(data.metoken_price) || data.metoken_price < 0)
+    ) {
+      throw new Error('Invalid VOD access price');
     }
   }
   const updateData: any = {
@@ -646,13 +723,19 @@ function applyPublishedVideoFilters(query: PublishedVideoQuery, options: GetPubl
  */
 const TRENDING_POOL_SIZE = 200;
 
-function signVideoAssetRowThumbnail<T extends { thumbnail_url?: string | null }>(
-  row: T,
-): T {
+function signVideoAssetRowThumbnail<
+  T extends {
+    thumbnail_url?: string | null;
+    provider?: string | null;
+    bunny_video_id?: string | null;
+  },
+>(row: T): T {
   if (!row.thumbnail_url) return row;
   return {
     ...row,
-    thumbnail_url: signBunnyAssetThumbnailIfNeeded(row.thumbnail_url),
+    thumbnail_url: signBunnyAssetThumbnailIfNeeded(row.thumbnail_url, {
+      expectedVideoId: row.provider === "bunny" ? row.bunny_video_id : null,
+    }),
   };
 }
 
